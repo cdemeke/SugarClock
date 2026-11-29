@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title data-i18n="SugarClock (Sugar Clock) | Open-Source CGM Display">SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout</title>
+  <title data-i18n="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout</title>
   <meta name="description"
     content="Turn a ~$40 Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout. Free, open source, no subscription.">
   <link rel="canonical" href="https://sugarclock.com/">
@@ -138,7 +138,7 @@
         </div>
 
         <div class="hero-stack">
-          <h1 class="section-desc" style="font-size: clamp(18px, 2vw, 22px); font-weight: 600; color: var(--ink);"><span data-i18n="SugarClock (Sugar Clock) turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.">SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.</span></h1>
+          <h1 class="section-desc" style="font-size: clamp(18px, 2vw, 22px); font-weight: 600; color: var(--ink);"><span data-i18n="SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.">SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.</span></h1>
           <div class="hero-actions">
             <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="hero"><span data-i18n="Install Now">Install Now</span></a>
             <a href="demo/" class="btn btn-secondary" data-track-event="demo_link_clicked" data-track-location="hero"><span lang="en">Try Live Demo</span></a>
@@ -462,11 +462,16 @@
 
             <div class="install-button-wrap">
               <esp-web-install-button id="install-btn" manifest="manifest.json">
-                <button class="btn btn-lg" type="button" slot="activate" data-track-event="firmware_install_clicked" data-track-method="web">
+                <button id="web-install-activate" class="btn btn-lg" type="button" slot="activate" disabled aria-busy="true" data-track-event="firmware_install_clicked" data-track-method="web">
                   <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
                   <span data-i18n="Install SugarClock">Install SugarClock</span>
                 </button>
               </esp-web-install-button>
+            </div>
+            <p id="web-install-status" class="copy-status" role="status" aria-live="polite" lang="en"></p>
+            <div id="web-install-retry-wrap" class="install-route-actions hidden-initial" lang="en">
+              <button id="web-install-retry" type="button" class="btn btn-secondary">Retry Loading Installer</button>
+              <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary">Download from GitHub Releases</a>
             </div>
 
             <p class="text-muted text-sm text-center">
@@ -608,30 +613,100 @@
         if (card) card.style.display = key === route ? "block" : "none";
       });
 
-      // Load ESP Web Tools lazily only when Web Serial is available.
+      // Load ESP Web Tools lazily only when Web Serial is available, keeping the
+      // activate button disabled until the custom element is upgraded and ready.
       if (route === "web_serial") {
-        let loaded = false;
-        const loadInstaller = () => {
-          if (loaded) return;
-          loaded = true;
+        const activateBtn = document.getElementById("web-install-activate");
+        const statusEl = document.getElementById("web-install-status");
+        const retryWrap = document.getElementById("web-install-retry-wrap");
+        const retryBtn = document.getElementById("web-install-retry");
+        const installerUrl = "https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module";
+        let state = "idle"; // idle | loading | ready | error
+        let activeScript = null;
+        let loadTimer = null;
+
+        const markReady = () => {
+          state = "ready";
+          if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+          if (activateBtn) {
+            activateBtn.disabled = false;
+            activateBtn.setAttribute("aria-busy", "false");
+          }
+          if (statusEl) statusEl.textContent = "";
+          if (retryWrap) retryWrap.style.display = "none";
+        };
+
+        const markError = () => {
+          if (state === "ready") return;
+          state = "error";
+          if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+          if (activateBtn) {
+            activateBtn.disabled = true;
+            activateBtn.setAttribute("aria-busy", "false");
+          }
+          if (statusEl) statusEl.textContent = "Could not load the browser installer. Check your connection or retry below.";
+          if (retryWrap) retryWrap.style.display = "flex";
+        };
+
+        const loadInstaller = (forceRetry = false) => {
+          if (state === "ready") return;
+          if (state === "loading" && !forceRetry) return;
+          if (window.customElements && customElements.get("esp-web-install-button")) {
+            markReady();
+            return;
+          }
+          state = "loading";
+          if (activateBtn) {
+            activateBtn.disabled = true;
+            activateBtn.setAttribute("aria-busy", "true");
+          }
+          if (statusEl) statusEl.textContent = "Preparing browser installer…";
+          if (retryWrap) retryWrap.style.display = "none";
+          if (activeScript) {
+            activeScript.remove();
+            activeScript = null;
+          }
+          if (loadTimer) clearTimeout(loadTimer);
+          loadTimer = setTimeout(() => {
+            if (state === "loading") markError();
+          }, 12000);
+
           const s = document.createElement("script");
           s.type = "module";
-          s.src = "https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module";
+          s.src = forceRetry ? installerUrl + "&retry=" + Date.now() : installerUrl;
+          s.onerror = markError;
+          activeScript = s;
           document.head.appendChild(s);
+
+          if (window.customElements && customElements.whenDefined) {
+            customElements.whenDefined("esp-web-install-button").then(() => {
+              requestAnimationFrame(markReady);
+            });
+          } else {
+            s.onload = markReady;
+          }
         };
-        if ("IntersectionObserver" in window && installSection) {
+
+        if (retryBtn) retryBtn.addEventListener("click", () => loadInstaller(true));
+        document.querySelectorAll('a[href="#install"]').forEach(link => {
+          link.addEventListener("click", () => loadInstaller(false));
+        });
+
+        if (window.location.hash === "#install") {
+          loadInstaller(false);
+        } else if ("IntersectionObserver" in window && installSection) {
           const io = new IntersectionObserver(entries => {
             if (entries.some(e => e.isIntersecting)) {
-              loadInstaller();
+              loadInstaller(false);
               io.disconnect();
             }
           }, { rootMargin: "350px 0px" });
           io.observe(installSection);
         } else {
-          loadInstaller();
+          loadInstaller(false);
         }
         const installBtn = document.getElementById("install-btn");
-        if (installBtn) installBtn.addEventListener("pointerenter", loadInstaller, { once: true });
+        if (installBtn) installBtn.addEventListener("pointerenter", () => loadInstaller(false), { once: true });
       }
 
       // Copy setup link helper for mobile & non-WebSerial desktop cards.
@@ -639,20 +714,27 @@
         btn.addEventListener("click", async () => {
           const status = btn.closest(".install-flash-inner").querySelector(".copy-status");
           const url = "https://sugarclock.com/#install";
+          let copied = false;
           try {
             if (navigator.clipboard && navigator.clipboard.writeText) {
               await navigator.clipboard.writeText(url);
+              copied = true;
             } else {
               const input = document.createElement("input");
               input.value = url;
+              input.setAttribute("readonly", "");
               document.body.appendChild(input);
               input.select();
-              document.execCommand("copy");
+              copied = document.execCommand("copy");
               input.remove();
             }
-            if (status) status.textContent = "Copied https://sugarclock.com/#install";
           } catch (_) {
-            if (status) status.textContent = "Open https://sugarclock.com/#install in Chrome or Edge.";
+            copied = false;
+          }
+          if (status) {
+            status.textContent = copied
+              ? "Copied https://sugarclock.com/#install"
+              : "Could not copy automatically. Open https://sugarclock.com/#install in Chrome or Edge.";
           }
         });
       });

@@ -39,7 +39,7 @@
       });
 
       window.addEventListener("resize", function () {
-        if (window.innerWidth > 620 && nav.classList.contains("is-open")) {
+        if (window.innerWidth > 820 && nav.classList.contains("is-open")) {
           setOpen(false, false);
         }
       });
