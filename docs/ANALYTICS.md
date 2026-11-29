@@ -19,7 +19,9 @@ Every event includes `page`, `web_serial_supported`, and `secure_context`, plus 
 | `/` or `/index.html` | `home` |
 | `/faq.html` | `faq` |
 | `/app.html` | `app` |
+| `/demo/` or `/demo/index.html` | `demo` |
 | `/guides.html` | `guides` |
+| `/sugarpixel-alternative.html` | `compare` |
 | `/dexcom-blood-sugar-clock.html` | `guide_dexcom` |
 | `/freestyle-libre-display.html` | `guide_libre` |
 | `/nightscout-clock.html` | `guide_nightscout` |
@@ -28,12 +30,17 @@ Every event includes `page`, `web_serial_supported`, and `secure_context`, plus 
 | Event | Meaning / additional properties |
 | --- | --- |
 | `$pageview` | Once per page load; replaces Mixpanel `page_viewed` |
-| `section_viewed` | First intersection of 15% of why/process/install per page load; `section` |
+| `section_viewed` | First intersection of 15% of features/why/process/install per page load; `section` (plus bounded `install_route` on `install`) |
 | `install_cta_clicked` | Link to install section; `location` |
 | `firmware_install_clicked` | Browser install button click; `method=web` |
 | `installer_download_clicked` | Click to releases page from Mac app CTA; `method=mac`, `location` |
+| `setup_link_copied` | Click to copy setup URL on mobile/non-WebSerial cards; `location` |
 | `purchase_link_clicked` | Hardware vendor link; `vendor` |
 | `demo_video_requested` | Demo thumbnail click; `video_id`; replaces `youtube_video_played` |
+| `demo_link_clicked` | Interactive demo link; `location` |
+| `guide_link_clicked` | Connection guide link; `location`, optional `target` |
+| `compare_link_clicked` | Comparison guide link; `location` |
+| `language_selected` | Explicit language picker option click; bounded 2-letter `locale` or `auto` |
 | `github_viewed` | Repository link; `location` |
 | `faq_link_clicked` | FAQ link; `location` |
 | `faq_answer_opened` | Each closed-to-open action; stable `question_id` |

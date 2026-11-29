@@ -29,7 +29,9 @@ test('disabled without token or on preview hosts', () => {
 test('separates guide pageviews from home and uses a bounded label for unknown paths', () => {
   for (const [pathname, expected] of [
     ['/', 'home'], ['/index.html', 'home'], ['/faq.html', 'faq'], ['/app.html', 'app'],
-    ['/guides.html', 'guides'], ['/dexcom-blood-sugar-clock.html', 'guide_dexcom'],
+    ['/demo/', 'demo'], ['/demo/index.html', 'demo'],
+    ['/guides.html', 'guides'], ['/sugarpixel-alternative.html', 'compare'],
+    ['/dexcom-blood-sugar-clock.html', 'guide_dexcom'],
     ['/freestyle-libre-display.html', 'guide_libre'], ['/nightscout-clock.html', 'guide_nightscout'],
     ['/private-sentinel', 'other'],
   ]) {
@@ -83,12 +85,16 @@ test('all FAQ questions have unique nonempty static IDs and all marketing pages 
   buttons.forEach(([button]) => assert.match(button, /data-question-id="[^"]+"/));
   assert.ok(ids.every(Boolean));
   assert.equal(new Set(ids).size, ids.length);
-  for (const page of ['index', 'faq', 'app', 'guides', 'dexcom-blood-sugar-clock', 'freestyle-libre-display', 'nightscout-clock']) {
+  for (const page of ['index', 'faq', 'app', 'guides', 'sugarpixel-alternative', 'dexcom-blood-sugar-clock', 'freestyle-libre-display', 'nightscout-clock']) {
     const html = fs.readFileSync(`docs/${page}.html`, 'utf8');
     assert.ok(html.indexOf('js/analytics-config.js') < html.indexOf('js/analytics.js'));
     assert.match(html, /<script defer src="js\/analytics-config.js"/);
     assert.match(html, /<script defer src="js\/analytics.js"/);
   }
+  const demoHtml = fs.readFileSync('docs/demo/index.html', 'utf8');
+  assert.ok(demoHtml.indexOf('../js/analytics-config.js') < demoHtml.indexOf('../js/analytics.js'));
+  assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics-config.js"/);
+  assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics.js"/);
 });
 test('missing enabledHosts disables analytics without throwing', () => {
   assert.equal(boot({enabledHosts: null}).scripts.length, 0);
@@ -145,9 +151,29 @@ test('wires immediately when deferred scripts run after parsing', () => {
 });
 test('video event omits a missing playback ID', () => {
   const b = boot(); b.load();
-  b.listeners.click({target: {closest: () => ({getAttribute: key =>
+  b.listeners.click({target: {closest: selector => selector === '[data-track-event]' ? ({getAttribute: key =>
     key === 'data-track-event' ? 'demo_video_requested' : null
-  })}});
+  }) : null}});
   assert.equal(b.events[1][0], 'demo_video_requested');
   assert.equal(Object.hasOwn(b.events[1][1], 'video_id'), false);
+});
+
+test('captures bounded install_route on install section view and bounded language_selected clicks', () => {
+  const section = {id: 'install', getAttribute: k => k === 'data-install-route' ? 'mobile' : null};
+  const invalidSection = {id: 'install', getAttribute: k => k === 'data-install-route' ? 'arbitrary-ua' : null};
+  const b = boot({
+    readyState: 'interactive',
+    querySelectorAll: selector => selector.includes('#install') ? [section] : [],
+  });
+  b.load();
+  b.intersect([{isIntersecting: true, target: section}, {isIntersecting: true, target: invalidSection}]);
+  assert.equal(b.events[1][0], 'section_viewed');
+  assert.equal(b.events[1][1].install_route, 'mobile');
+  assert.equal(Object.hasOwn(b.events[2][1], 'install_route'), false);
+
+  b.listeners.click({target: {closest: selector => selector === '[data-language-option]' ? {getAttribute: () => 'es'} : null}});
+  b.listeners.click({target: {closest: selector => selector === '[data-language-option]' ? {getAttribute: () => 'bad-locale'} : null}});
+  const langEvents = b.events.filter(e => e[0] === 'language_selected');
+  assert.equal(langEvents.length, 1);
+  assert.equal(langEvents[0][1].locale, 'es');
 });

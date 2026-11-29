@@ -162,10 +162,12 @@ html[dir="rtl"] .sidebar .brand-copy { text-align: right; }
 .capacity-counts span span { margin-inline-start: .25em; }
 
 /* Translated text can be much wider with Linux/Android fallback fonts. */
-@media (max-width: 800px) {
+@media (max-width: 820px) {
   .site-nav .container { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .site-nav .nav-links { flex: 0 1 auto; min-width: 0; padding-bottom: 0; }
-  .site-nav .nav-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
+  .site-nav:not(.is-open) .nav-links { display: none; }
+  .site-nav.is-open .nav-links { display: flex; flex-basis: 100%; width: 100%; order: 3; }
+  .site-nav .nav-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto; }
   .hero-actions .btn, .reassurance-list li { white-space: normal; }
   .reassurance-list { flex-wrap: wrap; }
   .refresh-control { max-width: 100%; min-width: 0; flex-wrap: wrap; }
@@ -173,8 +175,4 @@ html[dir="rtl"] .sidebar .brand-copy { text-align: right; }
   .legend-row { flex-wrap: wrap; }
   .bar-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .bar-value { white-space: normal; overflow-wrap: anywhere; text-align: end; }
-}
-@media (max-width: 620px) {
-  .site-nav .nav-links { display: none; }
-  .site-nav .nav-actions { margin-inline-start: auto; }
 }

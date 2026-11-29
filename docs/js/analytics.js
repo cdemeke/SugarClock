@@ -14,10 +14,19 @@
     "/index.html": "home",
     "/faq.html": "faq",
     "/app.html": "app",
+    "/demo/": "demo",
+    "/demo/index.html": "demo",
     "/guides.html": "guides",
     "/dexcom-blood-sugar-clock.html": "guide_dexcom",
     "/freestyle-libre-display.html": "guide_libre",
     "/nightscout-clock.html": "guide_nightscout",
+    "/sugarpixel-alternative.html": "compare",
+  };
+  var installRoutes = {
+    web_serial: true,
+    mac_app: true,
+    unsupported_desktop: true,
+    mobile: true,
   };
   var page = pages[location.pathname] || "other";
   function track(event, properties) {
@@ -92,11 +101,19 @@
 
   document.addEventListener("click", function (event) {
     var target = event.target;
-    var el = target.closest && target.closest("[data-track-event]");
+    if (!target || !target.closest) return;
+    var langOption = target.closest("[data-language-option]");
+    if (langOption) {
+      var locale = langOption.getAttribute("data-language-option");
+      if (locale && /^(?:auto|[a-z]{2})$/.test(locale)) {
+        track("language_selected", { locale: locale });
+      }
+    }
+    var el = target.closest("[data-track-event]");
     if (!el) return;
     var props = {};
     // Only static, declared properties; never capture DOM text or input values.
-    ["location", "vendor", "method"].forEach(function (key) {
+    ["location", "vendor", "method", "target"].forEach(function (key) {
       var value = el.getAttribute("data-track-" + key);
       if (value) props[key.replace(/-/g, "_")] = value;
     });
@@ -121,11 +138,16 @@
     var observer = new IntersectionObserver(function (entries) {
       entries.forEach(function (entry) {
         if (!entry.isIntersecting) return;
-        track("section_viewed", { section: entry.target.id });
+        var props = { section: entry.target.id };
+        if (entry.target.id === "install" && entry.target.getAttribute) {
+          var route = entry.target.getAttribute("data-install-route");
+          if (route && installRoutes[route]) props.install_route = route;
+        }
+        track("section_viewed", props);
         observer.unobserve(entry.target);
       });
     }, { threshold: 0.15 });
-    document.querySelectorAll("#why, #process, #install").forEach(function (el) {
+    document.querySelectorAll("#features, #why, #process, #install").forEach(function (el) {
       observer.observe(el);
     });
   }
