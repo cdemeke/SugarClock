@@ -165,7 +165,7 @@ html[dir="rtl"] .sidebar .brand-copy { text-align: right; }
 @media (max-width: 800px) {
   .site-nav .container { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .site-nav .nav-links { flex: 0 1 auto; min-width: 0; padding-bottom: 0; }
-  .site-nav .nav-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
+  .site-nav .nav-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 8px; }
   .hero-actions .btn, .reassurance-list li { white-space: normal; }
   .reassurance-list { flex-wrap: wrap; }
   .refresh-control { max-width: 100%; min-width: 0; flex-wrap: wrap; }
@@ -175,6 +175,7 @@ html[dir="rtl"] .sidebar .brand-copy { text-align: right; }
   .bar-value { white-space: normal; overflow-wrap: anywhere; text-align: end; }
 }
 @media (max-width: 620px) {
-  .site-nav .nav-links { display: none; }
+  .site-nav:not(.is-open) .nav-links { display: none; }
+  .site-nav.is-open .nav-links { display: flex; flex-basis: 100%; width: 100%; order: 3; }
   .site-nav .nav-actions { margin-inline-start: auto; }
 }

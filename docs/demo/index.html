@@ -3,15 +3,48 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>SugarClock · Demo studio</title>
+    <title>SugarClock Interactive Demo — Try the 32×8 Blood Sugar Pixel Clock</title>
+    <meta
+      name="description"
+      content="Try SugarClock in your browser before buying hardware: test live glucose presets, trend arrows, 7 animated Pixel Companions, weather animations, and timers on a virtual Ulanzi TC001."
+    />
+    <link rel="canonical" href="https://sugarclock.com/demo/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SugarClock" />
+    <meta
+      property="og:title"
+      content="SugarClock Interactive Demo — Try the 32×8 Blood Sugar Pixel Clock"
+    />
+    <meta
+      property="og:description"
+      content="Test glucose colors, trend arrows, animated weather, and 7 Pixel Companions on a virtual 32×8 Ulanzi TC001 display—no hardware required."
+    />
+    <meta property="og:url" content="https://sugarclock.com/demo/" />
+    <meta property="og:image" content="https://sugarclock.com/images/hero.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "SugarClock Interactive Demo",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Web",
+        "url": "https://sugarclock.com/demo/",
+        "isAccessibleForFree": true,
+        "description": "Interactive 32x8 virtual SugarClock simulator for previewing glucose displays, trend arrows, weather animations, timers, and Pixel Companions.",
+        "isPartOf": { "@id": "https://sugarclock.com/#website" }
+      }
+    </script>
     <link rel="icon" href="../favicon.ico" />
     <link rel="stylesheet" href="studio.css?v=anchored-layout-2" />
+    <script defer src="../js/analytics-config.js"></script>
+    <script defer src="../js/analytics.js"></script>
   </head>
   <body>
     <header>
       <a href="../index.html" class="brand"
         >sugarclock<span> / demo studio</span></a
-      ><button id="film">Filming mode <kbd>F</kbd></button>
+      ><div style="display:flex;gap:12px;align-items:center"><a href="../index.html#install" style="font:600 13px/1 system-ui,sans-serif;color:inherit;text-decoration:underline;text-underline-offset:3px" data-track-event="install_cta_clicked" data-track-location="demo_header">Install on TC001 →</a><button id="film">Filming mode <kbd>F</kbd></button></div>
     </header>
     <main>
       <section class="stage" aria-label="Virtual device">

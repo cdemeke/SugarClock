@@ -1,7 +1,6 @@
 /* Companion-page layout; brand colors, typography and components live in style.css. */
 .app-page { overflow-x: clip; }
 .app-page img { height: auto; }
-.app-page .btn { color: var(--ink); }
 .app-page section[id], .app-page details[id] { scroll-margin-top: 140px; }
 .app-page p a, .app-page li a:not(.btn) { text-decoration: underline; text-underline-offset: 3px; }
 .app-page .nav-links a { text-decoration: none !important; }
@@ -31,7 +30,7 @@
 .app-walkthrough { border: var(--border); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--shadow); overflow: hidden; }
 .app-step { display: grid; grid-template-columns: 55px minmax(0,1fr); gap: 25px; padding: 30px; }
 .app-step + .app-step { border-top: var(--border-thin); }
-.app-step-index { display: grid; place-items: center; align-self: start; width: 48px; height: 48px; font-family: var(--font-display); font-size: 26px; border: var(--border-thin); border-radius: 50%; background: var(--accent); color: var(--panel); box-shadow: 3px 3px 0 var(--ink); }
+.app-step-index { display: grid; place-items: center; align-self: start; width: 48px; height: 48px; font-family: var(--font-display); font-size: 26px; border: var(--border-thin); border-radius: 50%; background: var(--accent); color: var(--ink); box-shadow: 3px 3px 0 var(--ink); }
 .app-step h3 { margin: 0 0 8px; font-size: 23px; line-height: 1.2; }
 .app-step p { margin-bottom: 0; color: var(--muted); }
 .app-step .btn-text { display: inline-block; margin-top: 12px; }
