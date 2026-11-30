@@ -18,9 +18,11 @@ import Combine
     private let responseUUID=CBUUID(string:"ca7c0003-63a2-4b7c-9a5b-763e4e0c1000")
     @Published public private(set) var devices:[CBPeripheral]=[]
     @Published public private(set) var advertisedNames:[UUID:String]=[:]
+    @Published public private(set) var rssiByDevice:[UUID:Int]=[:]
     @Published public private(set) var state="Starting Bluetooth"
     @Published public private(set) var connected=false
     @Published public private(set) var poweredOn=false
+    @Published public private(set) var scanning=false
     var isPoweredOn:Bool {poweredOn}
     var availabilityMessage:String {state}
     var connectionPublisher:AnyPublisher<Bool,Never> {$connected.eraseToAnyPublisher()}
@@ -40,29 +42,71 @@ import Combine
     public init(enableRadio:Bool) {super.init();if enableRadio {central=CBCentralManager(delegate:self,queue:.main)} else {state="Screenshot preview · Bluetooth disabled"}}
     public var packetLimit:Int {min(180,peripheral?.maximumWriteValueLength(for:.withResponse) ?? 20)}
     public func scan() {
-        guard central?.state == .poweredOn else { return }
-        devices=[];advertisedNames=[:]
+        guard central?.state == .poweredOn else { scanning=false; return }
+        devices=[];advertisedNames=[:];rssiByDevice=[:]
         state="Looking for nearby clocks"
-        central.scanForPeripherals(withServices:[Self.service],options:[CBCentralManagerScanOptionAllowDuplicatesKey:false])
+        scanning=true
+        // Allow duplicates so scan-response names (SugarClock-XXXXXX) and live RSSI
+        // still arrive even if an initial ADV_IND packet lacked the local name.
+        central.scanForPeripherals(withServices:[Self.service],options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+    }
+    public func stopScan() {
+        central?.stopScan()
+        scanning=false
     }
     public func centralManagerDidUpdateState(_ central:CBCentralManager) {
         poweredOn=central.state == .poweredOn
         switch central.state {
         case .poweredOn:scan()
-        case .poweredOff:state="Bluetooth is off. Turn it on in Settings.";fail(ClockError.disconnected)
-        case .unauthorized:state="Bluetooth access denied. Allow SugarClock in Settings → Privacy & Security → Bluetooth.";fail(ClockError.disconnected)
-        case .unsupported:state="Bluetooth is unavailable on this device. Use a physical iPhone.";fail(ClockError.disconnected)
-        default:state="Bluetooth is temporarily unavailable.";fail(ClockError.disconnected)
+        case .poweredOff:scanning=false;state="Bluetooth is off. Turn it on in Settings.";fail(ClockError.disconnected)
+        case .unauthorized:scanning=false;state="Bluetooth access denied. Allow SugarClock in Settings → Privacy & Security → Bluetooth.";fail(ClockError.disconnected)
+        case .unsupported:scanning=false;state="Bluetooth is unavailable on this device. Use a physical iPhone.";fail(ClockError.disconnected)
+        default:scanning=false;state="Bluetooth is temporarily unavailable.";fail(ClockError.disconnected)
         }
     }
-    public func centralManager(_ central:CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
-        if let name=advertisementData[CBAdvertisementDataLocalNameKey] as? String,!name.isEmpty {
-            advertisedNames[peripheral.identifier]=String(name.prefix(64))
+    @discardableResult func recordDiscoveryMetadata(id:UUID,advertisedName:String?,rssi:Int)->Bool {
+        var changed=false
+        if let raw=advertisedName,!raw.isEmpty {
+            let trimmed=String(raw.prefix(64))
+            if advertisedNames[id] != trimmed {
+                advertisedNames[id]=trimmed
+                changed=true
+            }
         }
-        if let index=devices.firstIndex(where:{$0.identifier==peripheral.identifier}) {devices[index]=peripheral} else {devices.append(peripheral)}
+        if rssi != 127 {
+            let previous=rssiByDevice[id]
+            if previous == nil || abs(previous! - rssi) >= 4 {
+                rssiByDevice[id]=rssi
+                changed=true
+            }
+        }
+        return changed
+    }
+    public func centralManager(_ central:CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
+        let changed=recordDiscoveryMetadata(
+            id:peripheral.identifier,
+            advertisedName:advertisementData[CBAdvertisementDataLocalNameKey] as? String,
+            rssi:RSSI.intValue)
+        if let index=devices.firstIndex(where:{$0.identifier==peripheral.identifier}) {
+            if changed {devices[index]=peripheral}
+        } else {
+            devices.append(peripheral)
+        }
     }
     public func displayName(for device:CBPeripheral)->String {
         advertisedNames[device.identifier] ?? device.name ?? "SugarClock"
+    }
+    public func sortedByProximity(_ peripherals:[CBPeripheral])->[CBPeripheral] {
+        peripherals.sorted {a,b in
+            let ra=rssiByDevice[a.identifier] ?? -120, rb=rssiByDevice[b.identifier] ?? -120
+            return ra == rb ? displayName(for:a) < displayName(for:b) : ra > rb
+        }
+    }
+    public func proximityLabel(for device:CBPeripheral)->String {
+        guard let rssi=rssiByDevice[device.identifier] else {return "Tap to pair"}
+        if rssi >= -60 {return "Right next to you · Tap to pair"}
+        if rssi >= -75 {return "Nearby · Tap to pair"}
+        return "Further away · Tap to pair"
     }
     public func connect(id:UUID) async throws {
         guard central?.state == .poweredOn else {throw ClockError.unavailable(state)}
@@ -72,7 +116,7 @@ import Combine
         close()
         let p=try await PeripheralDiscovery.resolve(
             lookup:{self.central.retrievePeripherals(withIdentifiers:[id]).first ?? self.devices.first(where:{$0.identifier==id})},
-            start:{self.scan()}, stop:{self.central.stopScan()},
+            start:{self.scan()}, stop:{self.stopScan()},
             available:{self.central.state == .poweredOn})
         // Core Bluetooth cancels asynchronously. Do not connect the same peripheral
         // until cancellation finishes, or a late callback can strand the new attempt.
@@ -88,7 +132,7 @@ import Combine
         peripheral=p;p.delegate=self;beginConnection(id);state="Connecting…"
         // Core Bluetooth already watches for this known peripheral while connect
         // is pending. Avoid a second discovery scan and cancellation every 20 s.
-        central.stopScan()
+        stopScan()
         let generation=lifecycle.generation
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -118,7 +162,7 @@ import Combine
     }
     public func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) {
         guard self.peripheral === peripheral,lifecycle.didConnect(peripheral.identifier) else {return}
-        central.stopScan()
+        stopScan()
         // Discovery gets its own budget even if the clock only just reappeared.
         startConnectionTimer(SessionPolicy.discoveryTimeout)
         peripheral.discoverServices([Self.service])
@@ -212,7 +256,7 @@ import Combine
         a?.resume(throwing:error);b?.resume(throwing:error);c?.resume(throwing:error)
     }
     public func close() {
-        central?.stopScan()
+        stopScan()
         lifecycle.reset()
         fail(ClockError.disconnected)
         if let peripheral {peripheral.delegate=nil;central.cancelPeripheralConnection(peripheral)}
