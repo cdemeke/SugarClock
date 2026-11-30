@@ -73,8 +73,9 @@ extension LiveClockTests {
         let brightness = try XCTUnwrap(model.settings["brightness"] as? Int)
         let evidence = try await LocalNetworkClockClient(host:host,http:URLSessionLocalHTTP()).request("settings.get")
         let saved = await model.save(["brightness": brightness])
-        XCTAssertEqual(saved,evidence["saved"] as? Bool==true,
-                       "Only firmware durability evidence can confirm the unchanged brightness")
+        let expectsConfirmation = evidence["saved"] as? Bool == true || evidence["durability_reported"] as? Bool == false
+        XCTAssertEqual(saved, expectsConfirmation,
+                       "Acknowledged saves confirm on durable firmware and legacy 0.2.x firmware")
         model.suspend()
         let restart = Date()
         model.resume()

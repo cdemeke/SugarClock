@@ -312,6 +312,7 @@
   "Glucose Unit": "葡萄糖单位",
   "Glucose: ": "葡萄糖：",
   "Glucose: {0} mg/dL, Trend: {1}": "葡萄糖：{0} mg/dL，趋势：{1}",
+  "Glucose: {0} mmol/L, Trend: {1}": "葡萄糖：{0} mmol/L，趋势：{1}",
   "Go to install": "前往安装",
   "Green": "绿色",
   "HTTP ": "HTTP协议",

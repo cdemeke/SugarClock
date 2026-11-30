@@ -152,6 +152,7 @@ struct AppConfig {
     char libre_region[8];      // auto-detected from login redirect, e.g. "us"; "" = unknown
     char libre_patient_id[64]; // stable LibreLinkUp patientId, never an array index
     char libre_patient_name[128];
+    int alert_mode;            // 0 = low & high (default), 1 = low only, 2 = high only
 
 
 };

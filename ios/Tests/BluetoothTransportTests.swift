@@ -85,4 +85,20 @@ import XCTest
             XCTAssertFalse(scanning)
         }
     }
+    func testScanResponseNameUpdatesAndMinorRSSIJitterIsThrottled() {
+        let transport=BluetoothTransport(enableRadio:false)
+        let id=UUID()
+        // Initial ADV_IND without scan response name still records RSSI.
+        XCTAssertTrue(transport.recordDiscoveryMetadata(id:id,advertisedName:nil,rssi:-42))
+        XCTAssertNil(transport.advertisedNames[id])
+        XCTAssertEqual(transport.rssiByDevice[id],-42)
+        // Small RSSI jitter (< 4 dBm) does not churn SwiftUI state.
+        XCTAssertFalse(transport.recordDiscoveryMetadata(id:id,advertisedName:nil,rssi:-44))
+        // Subsequent SCAN_RSP delivers the full SugarClock-XXXXXX name immediately.
+        XCTAssertTrue(transport.recordDiscoveryMetadata(id:id,advertisedName:"SugarClock-DC20F8",rssi:-43))
+        XCTAssertEqual(transport.advertisedNames[id],"SugarClock-DC20F8")
+        // Larger RSSI shift updates proximity.
+        XCTAssertTrue(transport.recordDiscoveryMetadata(id:id,advertisedName:"SugarClock-DC20F8",rssi:-50))
+        XCTAssertEqual(transport.rssiByDevice[id],-50)
+    }
 }

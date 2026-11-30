@@ -131,11 +131,21 @@ static void on_weather_pre_fetch() {
 static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
+static volatile bool toggle_rebuild_pending = false;
 
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
 
 void engine_rebuild_toggle_order() {
+#ifdef ARDUINO_ARCH_ESP32
+    // Web/BLE handlers run on other FreeRTOS tasks; defer mutation of
+    // toggle_order and user_mode to engine_loop() so Core 1 never sees a
+    // half-rebuilt list or flickers mid-transition.
+    if (engine_task != nullptr && xTaskGetCurrentTaskHandle() != engine_task) {
+        toggle_rebuild_pending = true;
+        return;
+    }
+#endif
     AppConfig& cfg = config_get();
     toggle_count = 0;
     if (cfg.glucose_enabled) {
@@ -188,20 +198,6 @@ static uint16_t themed_glucose_color(int mg_dl, const AppConfig& cfg) {
         c = cfg.color_urgent_high;
     }
     return display_color((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-}
-
-uint16_t glucose_color(int mg_dl, const GlucoseThresholds& t) {
-    if (mg_dl < t.urgent_low) {
-        return display_color(255, 0, 0);      // RED - urgent low
-    } else if (mg_dl < t.low) {
-        return display_color(255, 165, 0);    // ORANGE - low
-    } else if (mg_dl <= t.high) {
-        return display_color(0, 255, 0);      // GREEN - in range
-    } else if (mg_dl <= t.urgent_high) {
-        return display_color(255, 165, 0);    // ORANGE - high
-    } else {
-        return display_color(255, 0, 0);      // RED - urgent high
-    }
 }
 
 // Check if currently in night mode hours
@@ -266,9 +262,14 @@ static AlarmKind glucose_alarm_due() {
     bool is_stale = (cfg.data_source != 2) && (age >= stale_ms || failures >= FAILURE_STALE_COUNT);
     if (is_stale) return ALARM_NONE;
 
-    // Thresholds are not required to be ordered; urgent lows always escalate.
-    if (reading.glucose < cfg.thresh_urgent_low) return ALARM_URGENT;
-    if (reading.glucose < cfg.alert_low || reading.glucose > cfg.alert_high) return ALARM_WARNING;
+    // Thresholds are not required to be ordered; urgent lows always escalate
+    // when low alarms are active.
+    const int mode = (cfg.alert_mode >= 0 && cfg.alert_mode <= 2) ? cfg.alert_mode : 0;
+    const bool low_enabled = mode != 2;
+    const bool high_enabled = mode != 1;
+    if (low_enabled && reading.glucose < cfg.thresh_urgent_low) return ALARM_URGENT;
+    if ((low_enabled && reading.glucose < cfg.alert_low) ||
+        (high_enabled && reading.glucose > cfg.alert_high)) return ALARM_WARNING;
     return ALARM_NONE;
 }
 
@@ -485,13 +486,15 @@ static DisplayState evaluate_state() {
 
     // Check for server-pushed force_mode
     const GlucoseReading& reading = http_get_reading();
-    if (reading.valid && reading.force_mode >= 0) {
+    if (reading.valid && reading.force_mode >= 0 &&
+        reading.force_mode <= STATE_AMBIENT_CREATURE_DISPLAY) {
         return (DisplayState)reading.force_mode;
     }
 
     // Check for server message
     if (reading.valid && strlen(reading.message) > 0) {
         strncpy(message_buf, reading.message, sizeof(message_buf) - 1);
+        message_buf[sizeof(message_buf) - 1] = '\0';
         return STATE_MESSAGE_DISPLAY;
     }
 
@@ -547,7 +550,6 @@ static void render_state(DisplayState state) {
                 color = themed_glucose_color(reading.glucose, cfg);
             }
 
-            display_set_brightness(effective_brightness());
             // Keep the last value visible even if it ages during a delta flash.
             if (is_stale) delta_flash_active = false;
 
@@ -586,8 +588,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_TIME_DISPLAY: {
-            display_set_brightness(effective_brightness());
-
             if (!time_is_available()) {
                 display_clear();
                 display_draw_text("--:--", 4, 0, display_color(100, 100, 100));
@@ -626,7 +626,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_WEATHER_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
             draw_weather_content(static_cast<uint32_t>(millis()));
             display_show();
@@ -634,14 +633,12 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_AMBIENT_CREATURE_DISPLAY: {
-            display_set_brightness(effective_brightness());
             ambient_fish_render();
             display_show();
             break;
         }
 
         case STATE_TIMER_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             TimerState ts = timer_get_state();
@@ -677,7 +674,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_STOPWATCH_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             int elapsed = stopwatch_get_elapsed_sec();
@@ -700,7 +696,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_SYSMON_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             if (sysmon_has_data()) {
@@ -739,7 +734,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_COUNTDOWN_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             long secs = countdown_get_remaining_sec();
@@ -770,7 +764,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_TREND_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             const GlucoseReading& reading = http_get_reading();
@@ -792,7 +785,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_NOTIFY_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             const char* text = notify_get_text();
@@ -852,7 +844,9 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_DATA: {
             display_clear();
-            if ((millis() / 2000) % 2 == 0) {
+            if (!http_has_ever_received() && http_get_failure_count() < 2) {
+                display_scroll_text("Loading...", 0, display_color(60, 220, 140), 70);
+            } else if ((millis() / 2000) % 2 == 0) {
                 display_draw_text("NO", 10, 0, display_color(255, 0, 0));
             } else {
                 display_draw_text("DATA", 4, 0, display_color(255, 0, 0));
@@ -895,6 +889,9 @@ static void render_state(DisplayState state) {
                         break;
                     case WIFI_TRIAL_FAILED_TIMEOUT:
                         snprintf(trial_line, sizeof(trial_line), "Connection timed out");
+                        break;
+                    case WIFI_TRIAL_FAILED_SAVE:
+                        snprintf(trial_line, sizeof(trial_line), "Connected but save failed");
                         break;
                     default:
                         trial_line[0] = '\0';
@@ -961,8 +958,10 @@ void engine_loop() {
     last_render_ms = millis();
 
     // Periodically rebuild toggle order (catches sysmon data appearing/disappearing)
+    // or apply a deferred rebuild requested from another task (e.g. web save).
     static unsigned long last_rebuild_ms = 0;
-    if (millis() - last_rebuild_ms > 5000) {
+    if (toggle_rebuild_pending || millis() - last_rebuild_ms > 5000) {
+        toggle_rebuild_pending = false;
         last_rebuild_ms = millis();
         engine_rebuild_toggle_order();
     }
@@ -1109,7 +1108,7 @@ void engine_clear_force() {
 }
 
 void engine_set_message(const char* msg) {
-    strncpy(message_buf, msg, sizeof(message_buf) - 1);
+    strncpy(message_buf, msg ? msg : "", sizeof(message_buf) - 1);
     message_buf[sizeof(message_buf) - 1] = '\0';
 }
 

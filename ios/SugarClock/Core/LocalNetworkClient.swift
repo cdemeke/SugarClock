@@ -106,7 +106,8 @@ public enum LocalClockSchema {
         int("thresh_urgent_low", 20, 600), int("thresh_low", 20, 600), int("thresh_high", 20, 600), int("thresh_urgent_high", 20, 600),
         text("timezone", 63), bool("use_24h"), bool("time_display_enabled"), int("default_mode", 0, 3),
         bool("ambient_enabled"), int("ambient_character", 0, 6), bool("ambient_seasonal"),
-        bool("alert_enabled"), int("alert_low", 20, 600), int("alert_high", 20, 600), int("alert_snooze_min", 1, 120),
+        bool("alert_enabled"), int("alert_mode", 0, 2), int("alert_low", 20, 600), int("alert_high", 20, 600), int("alert_snooze_min", 1, 120),
+        int("alarm_hz", 200, 8000), int("alarm_style", 0, 4),
     ] + colors.map { int($0, 0, 16_777_215) } + [
         bool("night_mode_enabled"), int("night_start_hour", 0, 23), int("night_end_hour", 0, 23), int("night_brightness", 1, 255),
         int("stale_timeout_min", 5, 60),
@@ -192,7 +193,7 @@ public enum LocalClockSchema {
     private var nextID = 1
     private var lastConfig: [String: Any]?
     private var expectedIdentity: String?
-    static let capabilities = ["settings.patch", "schema", "wifi.trial", "ota.signed_wifi"]
+    static let capabilities = ["settings.patch", "schema", "wifi.trial", "ota.signed_wifi", "identify", "alarm.test"]
 
     public init(host: String, http: LocalHTTP, expecting identity: String? = nil) {
         self.host = host; self.http = http; self.expectedIdentity = identity
@@ -207,7 +208,9 @@ public enum LocalClockSchema {
             response.merge(try await hello()) { $1 }
         case "settings.get":
             let read = try await settings()
-            response["settings"] = read.values; response["saved"] = read.saved
+            response["settings"] = read.values
+            response["saved"] = read.saved
+            response["durability_reported"] = read.durabilityReported
         case "schema.get":
             let page = fields["page"] as? Int ?? 0
             response["fields"] = page == 0 ? try await schema(progress: nil) : []
@@ -233,6 +236,30 @@ public enum LocalClockSchema {
             }
         case "wifi.trial":
             try await startWiFiTrial(fields["patch"] as? [String: Any] ?? [:]); response["state"] = "queued"
+        case "identify":
+            let (code, _) = try await send("POST", "/api/identify")
+            guard (200..<300).contains(code) else { throw ClockError.rejected("unsupported_operation") }
+        case "alarm.test":
+            let styleNames = ["steady", "chirp", "warble", "siren", "mix"]
+            let rawStyle = fields["style"] as? Int ?? 0
+            let styleName = (0..<styleNames.count).contains(rawStyle) ? styleNames[rawStyle] : "steady"
+            let hz = min(8000, max(200, fields["hz"] as? Int ?? 2800))
+            let ms = rawStyle == 4 ? 6000 : 3000
+            let (code, _) = try await send("POST", "/api/test/tone?style=\(styleName)&freq=\(hz)&ms=\(ms)")
+            guard (200..<300).contains(code) else { throw ClockError.rejected("unsupported_operation") }
+        case "alarm.stop":
+            let (code, _) = try await send("POST", "/api/test/sound/stop")
+            guard (200..<300).contains(code) else { throw ClockError.rejected("unsupported_operation") }
+        case "glucose.test":
+            let (code, _) = try await send("POST", "/api/test/glucose")
+            guard (200..<300).contains(code) else { throw ClockError.rejected("unsupported_operation") }
+            response["state"] = "queued"
+        case "display.prev", "display.next":
+            let (code, body) = try await send("POST", operation == "display.prev" ? "/api/display/prev" : "/api/display/next")
+            guard (200..<300).contains(code) else {
+                throw ClockError.rejected(body["error"] as? String ?? "unsupported_operation")
+            }
+            if let mode = body["mode"] as? String { response["mode"] = mode }
         case "ota.check", "ota.install":
             // Legacy web firmware cannot distinguish a queued fleet visit from
             // an old idle result. Do not submit a request we cannot monitor.
@@ -275,10 +302,11 @@ public enum LocalClockSchema {
                 "hardware": status["hardware"] as? String ?? "ulanzi-tc001-esp32-4mb",
                 "capabilities": Self.capabilities, "max_message": Frame.maximum, "transport": "wifi", "host": host]
     }
-    private func settings() async throws -> (values: [String: Any], saved: Bool) {
+    private func settings() async throws -> (values: [String: Any], saved: Bool, durabilityReported: Bool) {
         let config = try await get("/api/config")
         lastConfig = config
-        return (LocalClockSchema.settings(fromHTTP: config), Self.reportedBool(config["configuration_saved"]) == true)
+        let durabilityReported = config.keys.contains("configuration_saved")
+        return (LocalClockSchema.settings(fromHTTP: config), Self.reportedBool(config["configuration_saved"]) == true, durabilityReported)
     }
     /// Only an actual JSON Boolean is evidence; numeric/string lookalikes and
     /// absent legacy metadata must not establish durability or request completion.
@@ -316,6 +344,11 @@ public enum LocalClockSchema {
         ]
         if let age = clock["data_age_sec"] as? NSNumber, age.doubleValue >= 0 { status["data_age_ms"] = age.doubleValue * 1000 }
         if let rssi = clock["wifi_rssi"] as? Int { status["wifi_rssi"] = rssi }
+        if let glucose = clock["glucose"] as? Int { status["glucose"] = glucose }
+        if let delta = clock["delta"] as? Int { status["delta"] = delta }
+        if let trend = clock["trend"] as? String { status["trend"] = trend }
+        if let displayState = clock["state"] as? String { status["display_state"] = displayState }
+        if let ip = clock["wifi_ip"] as? String, !ip.isEmpty { status["wifi_ip"] = ip }
         // Optional diagnostic reads may fail, but must not hide an address
         // reassignment and keep another clock's session marked ready.
         _ = try await verifyIdentity()

@@ -312,6 +312,7 @@
   "Glucose Unit": "Unidad de glucosa",
   "Glucose: ": "Glucosa:",
   "Glucose: {0} mg/dL, Trend: {1}": "Glucosa: {0} mg/dL, tendencia: {1}",
+  "Glucose: {0} mmol/L, Trend: {1}": "Glucosa: {0} mmol/L, tendencia: {1}",
   "Go to install": "Ir a instalar",
   "Green": "Verde",
   "HTTP ": "HTTP",

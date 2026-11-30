@@ -19,7 +19,7 @@
   const bindings = new Map();
   let cleanupPending = false;
   const cache = new Map([['en', {}]]);
-  let locale = 'en', dictionary = {}, request = 0, preference = '', translated = false;
+  let locale = pageLocale || 'en', dictionary = {}, request = 0, preference = '', translated = Boolean(pageLocale && pageLocale !== 'en');
   try { preference = localStorage.getItem(storageKey) || ''; } catch (_) {}
   if (!supported.has(preference)) preference = '';
   function browserLanguage() {

@@ -13,6 +13,7 @@ function serve(directory) {
     const server = http.createServer((req, res) => {
       let relative = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\//, '') || 'index.html';
       let file = path.join(directory, relative);
+      if (file.startsWith(root) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
       if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {res.writeHead(404);res.end();return;}
       const type = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.png':'image/png'}[path.extname(file)] || 'application/octet-stream';
       res.writeHead(200, {'Content-Type':type});fs.createReadStream(file).pipe(res);
@@ -354,4 +355,27 @@ test('help hint: opening help early retires it, and short phone drawers keep eve
  await page.locator('.help-toggle').click();
  assert.ok(await page.locator('dialog.help-dialog').evaluate(el=>el.open));
  assert.deepEqual(errors,[]);await context.close();
+});
+test('localized landing pages restore English text when switched during pending or failed catalog load',async()=>{
+ for(const mode of ['pending','failed']){
+  const {page,context,errors}=await pageFor('en-US');
+  let releaseCatalog;
+  const catalogBlocked=new Promise(r=>{releaseCatalog=r;});
+  await page.route('**/locales/ar.json',async route=>{
+   if(mode==='pending'){await catalogBlocked;await route.fulfill({status:503,body:'Unavailable'});}
+   else await route.fulfill({status:503,body:'Unavailable'});
+  });
+  await page.goto(siteURL+'/ar/');
+  await page.waitForSelector('[data-language-trigger]');
+  if(mode==='failed') await page.waitForFunction(()=>document.querySelector('[data-language-status]')?.textContent.length>0);
+  assert.equal(await page.locator('html').getAttribute('lang'),'ar');
+  assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
+  await choose(page,'en');
+  assert.equal(await page.locator('html').getAttribute('lang'),'en');
+  assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
+  assert.equal(await page.locator('h1').innerText(),'Open-source ~$40 blood sugar clock for Dexcom, FreeStyle Libre & Nightscout.');
+  assert.equal(await page.locator('.site-nav').getAttribute('aria-label'),'Main navigation');
+  if(mode==='pending') releaseCatalog();
+  assert.deepEqual(errors,[]);await context.close();
+ }
 });
