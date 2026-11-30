@@ -312,6 +312,7 @@
   "Glucose Unit": "グルコースユニット",
   "Glucose: ": "グルコース:",
   "Glucose: {0} mg/dL, Trend: {1}": "グルコース: {0} mg/dL、傾向: {1}",
+  "Glucose: {0} mmol/L, Trend: {1}": "グルコース: {0} mmol/L、傾向: {1}",
   "Go to install": "インストールに進む",
   "Green": "緑",
   "HTTP ": "HTTP",

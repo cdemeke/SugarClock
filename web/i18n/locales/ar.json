@@ -312,6 +312,7 @@
   "Glucose Unit": "وحدة الجلوكوز",
   "Glucose: ": "الجلوكوز:",
   "Glucose: {0} mg/dL, Trend: {1}": "الجلوكوز: {0} ملجم/ديسيلتر، الاتجاه: {1}",
+  "Glucose: {0} mmol/L, Trend: {1}": "الجلوكوز: {0} mmol/L، الاتجاه: {1}",
   "Go to install": "انتقل إلى التثبيت",
   "Green": "أخضر",
   "HTTP ": "HTTP",

@@ -363,6 +363,7 @@
     "Glucose Unit",
     "Glucose: ",
     "Glucose: {0} mg/dL, Trend: {1}",
+    "Glucose: {0} mmol/L, Trend: {1}",
     "Green",
     "HTTP ",
     "HTTP Client",
