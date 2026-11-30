@@ -4,10 +4,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>if((location.protocol==="https:"||location.protocol==="http:")&&/\/index\.html$/.test(location.pathname)){location.replace(location.pathname.slice(0,-10)+location.search+location.hash);}</script>
   <title data-i18n="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout</title>
   <meta name="description"
     content="Turn a ~$40 Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout. Free, open source, no subscription.">
   <link rel="canonical" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="x-default" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="en" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="de" href="https://sugarclock.com/de/">
+  <link rel="alternate" hreflang="es" href="https://sugarclock.com/es/">
+  <link rel="alternate" hreflang="fr" href="https://sugarclock.com/fr/">
+  <link rel="alternate" hreflang="ar" href="https://sugarclock.com/ar/">
+  <link rel="alternate" hreflang="pt" href="https://sugarclock.com/pt/">
+  <link rel="alternate" hreflang="ru" href="https://sugarclock.com/ru/">
+  <link rel="alternate" hreflang="zh" href="https://sugarclock.com/zh/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SugarClock">
   <meta property="og:title" content="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">
@@ -110,7 +120,7 @@
     .brand-mark{width:104px;height:104px;object-fit:contain;filter:drop-shadow(4px 5px 0 var(--ink))}
     .brand-lockup{min-width:0}
     .brand-title{margin:0;color:var(--accent);font-size:clamp(3.2rem,8.4vw,6.9rem);font-weight:400;line-height:.78;letter-spacing:.04em;text-shadow:-3px -3px 0 var(--ink),3px -3px 0 var(--ink),-3px 3px 0 var(--ink),3px 3px 0 var(--ink),8px 8px 0 rgba(0,0,0,.12)}
-    .masthead-tagline{max-width:620px;margin:2rem auto 0;color:var(--ink);font-size:clamp(13px,1.2vw,16px);font-weight:400;line-height:1.55}
+    .masthead-tagline{max-width:650px;margin:1.55rem auto 0;color:var(--ink);font-size:clamp(18px,2vw,22px);font-weight:700;line-height:1.38}
     .hero-stack{display:flex;flex-direction:column;align-items:center;text-align:center;gap:clamp(1.75rem,4vw,2.75rem)}
     .section-desc{margin:0 auto;max-width:740px;color:var(--muted);font-size:16px;line-height:1.6}
     .reassurance-list{display:flex;flex-wrap:wrap;justify-content:center;gap:.75rem 1.75rem;margin:0;padding:0;list-style:none}
@@ -127,7 +137,7 @@
     .hidden-initial{display:none}
     @media (max-width:880px){.brand-mark{width:124px;height:124px}}
     @media (max-width:820px){.site-nav .container{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-block:.35rem}.nav-toggle{display:inline-flex;flex:0 0 auto}.site-nav .nav-actions{display:inline-flex;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-inline-start:auto}.nav-actions .btn-sm{max-width:100%;padding:.45rem .75rem;font-size:13px}.site-nav:not(.is-open) .nav-links{display:none}.reassurance-list{flex-wrap:wrap}}
-    @media (max-width:620px){.container{width:calc(100vw - 1.25rem);max-width:calc(100vw - 1.25rem)}.nav-logo{width:40px;height:40px}.site-nav .nav-brand span{display:none}.brand-title{font-size:clamp(2.7rem,13vw,3.1rem);text-shadow:-2px -2px 0 var(--ink),2px -2px 0 var(--ink),-2px 2px 0 var(--ink),2px 2px 0 var(--ink),5px 5px 0 rgba(0,0,0,.12)}.masthead{overflow:hidden}.masthead-tagline{max-width:340px;font-size:17px;line-height:1.55}.section-desc,.trust-note{max-width:340px}.hero-actions{gap:.65rem}.hero-actions .btn{flex:1 1 auto;min-width:0;padding-inline:1rem;white-space:normal}.reassurance-list{gap:clamp(.3rem,1.6vw,.55rem)}.reassurance-list li{gap:.25rem;font-size:clamp(9px,2.7vw,11px)}.reassurance-list svg{width:12px;height:12px}}
+    @media (max-width:620px){.container{width:calc(100vw - 1.25rem);max-width:calc(100vw - 1.25rem)}.nav-logo{width:40px;height:40px}.site-nav .nav-brand span{display:none}.brand-title{font-size:clamp(2.7rem,13vw,3.1rem);text-shadow:-2px -2px 0 var(--ink),2px -2px 0 var(--ink),-2px 2px 0 var(--ink),2px 2px 0 var(--ink),5px 5px 0 rgba(0,0,0,.12)}.masthead{overflow:hidden}.masthead-tagline{max-width:340px;margin-top:1.15rem;font-size:17px;line-height:1.4}.section-desc,.trust-note{max-width:340px}.hero-actions{gap:.65rem}.hero-actions .btn{flex:1 1 auto;min-width:0;padding-inline:1rem;white-space:normal}.reassurance-list{gap:clamp(.3rem,1.6vw,.55rem)}.reassurance-list li{gap:.25rem;font-size:clamp(9px,2.7vw,11px)}.reassurance-list svg{width:12px;height:12px}}
     @media (max-width:600px){[data-language-picker="site"]{min-width:78px}[data-language-picker="site"] .language-trigger-name{display:none}[data-language-picker="site"] .language-trigger-code{display:inline;font-size:13px;font-weight:700;letter-spacing:.05em}}
   </style>
 
@@ -165,7 +175,8 @@
       <ul class="nav-links" id="site-nav-links">
         <li><a href="#why"><span data-i18n="Why">Why</span></a></li>
         <li><a href="#process"><span data-i18n="Process">Process</span></a></li>
-        <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span lang="en">Guides</span></a></li>
+        <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span data-i18n="Guides">Guides</span></a></li>
+        <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation"><span data-i18n="Demo">Demo</span></a></li>
         <li><a href="app.html"><span data-i18n="App">App</span></a></li>
         <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span data-i18n="FAQ">FAQ</span></a></li>
       </ul>
@@ -193,13 +204,13 @@
             <img src="images/logo.png" alt="SugarClock display showing a glucose trend" class="brand-mark" width="104" height="104" fetchpriority="high" data-i18n-alt="SugarClock display showing a glucose trend">
           </picture>
           <div class="brand-lockup">
-            <h1 class="brand-title">SugarClock</h1>
-            <p class="masthead-tagline"><span data-i18n="A glanceable CGM for shared spaces.">A glanceable CGM for shared spaces.</span></p>
+            <p class="brand-title">SugarClock</p>
+            <h1 class="masthead-tagline"><span data-i18n="Open-source ~$40 blood sugar clock for Dexcom, FreeStyle Libre &amp; Nightscout.">Open-source ~$40 blood sugar clock for Dexcom, FreeStyle Libre &amp; Nightscout.</span></h1>
           </div>
 
           <ul class="reassurance-list">
             <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="No subscription">No subscription</span></li>
-            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="Works with Dexcom / Libre / Nightscout">Works with Dexcom / Libre / Nightscout</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="Runs on a Ulanzi TC001">Runs on a Ulanzi TC001</span></li>
             <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="No coding required">No coding required</span></li>
           </ul>
         </div>
@@ -232,12 +243,12 @@
       </div>
     </section>
 
-    <section id="features" class="section-py" lang="en">
+    <section id="features" class="section-py">
       <div class="container">
         <div class="section-header">
-          <span class="section-label">Features</span>
-          <h2>Built for nightstands, kitchens, and classrooms</h2>
-          <p class="section-desc">Everything you need for quick, readable glucose visibility—without subscriptions or cloud lock-in.</p>
+          <span class="section-label"><span data-i18n="Features">Features</span></span>
+          <h2><span data-i18n="Built for nightstands, kitchens, and classrooms">Built for nightstands, kitchens, and classrooms</span></h2>
+          <p class="section-desc"><span data-i18n="Everything you need for quick, readable glucose visibility—without subscriptions or cloud lock-in.">Everything you need for quick, readable glucose visibility—without subscriptions or cloud lock-in.</span></p>
         </div>
 
         <div class="features-grid">
@@ -245,50 +256,50 @@
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
             </div>
-            <h3>Color-coded glucose &amp; stale cues</h3>
-            <p>Large mg/dL or mmol/L numbers with diagonal trend arrows. Readings automatically shift to a configurable stale color if upstream data stops arriving.</p>
+            <h3><span data-i18n="Color-coded glucose &amp; stale cues">Color-coded glucose &amp; stale cues</span></h3>
+            <p><span data-i18n="Large mg/dL or mmol/L numbers with diagonal trend arrows. Readings automatically shift to a configurable stale color if upstream data stops arriving.">Large mg/dL or mmol/L numbers with diagonal trend arrows. Readings automatically shift to a configurable stale color if upstream data stops arriving.</span></p>
           </article>
 
           <article class="feature-card">
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
             </div>
-            <h3>Audible alarms &amp; low-glucose lock</h3>
-            <p>Configurable high, low, and urgent alerts with a physical snooze button, plus an optional low-glucose focus mode that keeps lows pinned on screen.</p>
+            <h3><span data-i18n="Audible alarms &amp; low-glucose lock">Audible alarms &amp; low-glucose lock</span></h3>
+            <p><span data-i18n="Configurable high, low, and urgent alerts with a physical snooze button, plus an optional low-glucose focus mode that keeps lows pinned on screen.">Configurable high, low, and urgent alerts with a physical snooze button, plus an optional low-glucose focus mode that keeps lows pinned on screen.</span></p>
           </article>
 
           <article class="feature-card">
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
             </div>
-            <h3>Bedside night mode &amp; auto brightness</h3>
-            <p>The TC001 light sensor adapts to room lighting automatically, and scheduled night mode dims the LEDs while you sleep.</p>
+            <h3><span data-i18n="Bedside night mode &amp; auto brightness">Bedside night mode &amp; auto brightness</span></h3>
+            <p><span data-i18n="The TC001 light sensor adapts to room lighting automatically, and scheduled night mode dims the LEDs while you sleep.">The TC001 light sensor adapts to room lighting automatically, and scheduled night mode dims the LEDs while you sleep.</span></p>
           </article>
 
           <article class="feature-card">
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>
             </div>
-            <h3>7 Pixel Companions &amp; daily tools</h3>
-            <p>Pick Pip, Boo, Mochi, Sprout, Pebble, Inky, or Maple to react to your range—alongside animated weather, clock, Pomodoro timer, and event countdowns.</p>
+            <h3><span data-i18n="7 Pixel Companions &amp; daily tools">7 Pixel Companions &amp; daily tools</span></h3>
+            <p><span data-i18n="Pick Pip, Boo, Mochi, Sprout, Pebble, Inky, or Maple to react to your range—alongside animated weather, clock, Pomodoro timer, and event countdowns.">Pick Pip, Boo, Mochi, Sprout, Pebble, Inky, or Maple to react to your range—alongside animated weather, clock, Pomodoro timer, and event countdowns.</span></p>
           </article>
 
           <article class="feature-card">
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
             </div>
-            <h3>Home, dorm &amp; school Wi-Fi</h3>
-            <p>Works on standard 2.4 GHz Wi-Fi and supports WPA2-Enterprise (PEAP / EAP-TTLS) with optional CA certificates for classrooms and workplaces.</p>
-            <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="features">See school Wi-Fi FAQ →</a>
+            <h3><span data-i18n="Home, dorm &amp; school Wi-Fi">Home, dorm &amp; school Wi-Fi</span></h3>
+            <p><span data-i18n="Works on standard 2.4 GHz Wi-Fi and supports WPA2-Enterprise (PEAP / EAP-TTLS) with optional CA certificates for classrooms and workplaces.">Works on standard 2.4 GHz Wi-Fi and supports WPA2-Enterprise (PEAP / EAP-TTLS) with optional CA certificates for classrooms and workplaces.</span></p>
+            <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="features"><span data-i18n="See school Wi-Fi FAQ →">See school Wi-Fi FAQ →</span></a>
           </article>
 
           <article class="feature-card">
             <div class="feature-card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
             </div>
-            <h3>Signed Wi-Fi updates &amp; iOS companion</h3>
-            <p>Cryptographically signed OTA updates with automatic rollback keep clocks healthy, and an iOS Bluetooth companion app is in testing.</p>
-            <a href="app.html">Explore the iOS companion →</a>
+            <h3><span data-i18n="Signed Wi-Fi updates &amp; iOS companion">Signed Wi-Fi updates &amp; iOS companion</span></h3>
+            <p><span data-i18n="Cryptographically signed OTA updates with automatic rollback keep clocks healthy, and an iOS Bluetooth companion app is in testing.">Cryptographically signed OTA updates with automatic rollback keep clocks healthy, and an iOS Bluetooth companion app is in testing.</span></p>
+            <a href="app.html"><span data-i18n="Explore the iOS companion →">Explore the iOS companion →</span></a>
           </article>
         </div>
       </div>
@@ -336,7 +347,7 @@
             </tbody>
           </table>
         </div>
-        <p class="install-alt-note" lang="en">Weighing commercial vs. DIY options? Read <a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="comparison">SugarClock vs. SugarPixel &amp; DIY CGM displays →</a></p>
+        <p class="install-alt-note"><span data-i18n="Weighing commercial vs. DIY options? Read">Weighing commercial vs. DIY options? Read</span> <a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="comparison"><span data-i18n="SugarClock vs. SugarPixel &amp; DIY CGM displays">SugarClock vs. SugarPixel &amp; DIY CGM displays</span> →</a></p>
       </div>
     </section>
 
@@ -396,7 +407,7 @@
       </div>
     </section>
 
-    <section class="section-py"><div class="container"><aside class="guide-links" lang="en" aria-label="Connection guides in English"><h2>Connect your CGM data</h2><p>Step-by-step connection guides (English):</p><ul><li><a href="dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="dexcom">Dexcom Share blood sugar clock</a></li><li><a href="freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="libre">FreeStyle Libre display via LibreLinkUp</a></li><li><a href="nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="nightscout">Nightscout via a custom JSON adapter</a></li><li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="home_box">SugarClock vs. SugarPixel &amp; DIY CGM displays</a></li></ul><p><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="all">Browse all connection guides →</a></p></aside></div></section>
+    <section class="section-py"><div class="container"><aside class="guide-links" aria-label="Connection Guides" data-i18n-aria-label="Connection Guides"><h2><span data-i18n="Connect your CGM data">Connect your CGM data</span></h2><p><span data-i18n="Step-by-step connection guides (English):">Step-by-step connection guides (English):</span></p><ul><li><a href="dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="dexcom"><span data-i18n="Dexcom Share blood sugar clock">Dexcom Share blood sugar clock</span></a></li><li><a href="freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="libre"><span data-i18n="FreeStyle Libre display via LibreLinkUp">FreeStyle Libre display via LibreLinkUp</span></a></li><li><a href="nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="nightscout"><span data-i18n="Nightscout via a custom JSON adapter">Nightscout via a custom JSON adapter</span></a></li><li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="home_box"><span data-i18n="SugarClock vs. SugarPixel &amp; DIY CGM displays">SugarClock vs. SugarPixel &amp; DIY CGM displays</span></a></li></ul><p><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="all"><span data-i18n="Browse all connection guides →">Browse all connection guides →</span></a></p></aside></div></section>
 
     <section id="install" class="section-py install-section">
       <div class="container">
@@ -595,8 +606,9 @@
         <div class="footer-links">
           <h2><span data-i18n="Links">Links</span></h2>
           <ul>
-            <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer"><span lang="en">Connection Guides</span></a></li>
-            <li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer"><span lang="en">Compare Displays</span></a></li>
+            <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer"><span data-i18n="Connection Guides">Connection Guides</span></a></li>
+            <li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer"><span data-i18n="Compare Displays">Compare Displays</span></a></li>
+            <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="footer"><span data-i18n="Interactive Demo">Interactive Demo</span></a></li>
             <li><a href="app.html"><span data-i18n="App">App</span></a></li>
             <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer"><span data-i18n="FAQ">FAQ</span></a></li>
             <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer"><span data-i18n="Issue Tracker">Issue Tracker</span></a></li>

@@ -14,11 +14,12 @@
     ['sw', 'Kiswahili'], ['ha', 'Hausa'], ['tr', 'Türkçe'], ['ta', 'தமிழ்']
   ];
   const supported = new Set(languages.map(([code]) => code));
+  const pageLocale = supported.has(script && script.dataset.pageLocale) ? script.dataset.pageLocale : '';
   const storageKey = 'sugarclock.language';
   const bindings = new Map();
   let cleanupPending = false;
   const cache = new Map([['en', {}]]);
-  let locale = 'en', dictionary = {}, request = 0, preference = '', translated = false;
+  let locale = pageLocale || 'en', dictionary = {}, request = 0, preference = '', translated = Boolean(pageLocale && pageLocale !== 'en');
   try { preference = localStorage.getItem(storageKey) || ''; } catch (_) {}
   if (!supported.has(preference)) preference = '';
   function browserLanguage() {
@@ -267,7 +268,7 @@
     });
     window.addEventListener('resize', () => document.querySelectorAll('.language-picker').forEach(picker => closeMenu(picker)));
     renderPickers();
-    setLanguage(preference, false);
+    setLanguage(pageLocale || preference, false);
   }
   window.I18n = {t, text, message, setLanguage, languages, key, get language() { return locale; }};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
