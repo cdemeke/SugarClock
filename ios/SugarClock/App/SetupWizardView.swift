@@ -92,7 +92,7 @@ struct SetupWizardView:View {
     @State private var verifiedReading:String?
 
     // Step 4: Smart defaults
-    @State private var timezone = ClockTimeZone.forPhoneTimeZone().posix
+    @State private var timezone = ClockTimeZone.forPhoneTimeZone()?.posix ?? ""
     @State private var useMMOL = false
     @State private var alertEnabled = false
     @State private var alertMode = 1 // Low only is a safe, popular default when turned on
@@ -714,8 +714,10 @@ struct SetupWizardView:View {
         alarmHz = model.settings["alarm_hz"] as? Int ?? 2800
         if let tz=model.settings["timezone"] as? String,!tz.isEmpty,tz != "EST5EDT,M3.2.0,M11.1.0" {
             timezone = tz
-        } else {
-            timezone = ClockTimeZone.forPhoneTimeZone().posix
+        } else if let phoneTZ = ClockTimeZone.forPhoneTimeZone() {
+            timezone = phoneTZ.posix
+        } else if let existing = model.settings["timezone"] as? String, !existing.isEmpty {
+            timezone = existing
         }
     }
 
@@ -762,30 +764,46 @@ struct SetupWizardView:View {
             if !wifiPassword.isEmpty {patch["wifi_password"]=wifiPassword}
             else if !wifiPasswordSavedOnClock {patch["wifi_password"]=NSNull()}
         }
+        let savedSameSSID = ssid == currentSSID
         await model.command("wifi.trial",fields:["patch":patch])
         wifiPassword=""
+        if !model.message.isEmpty,
+           !model.message.hasPrefix("Request queued"),
+           !model.message.hasPrefix("Request applied") {
+            wifiError = model.message
+            wifiStatusText = ""
+            return
+        }
 
         wifiStatusText="Connecting to \(ssid)…"
+        var sawTrialInProgress = false
         for _ in 0..<16 {
             try? await Task.sleep(for:.seconds(1.5))
-            try? await model.refresh()
+            guard (try? await model.refresh()) != nil else { continue }
             let trial=(model.status["trial"] as? String ?? "").lowercased()
-            let connected=(model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
-            if connected || trial=="succeeded" {
-                wifiStatusText="Connected! Upgrading link to local Wi-Fi…"
-                await model.tryUpgradeToLocalWiFi()
-                changeExistingWiFi=false
-                step = .glucose
-                return
-            }
             if trial.hasPrefix("failed") {
                 let detail=model.status["trial_detail"] as? String ?? ""
                 wifiError = detail.isEmpty ? "Couldn’t connect to \(ssid). Check the password and make sure it’s a 2.4 GHz network." : detail
                 wifiStatusText=""
                 return
             }
+            if trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
+                sawTrialInProgress = true
+                continue
+            }
+            let connected=(model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
+            let activeSSID = model.settings["wifi_ssid"] as? String ?? ""
+            let joinedTarget = trial == "succeeded" ||
+                (connected && activeSSID == ssid && (!savedSameSSID || sawTrialInProgress))
+            if joinedTarget {
+                wifiStatusText="Connected! Upgrading link to local Wi-Fi…"
+                await model.tryUpgradeToLocalWiFi()
+                changeExistingWiFi=false
+                step = .glucose
+                return
+            }
         }
-        wifiError="Still trying to connect. Check your 2.4 GHz password and try again."
+        wifiError="Still trying to connect to \(ssid). Check your 2.4 GHz password and try again."
         wifiStatusText=""
     }
 

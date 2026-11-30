@@ -1138,6 +1138,14 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard canSend,let client else {return}
         _ = try? await client.request("glucose.test")
     }
+    /// Sends an identity-verified display screen step (`prev` / `next`) through
+    /// the active client so a DHCP address reassignment cannot control another clock.
+    func stepDisplay(_ direction:String) async -> String? {
+        guard canSend,activeLink?.host != nil,let client else {return nil}
+        let op = direction == "prev" ? "display.prev" : "display.next"
+        guard let response = try? await client.request(op) else {return nil}
+        return response["mode"] as? String
+    }
     func tryUpgradeToLocalWiFi() async {
         guard let localNetwork,let clock=selected,activeLink == .bluetooth else {return}
         let found=await localNetwork.discover()

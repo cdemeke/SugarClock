@@ -114,12 +114,24 @@ struct ClockLibraryView: View {
     let openClock: (SavedClock) -> Void
     var addClock: () -> Void = {}
 
+    private var hasFreshLiveReading: Bool {
+        guard model.sessionReady,
+              model.status["data_received"] as? Bool != false,
+              let g = model.status["glucose"] as? Int, g > 0 else { return false }
+        if (model.status["display_state"] as? String) == "STALE" { return false }
+        let staleTimeoutMs = Double(model.settings["stale_timeout_min"] as? Int ?? 20) * 60_000
+        if let ageMs = (model.status["data_age_ms"] as? NSNumber)?.doubleValue, ageMs > staleTimeoutMs {
+            return false
+        }
+        return true
+    }
+
     private var heroReadingText: String {
-        if let g = model.status["glucose"] as? Int, g > 0 {
+        if hasFreshLiveReading, let g = model.status["glucose"] as? Int {
             let useMMOL = model.settings["use_mmol"] as? Bool == true
             return useMMOL ? String(format: "%.1f >", Double(g) / 18.0) : "\(g) >"
         }
-        return "118 >"
+        return "HI!"
     }
 
     private func miniClockInfo(for clock: SavedClock) -> (text: String, dim: Bool, statusText: String, dotColor: Color) {
@@ -128,11 +140,18 @@ struct ClockLibraryView: View {
         if isSelected, model.needsSetup {
             return ("HI!", true, "Finish setup", Color(red: 0.788, green: 0.463, blue: 0.106))
         }
-        if isSelected, let g = model.status["glucose"] as? Int, g > 0 {
+        if isSelected, let g = model.status["glucose"] as? Int, g > 0, model.status["data_received"] as? Bool != false {
             let useMMOL = model.settings["use_mmol"] as? Bool == true
             let val = useMMOL ? String(format: "%.1f", Double(g) / 18.0) : "\(g)"
             let unit = useMMOL ? "mmol/L" : "mg/dL"
-            return ("\(val) >", false, "Live · \(val) \(unit)", SugarTheme.accent)
+            if hasFreshLiveReading {
+                return ("\(val) >", false, "Live · \(val) \(unit)", SugarTheme.accent)
+            }
+            if model.sessionReady {
+                return ("\(val)", true, "Old reading · \(val) \(unit)", Color(red: 0.788, green: 0.463, blue: 0.106))
+            }
+            let offlineLabel = listStatus?.text ?? "Not connected"
+            return ("\(val)", true, "\(offlineLabel) · Last \(val) \(unit)", SugarTheme.secondary)
         }
         if let listStatus {
             let color: Color = {
@@ -142,7 +161,7 @@ struct ClockLibraryView: View {
                 case .failed, .idle: return SugarTheme.secondary
                 }
             }()
-            return (listStatus.level == .connected ? "118 >" : "HI!", listStatus.level != .connected, listStatus.text, color)
+            return (listStatus.level == .connected ? "---" : "HI!", listStatus.level != .connected, listStatus.text, color)
         }
         return ("HI!", true, "Tap to open", SugarTheme.secondary)
     }

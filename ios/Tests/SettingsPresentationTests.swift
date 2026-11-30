@@ -123,11 +123,25 @@ final class SettingsPresentationTests:XCTestCase {
         XCTAssertEqual(alerts.1,["alert_enabled","alert_mode","alert_low","alert_high","alert_snooze_min","alarm_style","alarm_hz"])
     }
     func testPhoneTimeZoneMapsToMatchingPosixRule() {
-        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/New_York")!).posix,"EST5EDT,M3.2.0,M11.1.0")
-        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Los_Angeles")!).posix,"PST8PDT,M3.2.0,M11.1.0")
-        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Phoenix")!).posix,"MST7")
-        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Europe/London")!).posix,"GMT0BST,M3.5.0/1,M10.5.0")
-        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Tokyo")!).posix,"JST-9")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/New_York")!)?.posix,"EST5EDT,M3.2.0,M11.1.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Los_Angeles")!)?.posix,"PST8PDT,M3.2.0,M11.1.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Phoenix")!)?.posix,"MST7")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Europe/London")!)?.posix,"GMT0BST,M3.5.0/1,M10.5.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Tokyo")!)?.posix,"JST-9")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Australia/Sydney")!)?.posix,"AEST-10AEDT,M10.1.0,M4.1.0/3")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Sao_Paulo")!)?.posix,"<-03>3")
+        // Fixed-offset zones must never receive US/EU daylight saving rules or fall back to UTC.
+        let bogota=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Bogota")!)
+        XCTAssertEqual(bogota?.posix,"<-05>5")
+        XCTAssertEqual(bogota?.observesDaylightSaving,false)
+        let lagos=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Africa/Lagos")!)
+        XCTAssertEqual(lagos?.posix,"<+01>-1")
+        XCTAssertEqual(lagos?.observesDaylightSaving,false)
+        let kathmandu=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Kathmandu")!)
+        XCTAssertEqual(kathmandu?.posix,"<+0545>-5:45")
+        XCTAssertEqual(kathmandu?.observesDaylightSaving,false)
+        // Unknown DST zones return nil so onboarding preserves existing settings instead of substituting UTC0.
+        XCTAssertNil(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Santiago")!))
     }
     func testSingleSidedAlertModeAllowsIndependentThresholds() throws {
         let fields:[[String:Any]]=[

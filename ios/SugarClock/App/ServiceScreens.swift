@@ -130,19 +130,26 @@ struct BloodSugarView: View {
         }
     }
 
+    private var hasReading: Bool {
+        model.status["data_received"] as? Bool != false && (model.status["glucose"] as? Int ?? 0) > 0
+    }
+
     private var liveReadingText: String {
-        if let g = model.status["glucose"] as? Int, g > 0 {
+        if hasReading, let g = model.status["glucose"] as? Int {
             let val = useMMOL ? String(format: "%.1f", Double(g) / 18.0) : "\(g)"
             return "\(val) >"
         }
-        return "118 >"
+        return "---"
     }
 
     private var statusSubtitle: String {
         if !enabled { return "Off. Alarms are paused too." }
-        if let age = model.status["data_age_ms"] as? Double, age >= 0, age < 4_000_000_000 {
+        if hasReading, let age = model.status["data_age_ms"] as? Double, age >= 0, age < 4_000_000_000 {
             let mins = max(1, Int((age / 60000.0).rounded()))
             return "Live from \(sourceTitle) · \(mins) min ago"
+        }
+        if !hasReading {
+            return "No reading yet from \(sourceTitle)"
         }
         return "Connected to \(sourceTitle)"
     }
@@ -159,7 +166,7 @@ struct BloodSugarView: View {
 
     var body: some View {
         AppHeroShell(hero: .compact, tone: .night, showBack: true, settingsDock: true) {
-            PixelMatrixPreview(text: liveReadingText, tone: .on, dim: !enabled)
+            PixelMatrixPreview(text: liveReadingText, tone: .on, dim: !enabled || !hasReading)
                 .frame(width: 244)
         } topRight: {
             EmptyView()
@@ -723,7 +730,7 @@ struct TimeSettingsView: View {
                         AppListRow(
                             symbol: "globe",
                             title: "Time zone",
-                            subtitle: tzPosix == ClockTimeZone.forPhoneTimeZone().posix ? "Follows your iPhone" : nil,
+                            subtitle: ClockTimeZone.forPhoneTimeZone().map { tzPosix == $0.posix } == true ? "Follows your iPhone" : nil,
                             value: tzName,
                             showChevron: true
                         )
@@ -787,18 +794,19 @@ private struct TimeZonePickerSheet: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 10) {
-                    let phoneTZ = ClockTimeZone.forPhoneTimeZone()
-                    SugarOptionCard(
-                        title: "Use iPhone time zone",
-                        subtitle: phoneTZ.name,
-                        selected: selectedPosix == phoneTZ.posix
-                    ) {
-                        selectedPosix = phoneTZ.posix
-                        dismiss()
-                    } leading: {
-                        Image(systemName: "iphone")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(SugarTheme.accent)
+                    if let phoneTZ = ClockTimeZone.forPhoneTimeZone() {
+                        SugarOptionCard(
+                            title: "Use iPhone time zone",
+                            subtitle: phoneTZ.name,
+                            selected: selectedPosix == phoneTZ.posix
+                        ) {
+                            selectedPosix = phoneTZ.posix
+                            dismiss()
+                        } leading: {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(SugarTheme.accent)
+                        }
                     }
 
                     ForEach(ClockTimeZone.choices) { zone in

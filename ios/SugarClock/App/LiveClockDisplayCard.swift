@@ -16,6 +16,9 @@ import SwiftUI
     private let session: URLSession
     private var pollTask: Task<Void, Never>?
     private var activeHost: String?
+    private var activeIdentity: String?
+    private var verifiedIdentityAt: Date?
+    private var consecutiveFailures = 0
     private var etag: String?
 
     init() {
@@ -28,35 +31,44 @@ import SwiftUI
         session = URLSession(configuration: config)
     }
 
-    func start(host: String?) {
+    func start(host: String?, expectedIdentity: String?) {
         #if DEBUG
         if ScreenshotPreview.requestedScreen != nil {
             loadSamplePreviewFrame()
             return
         }
         #endif
-        guard let host, !host.isEmpty else {
-            stop()
+        guard let host, !host.isEmpty, let expectedIdentity, !expectedIdentity.isEmpty else {
+            stop(clearFrame: true)
             return
         }
-        if activeHost == host, pollTask != nil { return }
-        stop()
+        if activeHost == host, activeIdentity == expectedIdentity, pollTask != nil { return }
+        let changedTarget = activeHost != host || activeIdentity != expectedIdentity
+        stop(clearFrame: changedTarget)
         activeHost = host
+        activeIdentity = expectedIdentity
         pollTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
-                let delayMs = await self.fetchOnce(host: host)
+                let delayMs = await self.fetchOnce(host: host, expectedIdentity: expectedIdentity)
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
         }
     }
 
-    func stop() {
+    func stop(clearFrame: Bool = false) {
         pollTask?.cancel()
         pollTask = nil
         activeHost = nil
+        activeIdentity = nil
+        verifiedIdentityAt = nil
+        consecutiveFailures = 0
         etag = nil
         live = false
+        if clearFrame {
+            hasFrame = false
+            modeName = ""
+        }
     }
 
     #if DEBUG
@@ -90,25 +102,51 @@ import SwiftUI
     }
     #endif
 
-    func step(_ direction: String) async {
-        guard let host = activeHost, !switching else { return }
-        guard let url = URL(string: "http://\(host)/api/display/\(direction)") else { return }
+    /// Route screen-change commands through `ClockModel.stepDisplay` so the
+    /// identity-checked `LocalNetworkClockClient` verifies the clock's MAC
+    /// immediately before sending any mutating `POST /api/display/*`.
+    func step(_ direction: String, using model: ClockModel) async {
+        guard let host = activeHost, let expectedIdentity = activeIdentity, !switching else { return }
         switching = true
         defer { switching = false }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 3
-        if let (data, resp) = try? await session.data(for: req),
-           let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let mode = json["mode"] as? String {
+        if let mode = await model.stepDisplay(direction) {
             modeName = Self.friendlyMode(mode)
         }
         try? await Task.sleep(for: .milliseconds(160))
-        _ = await fetchOnce(host: host)
+        _ = await fetchOnce(host: host, expectedIdentity: expectedIdentity)
     }
 
-    private func fetchOnce(host: String) async -> Int {
+    /// Pin the clock's eFuse identity via `/api/debug` before displaying frames
+    /// from an address, and re-verify periodically or after any fetch failure
+    /// so a DHCP reassignment cannot display another SugarClock's readings.
+    private func verifyIdentity(host: String, expectedIdentity: String) async -> Bool {
+        guard let url = URL(string: "http://\(host)/api/debug") else { return false }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 3
+        guard let (data, response) = try? await session.data(for: req),
+              !Task.isCancelled,
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let mac = json["mac"] as? String,
+              LocalClockIdentity.identity(fromMAC: mac) == expectedIdentity else {
+            return false
+        }
+        verifiedIdentityAt = Date()
+        return true
+    }
+
+    private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
+        let needsIdentityCheck = verifiedIdentityAt.map { Date().timeIntervalSince($0) >= 30 } ?? true
+        if needsIdentityCheck {
+            guard await verifyIdentity(host: host, expectedIdentity: expectedIdentity) else {
+                verifiedIdentityAt = nil
+                live = false
+                hasFrame = false
+                etag = nil
+                return 2000
+            }
+        }
         guard let url = URL(string: "http://\(host)/api/display/frame") else { return 1500 }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -121,23 +159,36 @@ import SwiftUI
             }
             switch http.statusCode {
             case 204:
+                consecutiveFailures = 0
                 return 250
             case 304:
+                consecutiveFailures = 0
                 live = true
                 return 350
             case 200 where data.count == Self.byteCount:
+                consecutiveFailures = 0
                 rgb = [UInt8](data)
                 etag = http.value(forHTTPHeaderField: "ETag")
                 hasFrame = true
                 live = true
                 return 350
             default:
-                live = false
+                recordFailure()
                 return 1500
             }
         } catch {
-            live = false
+            recordFailure()
             return 1500
+        }
+    }
+
+    private func recordFailure() {
+        live = false
+        verifiedIdentityAt = nil
+        consecutiveFailures += 1
+        if consecutiveFailures >= 2 {
+            hasFrame = false
+            etag = nil
         }
     }
 
@@ -177,8 +228,11 @@ struct LiveClockDisplayCard: View {
     @StateObject private var poller = LiveDisplayPoller()
     var embeddedInHero: Bool = false
 
+    /// Only trust the actively verified local-network session host (never an
+    /// unverified cached IP that DHCP may have reassigned to another clock).
     private var clockHost: String? {
-        model.activeLink?.host ?? model.selected?.host ?? (model.status["wifi_ip"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard model.sessionReady else { return nil }
+        return model.activeLink?.host
     }
 
     var body: some View {
@@ -192,24 +246,40 @@ struct LiveClockDisplayCard: View {
             }
         }
         .onAppear { syncPolling() }
-        .onDisappear { poller.stop() }
+        .onDisappear { poller.stop(clearFrame: false) }
         .onChange(of: clockHost) { _, _ in syncPolling() }
+        .onChange(of: model.selected?.id) { _, _ in syncPolling() }
+        .onChange(of: model.sessionReady) { _, _ in syncPolling() }
         .onChange(of: model.busy) { _, _ in syncPolling() }
         .onChange(of: model.settingsUpdatePhase) { _, _ in syncPolling() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { syncPolling() } else { poller.stop() }
+            if phase == .active { syncPolling() } else { poller.stop(clearFrame: false) }
         }
     }
 
     private var displayContent: some View {
         VStack(spacing: 14) {
             // Sleek TC001 dark chassis + 32x8 pixel matrix
-            ZStack {
+            ZStack(alignment: .topTrailing) {
                 if poller.hasFrame {
                     MatrixPixelCanvas(rgb: poller.rgb)
                         .aspectRatio(4, contentMode: .fit)
+                        .opacity(poller.live ? 1 : 0.45)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .accessibilityLabel(poller.modeName.isEmpty ? "Live clock display" : "Live clock display: \(poller.modeName)")
+                        .accessibilityLabel(
+                            poller.live
+                                ? (poller.modeName.isEmpty ? "Live clock display" : "Live clock display: \(poller.modeName)")
+                                : "Old clock display frame (reconnecting)"
+                        )
+                    if !poller.live {
+                        Text("Last frame")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.72), in: Capsule())
+                            .padding(6)
+                    }
                 } else {
                     fallbackMatrixPlaceholder
                         .aspectRatio(4, contentMode: .fit)
@@ -264,7 +334,7 @@ struct LiveClockDisplayCard: View {
 
     private func stepButton(direction: String, symbol: String, label: String) -> some View {
         Button {
-            Task { await poller.step(direction) }
+            Task { await poller.step(direction, using: model) }
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .bold))
@@ -294,23 +364,34 @@ struct LiveClockDisplayCard: View {
     private var fallbackMatrixPlaceholder: some View {
         ZStack {
             Color(red: 0.03, green: 0.035, blue: 0.04)
-            if let g = model.status["glucose"] as? Int, g > 0 {
+            if let g = model.status["glucose"] as? Int, g > 0, model.status["data_received"] as? Bool != false {
+                let staleTimeoutMs = Double(model.settings["stale_timeout_min"] as? Int ?? 20) * 60_000
+                let ageMs = (model.status["data_age_ms"] as? NSNumber)?.doubleValue
+                let isStale = (model.status["display_state"] as? String) == "STALE" || (ageMs.map { $0 > staleTimeoutMs } ?? false)
+                let isFreshLive = model.sessionReady && !isStale
                 let useMMOL = model.settings["use_mmol"] as? Bool == true
                 let formatted = useMMOL ? String(format: "%.1f", Double(g) / 18.0) : "\(g)"
-                HStack(spacing: 6) {
-                    Text(formatted)
-                        .font(.system(size: 28, weight: .bold, design: .monospaced))
-                        .foregroundStyle(SugarTheme.ledMint)
-                    if let trend = model.status["trend"] as? String {
-                        Text(Self.trendSymbol(trend))
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(SugarTheme.ledMint)
+                VStack(spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(formatted)
+                            .font(.system(size: 28, weight: .bold, design: .monospaced))
+                            .foregroundStyle(isFreshLive ? SugarTheme.ledMint : Color.white.opacity(0.45))
+                        if let trend = model.status["trend"] as? String {
+                            Text(Self.trendSymbol(trend))
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(isFreshLive ? SugarTheme.ledMint : Color.white.opacity(0.45))
+                        }
+                    }
+                    if !isFreshLive {
+                        Text(model.sessionReady ? "Old reading" : "Offline · Last reading")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.5))
                     }
                 }
             } else {
                 HStack(spacing: 8) {
                     if clockHost != nil { ProgressView().tint(.white.opacity(0.6)).scaleEffect(0.8) }
-                    Text(clockHost != nil ? "Loading display…" : "Connected via Bluetooth")
+                    Text(clockHost != nil ? "Loading display…" : (model.sessionReady ? "Connected via Bluetooth" : "Not connected"))
                         .font(.caption.monospaced())
                         .foregroundStyle(Color.white.opacity(0.55))
                 }
@@ -319,11 +400,11 @@ struct LiveClockDisplayCard: View {
     }
 
     private func syncPolling() {
-        guard scenePhase == .active, !model.busy, model.settingsUpdatePhase == .idle else {
-            poller.stop()
+        guard scenePhase == .active, model.sessionReady, !model.busy, model.settingsUpdatePhase == .idle else {
+            poller.stop(clearFrame: !model.sessionReady)
             return
         }
-        poller.start(host: clockHost)
+        poller.start(host: clockHost, expectedIdentity: model.selected?.id)
     }
 
     private static func trendSymbol(_ trend: String) -> String {

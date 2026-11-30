@@ -91,6 +91,7 @@ struct OnboardingFlowView: View {
     @State private var showSourcePw = false
     @State private var connectingSource = false
     @State private var sourceError = ""
+    @State private var sourceSavedPendingReading = false
 
     // Alarms (Step 5)
     @State private var selectedAlarm = "both" // "both", "low", "none"
@@ -731,6 +732,12 @@ struct OnboardingFlowView: View {
                     leading: .symbol("play.fill")
                 ) { selectedSource = 2; sourceError = "" }
             }
+            if !sourceError.isEmpty {
+                Text(sourceError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
         case .signIn:
             screenHeading(
                 title: signInTitle,
@@ -797,22 +804,30 @@ struct OnboardingFlowView: View {
                 .padding(.top, 4)
             }
         case .alarms:
+            let supportsAlertMode = model.fields.contains(where: { $0["key"] as? String == "alert_mode" })
+            let useMMOL = model.settings["use_mmol"] as? Bool == true
+            let lowText = useMMOL ? String(format: "%.1f", Double(onboardingAlarmLow) / 18.0) : "\(onboardingAlarmLow)"
+            let highText = useMMOL ? String(format: "%.1f", Double(onboardingAlarmHigh) / 18.0) : "\(onboardingAlarmHigh)"
+            let unitLabel = useMMOL ? "mmol/L" : "mg/dL"
+
             screenHeading(title: "Want an alarm when\nyou're out of range?", compact: true)
             VStack(spacing: 10) {
                 OnboardingOptionRow(
                     title: "Lows and highs",
-                    subtitle: "Below 70 or above 250 mg/dL",
+                    subtitle: "Below \(lowText) or above \(highText) \(unitLabel)",
                     tag: "Suggested",
-                    selected: selectedAlarm == "both",
+                    selected: selectedAlarm == "both" || (!supportsAlertMode && selectedAlarm == "low"),
                     leading: .symbol("arrow.up.arrow.down")
                 ) { selectedAlarm = "both" }
 
-                OnboardingOptionRow(
-                    title: "Lows only",
-                    subtitle: "Below 70 mg/dL",
-                    selected: selectedAlarm == "low",
-                    leading: .symbol("arrow.down")
-                ) { selectedAlarm = "low" }
+                if supportsAlertMode {
+                    OnboardingOptionRow(
+                        title: "Lows only",
+                        subtitle: "Below \(lowText) \(unitLabel)",
+                        selected: selectedAlarm == "low",
+                        leading: .symbol("arrow.down")
+                    ) { selectedAlarm = "low" }
+                }
 
                 OnboardingOptionRow(
                     title: "No alarm",
@@ -985,15 +1000,22 @@ struct OnboardingFlowView: View {
                 .disabled(!chooseOtherNetwork && selectedSSID.isEmpty)
 
             case .source:
-                Button("Continue") {
+                Button {
                     if selectedSource == 2 {
                         Task { await connectDemoAndFinishSource() }
                     } else {
                         sourceError = ""
+                        sourceSavedPendingReading = false
                         go(to: .signIn)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        if connectingSource { ProgressView().tint(.white) }
+                        Text(connectingSource ? "Saving…" : "Continue")
                     }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
+                .disabled(connectingSource)
 
             case .signIn:
                 Button {
@@ -1001,11 +1023,20 @@ struct OnboardingFlowView: View {
                 } label: {
                     HStack(spacing: 8) {
                         if connectingSource { ProgressView().tint(.white) }
-                        Text(connectingSource ? "Connecting…" : "Connect")
+                        Text(connectingSource ? "Connecting…" : (sourceSavedPendingReading ? "Check again" : "Connect"))
                     }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
                 .disabled(connectingSource || !canConnectSource)
+
+                if sourceSavedPendingReading, !connectingSource {
+                    Button("Continue while it syncs") {
+                        sourceSavedPendingReading = false
+                        sourceError = ""
+                        go(to: .alarms)
+                    }
+                    .buttonStyle(OnboardingPillButtonStyle(variant: .tertiary))
+                }
 
             case .alarms:
                 Button {
@@ -1520,6 +1551,9 @@ struct OnboardingFlowView: View {
         }
     }
 
+    private var onboardingAlarmLow: Int { model.settings["alert_low"] as? Int ?? 70 }
+    private var onboardingAlarmHigh: Int { model.settings["alert_high"] as? Int ?? 250 }
+
     private func joinSelectedWiFi() async {
         let targetSSID = chooseOtherNetwork ? manualSSID.trimmingCharacters(in: .whitespacesAndNewlines) : selectedSSID
         guard !targetSSID.isEmpty else { return }
@@ -1542,13 +1576,32 @@ struct OnboardingFlowView: View {
         }
 
         await model.command("wifi.trial", fields: ["patch": patch])
+        if !model.message.isEmpty,
+           !model.message.hasPrefix("Request queued"),
+           !model.message.hasPrefix("Request applied") {
+            wifiError = model.message
+            return
+        }
 
+        var sawTrialInProgress = false
         for _ in 0..<16 {
             try? await Task.sleep(for: .seconds(1.5))
-            try? await model.refresh()
+            guard (try? await model.refresh()) != nil else { continue }
             let trial = (model.status["trial"] as? String ?? "").lowercased()
+            if trial.hasPrefix("failed") {
+                let detail = model.status["trial_detail"] as? String ?? ""
+                wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
+                return
+            }
+            if trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
+                sawTrialInProgress = true
+                continue
+            }
             let connected = (model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
-            if connected || trial == "succeeded" {
+            let activeSSID = model.settings["wifi_ssid"] as? String ?? ""
+            let joinedTarget = trial == "succeeded" ||
+                (connected && activeSSID == targetSSID && (!savedSameSSID || sawTrialInProgress))
+            if joinedTarget {
                 wifiPassword = ""
                 selectedSSID = targetSSID
                 await model.tryUpgradeToLocalWiFi()
@@ -1557,21 +1610,25 @@ struct OnboardingFlowView: View {
                 go(to: .source)
                 return
             }
-            if trial.hasPrefix("failed") {
-                let detail = model.status["trial_detail"] as? String ?? ""
-                wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
-                return
-            }
         }
-        wifiError = "Still trying to connect. Check your password and try again."
+        wifiError = "Still trying to connect to \(targetSSID). Check your password and try again."
     }
 
     private func connectDemoAndFinishSource() async {
+        connectingSource = true
+        sourceError = ""
+        defer { connectingSource = false }
         var patch: [String: Any] = ["data_source": 2]
         let supported = Set(model.fields.compactMap { $0["key"] as? String })
         if supported.contains("glucose_enabled") { patch["glucose_enabled"] = true }
-        if supported.contains("timezone") { patch["timezone"] = ClockTimeZone.forPhoneTimeZone().posix }
-        _ = await model.save(patch)
+        if supported.contains("timezone"), let phoneTZ = ClockTimeZone.forPhoneTimeZone() {
+            patch["timezone"] = phoneTZ.posix
+        }
+        let ok = await model.save(patch)
+        guard ok else {
+            sourceError = model.message.isEmpty ? "Couldn't switch to demo readings. Check the clock connection and try again." : model.message
+            return
+        }
         go(to: .alarms)
     }
 
@@ -1603,18 +1660,40 @@ struct OnboardingFlowView: View {
         let ok = await model.save(patch)
         dexcomPass = ""; librePass = ""; nightscoutToken = ""
         guard ok else {
+            sourceSavedPendingReading = false
             sourceError = model.message.isEmpty ? "Couldn't save your account. Check your details and try again." : model.message
             return
         }
 
         await model.triggerGlucoseTest()
-        for _ in 0..<5 {
+        var confirmedReading = false
+        for _ in 0..<6 {
             try? await Task.sleep(for: .seconds(1.5))
-            try? await model.refresh()
-            if model.status["data_received"] as? Bool == true { break }
+            guard (try? await model.refresh()) != nil else { continue }
+            let received = model.status["data_received"] as? Bool == true
+            let failures = model.status["provider_failures"] as? Int ?? 0
+            let fetching = model.status["provider_fetching"] as? Bool ?? false
+            if received && failures == 0 {
+                confirmedReading = true
+                break
+            }
+            if failures > 0 && !fetching {
+                sourceSavedPendingReading = true
+                let code = model.status["provider_http"] as? Int ?? 0
+                sourceError = (code == 401 || code == 403 || code == 500)
+                    ? "Credentials saved, but \(sourceRecapLabel) rejected the sign-in. Double-check your details and try again."
+                    : "Credentials saved, but \(sourceRecapLabel) didn't return a reading. Check your details or retry."
+                return
+            }
         }
-        showToast("\(sourceRecapLabel) connected")
-        go(to: .alarms)
+        if confirmedReading {
+            sourceSavedPendingReading = false
+            showToast("\(sourceRecapLabel) connected")
+            go(to: .alarms)
+        } else {
+            sourceSavedPendingReading = true
+            sourceError = "Credentials saved on clock, but no reading has arrived from \(sourceRecapLabel) yet. Check your login and tap Check again, or continue while it syncs."
+        }
     }
 
     private func toggleAlarmPreview() {
@@ -1656,14 +1735,23 @@ struct OnboardingFlowView: View {
 
         let supported = Set(model.fields.compactMap { $0["key"] as? String })
         var patch: [String: Any] = [:]
-        if supported.contains("timezone") {
-            patch["timezone"] = ClockTimeZone.forPhoneTimeZone().posix
+        if supported.contains("timezone"), let phoneTZ = ClockTimeZone.forPhoneTimeZone() {
+            patch["timezone"] = phoneTZ.posix
         }
         if supported.contains("alert_enabled") {
             let enabled = selectedAlarm != "none"
             patch["alert_enabled"] = enabled
-            if enabled, supported.contains("alert_mode") {
-                patch["alert_mode"] = selectedAlarm == "low" ? 1 : 0
+            if enabled {
+                let effectiveLowOnly = selectedAlarm == "low" && supported.contains("alert_mode")
+                if supported.contains("alert_mode") {
+                    patch["alert_mode"] = effectiveLowOnly ? 1 : 0
+                }
+                if supported.contains("alert_low") {
+                    patch["alert_low"] = onboardingAlarmLow
+                }
+                if !effectiveLowOnly, supported.contains("alert_high") {
+                    patch["alert_high"] = onboardingAlarmHigh
+                }
             }
         }
         if !patch.isEmpty {

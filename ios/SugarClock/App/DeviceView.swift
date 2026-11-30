@@ -264,7 +264,7 @@ struct DeviceView: View {
 
     private var setupChecklistCard: some View {
         let wifiDone = model.isWiFiConfigured
-        let sourceDone = !model.needsSetup || (wifiDone && !model.needsSetup)
+        let sourceDone = model.isGlucoseSourceConfigured
         let stepsRemaining = (wifiDone ? 0 : 1) + (sourceDone ? 0 : 1)
 
         return VStack(alignment: .leading, spacing: 14) {
