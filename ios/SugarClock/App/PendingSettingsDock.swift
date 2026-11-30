@@ -2,219 +2,365 @@ import SwiftUI
 
 /// The inset reserves space for the final field and follows the keyboard.
 /// Each settings screen owns its sheet; navigation never sends or drops edits.
-struct ClockSettingsDock:ViewModifier {
-    @EnvironmentObject var model:ClockModel
-    let enabled:Bool
-    @State private var reviewing=false
-    private var needsAttention:Bool {
-        if !model.draftStorageMessage.isEmpty {return true}
-        guard let id=model.selected?.id,let receipt=model.saveReceipts[id] else {return false}
-        switch receipt.phase {case .unconfirmed,.failed:return true;default:return false}
+struct ClockSettingsDock: ViewModifier {
+    @EnvironmentObject var model: ClockModel
+    let enabled: Bool
+    @State private var reviewing = false
+    private var needsAttention: Bool {
+        if !model.draftStorageMessage.isEmpty { return true }
+        guard let id = model.selected?.id, let receipt = model.saveReceipts[id] else { return false }
+        switch receipt.phase { case .unconfirmed, .failed: return true; default: return false }
     }
-    func body(content:Content)->some View {
-        content.safeAreaInset(edge:.bottom,spacing:0) {
-            if enabled,model.selected != nil,
-               model.pendingChangeCount>0 || model.settingsUpdatePhase != .idle || needsAttention {
-                PendingSettingsBar(review:{reviewing=true})
-                    .frame(maxWidth:720).padding(.horizontal,16).padding(.vertical,10)
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if enabled, model.selected != nil,
+               model.pendingChangeCount > 0 || model.settingsUpdatePhase != .idle || needsAttention {
+                PendingSettingsBar(review: { reviewing = true })
+                    .frame(maxWidth: 720)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
             }
         }
         #if DEBUG
         .onAppear {
-            if enabled,ScreenshotPreview.requestedScreen=="pending-sheet" {reviewing=true}
+            if enabled, ScreenshotPreview.requestedScreen == "pending-sheet" { reviewing = true }
         }
         #endif
-        .sheet(isPresented:$reviewing) {
-            NavigationStack {PendingSettingsReview()}
-                .presentationDetents([.large]).presentationDragIndicator(.visible)
+        .sheet(isPresented: $reviewing) {
+            PendingSettingsReview()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
         }
     }
 }
 
-struct PendingSettingsBar:View {
-    @EnvironmentObject var model:ClockModel
+/// Sleek dark floating change bar matching `.changebar` in `app-redesign-v2`.
+struct PendingSettingsBar: View {
+    @EnvironmentObject var model: ClockModel
     @Environment(\.dynamicTypeSize) private var typeSize
-    let review:()->Void
-    private var title:String {
+    let review: () -> Void
+
+    private var labelText: String {
         switch model.settingsUpdatePhase {
-        case .waiting:return "Connecting…"
-        case .sending:return "Updating settings…"
-        case .idle:return model.pendingChangeCount>0 ? "Update clock":"Review update"
+        case .waiting: return "Connecting to clock…"
+        case .sending: return "Sending to clock…"
+        case .idle:
+            let n = model.pendingChangeCount
+            if n == 0 { return "Update needs attention" }
+            return n == 1 ? "1 change waiting" : "\(n) changes waiting"
         }
     }
-    private var count:String {
-        let n=model.pendingChangeCount
-        return n==1 ? "1 change pending":"\(n) changes pending"
+
+    private var sendTitle: String {
+        switch model.settingsUpdatePhase {
+        case .waiting, .sending: return "Sending"
+        case .idle: return model.pendingChangeCount > 0 ? "Send" : "Review"
+        }
     }
-    private var primary:some View {
+
+    private var sendButton: some View {
         Button {
-            if model.pendingChangeCount==0 {review()}
-            else {Task {await model.updateSettings()}}
-        } label:{
-            HStack(spacing:10) {
-                if model.settingsUpdatePhase != .idle {ProgressView().tint(SugarTheme.buttonText)}
-                VStack(spacing:2) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    if model.pendingChangeCount>0 {Text(count).font(.caption)}
+            if model.pendingChangeCount == 0 { review() }
+            else { Task { await model.updateSettings() } }
+        } label: {
+            HStack(spacing: 6) {
+                if model.settingsUpdatePhase != .idle {
+                    ProgressView().tint(Color(red: 0.059, green: 0.102, blue: 0.078)).scaleEffect(0.8)
                 }
-            }.frame(maxWidth:.infinity,minHeight:42).padding(.vertical,6).padding(.horizontal,12)
+                Text(sendTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.059, green: 0.102, blue: 0.078))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .background(SugarTheme.ledMint, in: RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(.plain).foregroundStyle(SugarTheme.buttonText)
-        .background(SugarTheme.accent,in:RoundedRectangle(cornerRadius:16))
-        .disabled(model.settingsUpdatePhase != .idle || (model.pendingChangeCount>0 && !model.canRequestSettingsUpdate))
-        .accessibilityLabel(title).accessibilityValue(model.pendingChangeCount>0 ? count:"")
+        .buttonStyle(.plain)
+        .disabled(model.settingsUpdatePhase != .idle || (model.pendingChangeCount > 0 && !model.canRequestSettingsUpdate))
+        .opacity((model.settingsUpdatePhase != .idle || (model.pendingChangeCount > 0 && !model.canRequestSettingsUpdate)) ? 0.55 : 1)
+        .accessibilityLabel(sendTitle)
+        .accessibilityValue(labelText)
         .accessibilityIdentifier("pending-update-button")
     }
-    private var secondary:some View {
+
+    private var reviewButton: some View {
         Button {
-            if model.settingsUpdatePhase == .waiting {model.cancelSettingsUpdate()}
-            else {review()}
-        } label:{
-            VStack(spacing:4) {
-                Image(systemName:model.settingsUpdatePhase == .waiting ? "xmark":"list.bullet")
-                Text(model.settingsUpdatePhase == .waiting ? "Cancel":"Review").font(.caption.weight(.semibold))
-            }.frame(minWidth:70,minHeight:54).frame(maxWidth:typeSize.isAccessibilitySize ? .infinity:nil)
-        }.buttonStyle(.plain).foregroundStyle(SugarTheme.accent)
-            .accessibilityLabel(model.settingsUpdatePhase == .waiting ? "Cancel update, keep changes":"Review pending changes")
-            .accessibilityIdentifier("pending-review-button")
+            if model.settingsUpdatePhase == .waiting { model.cancelSettingsUpdate() }
+            else { review() }
+        } label: {
+            Text(model.settingsUpdatePhase == .waiting ? "Cancel" : "Review")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.86))
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.settingsUpdatePhase == .waiting ? "Cancel update, keep changes" : "Review pending changes")
+        .accessibilityIdentifier("pending-review-button")
     }
-    var body:some View {
-        Group {
-            if typeSize.isAccessibilitySize {VStack(spacing:8) {primary;secondary}}
-            else {HStack(spacing:6) {primary;secondary}}
-        }.padding(7).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:23))
-            .overlay(RoundedRectangle(cornerRadius:23).strokeBorder(SugarTheme.border.opacity(0.7),lineWidth:1))
-            .shadow(color:.black.opacity(0.12),radius:16,x:0,y:5)
-    }
-}
 
-struct PendingSettingsFeedback:View {
-    @EnvironmentObject var model:ClockModel
-    @State private var showingDetails=false
-    @State private var feedbackDate=Date()
-    var includesConnection=false
-    private var receipt:SavePhase? {model.selected.flatMap {model.saveReceipts[$0.id]?.phase}}
-    var body:some View {
-        // One expiry tick hides a successful receipt without deleting its audit state.
+    var body: some View {
         Group {
-            let feedback=SettingsFeedback.resolve(phase:receipt,now:feedbackDate,
-                storage:model.draftStorageMessage,
-                update:model.settingsUpdatePhase == .idle ? model.settingsUpdateMessage:"",
-                message:includesConnection ? model.message:"",
-                updating:model.settingsUpdatePhase != .idle,
-                loaded:model.hasLoadedSettings,ready:model.sessionReady,
-                syncing:model.syncingSettings,includesConnection:includesConnection)
-            HStack(spacing:8) {
-                if let feedback {
-                    Button {showingDetails=true} label:{
-                        Label(feedback.title,systemImage:feedback.attention ? "exclamationmark.circle":"checkmark.circle")
-                            .lineLimit(1).truncationMode(.tail).frame(maxWidth:.infinity,alignment:.leading)
-                    }.buttonStyle(.plain)
-                        .foregroundStyle(feedback.attention ? .orange:SugarTheme.secondary)
-                        .accessibilityLabel(feedback.title).accessibilityHint("Show details")
-                        .alert(feedback.title,isPresented:$showingDetails) {
-                            if includesConnection,!model.sessionReady,!model.reconnecting,!model.updatingClock {
-                                Button("Retry connection") {Task {await model.retrySelected()}}
-                            }
-                            Button("OK",role:.cancel) {}
-                        } message:{Text(feedback.detail)}
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(labelText)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white)
+                    HStack(spacing: 8) { sendButton; reviewButton }
                 }
-            }.font(.footnote).frame(maxWidth:.infinity,minHeight:includesConnection || feedback != nil ? 44:0,alignment:.leading)
+            } else {
+                HStack(spacing: 10) {
+                    Text(labelText)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    reviewButton
+                    sendButton
+                }
+            }
         }
-        .task(id:receipt) {
-            feedbackDate=Date()
-            guard case .saved(let date)=receipt else {return}
-            let remaining=date.addingTimeInterval(SettingsFeedback.successDuration).timeIntervalSinceNow
-            guard remaining>0 else {return}
-            do {try await Task.sleep(for:.seconds(remaining))} catch {return}
-            feedbackDate=Date()
-        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.059, green: 0.102, blue: 0.078), in: RoundedRectangle(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.24), radius: 18, x: 0, y: 8)
     }
-
 }
 
-struct PendingSettingsReview:View {
-    @EnvironmentObject var model:ClockModel
+struct PendingSettingsFeedback: View {
+    @EnvironmentObject var model: ClockModel
+    @State private var showingDetails = false
+    @State private var feedbackDate = Date()
+    var includesConnection = false
+    private var receipt: SavePhase? { model.selected.flatMap { model.saveReceipts[$0.id]?.phase } }
+    var body: some View {
+        let feedback = SettingsFeedback.resolve(
+            phase: receipt,
+            now: feedbackDate,
+            storage: model.draftStorageMessage,
+            update: model.settingsUpdatePhase == .idle ? model.settingsUpdateMessage : "",
+            message: includesConnection ? model.message : "",
+            updating: model.settingsUpdatePhase != .idle,
+            loaded: model.hasLoadedSettings,
+            ready: model.sessionReady,
+            syncing: model.syncingSettings,
+            includesConnection: includesConnection
+        )
+        Group {
+            if let feedback {
+                Button { showingDetails = true } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: feedback.attention ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(feedback.attention ? Color.orange : SugarTheme.accent)
+                        Text(feedback.title)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(SugarTheme.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(SugarTheme.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(feedback.attention ? SugarTheme.warningTint : SugarTheme.accentTint, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(feedback.title)
+                .accessibilityHint("Show details")
+                .alert(feedback.title, isPresented: $showingDetails) {
+                    if includesConnection, !model.sessionReady, !model.reconnecting, !model.updatingClock {
+                        Button("Retry connection") { Task { await model.retrySelected() } }
+                    }
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(feedback.detail)
+                }
+            }
+        }
+        .task(id: receipt) {
+            feedbackDate = Date()
+            guard case .saved(let date) = receipt else { return }
+            let remaining = date.addingTimeInterval(SettingsFeedback.successDuration).timeIntervalSinceNow
+            guard remaining > 0 else { return }
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            feedbackDate = Date()
+        }
+    }
+}
+
+/// Changes waiting sheet matching `04-changes-waiting.png`.
+struct PendingSettingsReview: View {
+    @EnvironmentObject var model: ClockModel
     @Environment(\.dismiss) private var dismiss
-    private var keys:[String] {model.settingsDraft.changed.sorted()}
-    var body:some View {
-        SugarScreen {
-            VStack(alignment:.leading,spacing:4) {
-                Text(model.selected?.nickname ?? "SugarClock").font(.headline)
-                if let date=model.lastSettingsRefresh {
-                    (Text("Clock settings last read ") + Text(date,style:.relative) + Text(" ago"))
-                        .font(.caption).foregroundStyle(SugarTheme.secondary)
-                }
-            }
-            PendingSettingsFeedback()
-            if keys.isEmpty {
-                Label("No pending changes",systemImage:"checkmark.circle")
-                    .foregroundStyle(SugarTheme.secondary)
-            }
-            ForEach(keys,id:\.self) {key in
-                SugarCard(spacing:10) {
-                    HStack {
-                        Text(label(key)).font(.headline)
-                        Spacer()
-                        Button(role:.destructive) {
-                            model.discardSettingChange(key)
-                        } label:{
-                            Image(systemName:"xmark").font(.subheadline.weight(.semibold))
-                                .frame(width:44,height:44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(SugarTheme.secondary)
-                            .disabled(!model.canEditSettingsDraft || model.settingsUpdatePhase != .idle)
-                            .accessibilityLabel("Discard \(label(key)) change")
+    private var keys: [String] { model.settingsDraft.changed.sorted() }
+
+    private var headlineText: String {
+        let n = keys.count
+        if n == 0 { return "No changes waiting" }
+        return n == 1 ? "1 change waiting" : "\(n) changes waiting"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 18) {
+                    VStack(spacing: 6) {
+                        Text(headlineText)
+                            .font(.system(size: 24, weight: .heavy, design: .rounded))
+                            .multilineTextAlignment(.center)
+                        Text("Send them when you’re near the clock.")
+                            .font(.system(size: 16))
+                            .foregroundStyle(SugarTheme.secondary)
+                            .multilineTextAlignment(.center)
                     }
-                    Divider()
-                    DetailRow(title:"On clock",value:clockValue(key))
-                    DetailRow(title:"Your change",value:draftValue(key))
-                    if key=="glucose_enabled",model.settingsDraft.booleans[key]==false {
-                        Text("Glucose alerts will also be disabled.").font(.footnote).foregroundStyle(SugarTheme.secondary)
+                    .padding(.top, 16)
+
+                    PendingSettingsFeedback()
+
+                    if !keys.isEmpty {
+                        AppGroup {
+                            ForEach(Array(keys.enumerated()), id: \.element) { idx, key in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(friendlyName(key))
+                                            .font(.system(size: 16.5, weight: .regular))
+                                            .foregroundStyle(SugarTheme.text)
+                                        HStack(spacing: 6) {
+                                            Text(clockValue(key))
+                                                .foregroundStyle(SugarTheme.secondary)
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundStyle(SugarTheme.secondary.opacity(0.65))
+                                            Text(draftValue(key))
+                                                .fontWeight(.semibold)
+                                                .foregroundStyle(SugarTheme.text)
+                                        }
+                                        .font(.system(size: 15).monospacedDigit())
+                                    }
+                                    Spacer(minLength: 8)
+                                    Button(role: .destructive) {
+                                        model.discardSettingChange(key)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(SugarTheme.secondary)
+                                            .frame(width: 32, height: 32)
+                                            .background(SugarTheme.card, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!model.canEditSettingsDraft || model.settingsUpdatePhase != .idle)
+                                    .accessibilityLabel("Remove \(label(key)) change")
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+
+                                if idx < keys.count - 1 {
+                                    SugarDivider(inset: 16)
+                                }
+                            }
+                        }
                     }
                 }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
             }
-        }
-        .navigationTitle("Pending changes")
-        .toolbar {ToolbarItem(placement:.confirmationAction) {Button("Done") {dismiss()}}}
-        .safeAreaInset(edge:.bottom,spacing:0) {
-            VStack(spacing:10) {
+
+            VStack(spacing: 4) {
                 switch model.settingsUpdatePhase {
                 case .waiting:
-                    HStack {SugarSpinner();Text("Connecting…")}.font(.subheadline)
-                    Button("Cancel update") {model.cancelSettingsUpdate()}.buttonStyle(SugarButtonStyle(prominent:false))
-                case .sending:
-                    HStack {SugarSpinner();Text("Updating settings…")}.font(.subheadline)
-                case .idle:
-                    if model.pendingChangeCount>0 {
-                        Button("Update clock") {Task {await model.updateSettings()}}
-                            .buttonStyle(SugarButtonStyle()).disabled(!model.canRequestSettingsUpdate)
+                    Button {
+                        model.cancelSettingsUpdate()
+                    } label: {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(.white)
+                            Text("Connecting…")
+                        }
                     }
+                    .buttonStyle(SugarButtonStyle(prominent: true))
+                    Button("Cancel") { model.cancelSettingsUpdate() }
+                        .buttonStyle(SugarTertiaryButtonStyle())
+                case .sending:
+                    Button {} label: {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(.white)
+                            Text("Sending")
+                        }
+                    }
+                    .buttonStyle(SugarButtonStyle(prominent: true))
+                    .disabled(true)
+                case .idle:
+                    if model.pendingChangeCount > 0 {
+                        Button("Send to clock") {
+                            Task {
+                                await model.updateSettings()
+                                if model.pendingChangeCount == 0 { dismiss() }
+                            }
+                        }
+                        .buttonStyle(SugarButtonStyle(prominent: true))
+                        .disabled(!model.canRequestSettingsUpdate)
+                    }
+                    Button("Keep for later") { dismiss() }
+                        .buttonStyle(SugarTertiaryButtonStyle())
                 }
-            }.frame(maxWidth:720).padding(.horizontal,20).padding(.vertical,12)
-                .frame(maxWidth:.infinity).background(.regularMaterial)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 18)
+            .background(SugarTheme.background)
+        }
+        .background(SugarTheme.background.ignoresSafeArea())
+    }
+
+    private func friendlyName(_ key: String) -> String {
+        switch key {
+        case "ambient_character", "ambient_creature": return "Pixel Pet"
+        case "use_24h": return "Clock style"
+        default: return label(key)
         }
     }
-    private func secret(_ key:String)->Bool {
-        model.settingsDraft.secrets[key] != nil || model.fields.first {$0["key"] as? String==key}?["type"] as? String=="secret"
+    private func secret(_ key: String) -> Bool {
+        model.settingsDraft.secrets[key] != nil || model.fields.first { $0["key"] as? String == key }?["type"] as? String == "secret"
     }
-    private func display(_ value:Any,key:String)->String {
-        if ["ambient_creature","ambient_character"].contains(key),let id=Int(String(describing:value)),let pet=PixelPetArtwork(rawValue:id) {return pet.name}
-        if SettingsDraft.threshold(key),let n=Int(String(describing:value)) {
-            return model.settingsDraft.mmol(key) ? String(format:"%.2f mmol/L",Double(n)/18):"\(n) mg/dL"
+    private func display(_ value: Any, key: String) -> String {
+        if ["ambient_creature", "ambient_character"].contains(key),
+           let id = Int(String(describing: value)),
+           let pet = PixelPetArtwork(rawValue: id) { return pet.name }
+        if key == "brightness", let raw = Int(String(describing: value)) {
+            return "\(max(1, min(100, Int((Double(raw) / 255.0 * 100.0).rounded()))))%"
         }
-        return String(describing:value)
+        if key == "data_source", let id = Int(String(describing: value)) {
+            return [0: "Nightscout", 1: "Dexcom", 2: "Demo", 3: "FreeStyle Libre"][id] ?? String(describing: value)
+        }
+        if key == "alert_mode", let id = Int(String(describing: value)) {
+            return [0: "Low & High", 1: "Low only", 2: "High only"][id] ?? String(describing: value)
+        }
+        if SettingsDraft.threshold(key), let n = Int(String(describing: value)) {
+            return model.settingsDraft.mmol(key) ? String(format: "%.1f mmol/L", Double(n) / 18) : "\(n) mg/dL"
+        }
+        return String(describing: value)
     }
-    private func clockValue(_ key:String)->String {
-        if secret(key) {return model.settings[key+"_configured"] as? Bool==true ? "Configured":"Not configured"}
-        guard let value=model.settings[key] else {return "Not available"}
-        if model.fields.first(where:{$0["key"] as? String==key})?["type"] as? String=="bool" {return value as? Bool==true ? "On":"Off"}
-        return display(value,key:key)
+    private func clockValue(_ key: String) -> String {
+        if secret(key) { return model.settings[key + "_configured"] as? Bool == true ? "Saved" : "Not set" }
+        guard let value = model.settings[key] else { return "—" }
+        if key == "use_24h" { return (value as? Bool == true) ? "24-hour" : "12-hour" }
+        if model.fields.first(where: { $0["key"] as? String == key })?["type"] as? String == "bool" {
+            return value as? Bool == true ? "On" : "Off"
+        }
+        return display(value, key: key)
     }
-    private func draftValue(_ key:String)->String {
-        if secret(key) {return model.settingsDraft.secrets[key]==2 ? "Clear saved value":"Replace with a new value"}
-        if let value=model.settingsDraft.booleans[key] {return value ? "On":"Off"}
-        let value=model.settingsDraft.text[key] ?? ""
-        if SettingsDraft.threshold(key) {return value+(model.settingsDraft.mmol(key) ? " mmol/L":" mg/dL")}
-        return display(value,key:key)
+    private func draftValue(_ key: String) -> String {
+        if secret(key) { return model.settingsDraft.secrets[key] == 2 ? "Remove" : "Replace" }
+        if key == "use_24h", let value = model.settingsDraft.booleans[key] { return value ? "24-hour" : "12-hour" }
+        if let value = model.settingsDraft.booleans[key] { return value ? "On" : "Off" }
+        let value = model.settingsDraft.text[key] ?? ""
+        if SettingsDraft.threshold(key) { return value + (model.settingsDraft.mmol(key) ? " mmol/L" : " mg/dL") }
+        return display(value, key: key)
     }
 }
