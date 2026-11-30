@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstring>
 #include <vector>
-struct AppConfig {char password[16];bool alert_enabled;uint32_t magic;bool glucose_enabled;int ambient_style;};
+struct AppConfig {char password[16];bool alert_enabled;uint32_t magic;bool glucose_enabled;int ambient_style;int alert_mode;};
 constexpr uint32_t CONFIG_MAGIC=1234;
 AppConfig config{};
 struct Prefs {
@@ -33,6 +33,10 @@ int main() {
  config.ambient_style=2;
  prefs.bytes.assign(bytes,bytes+offsetof(AppConfig,ambient_style));
  recover();assert(!config.glucose_enabled && config.ambient_style==2 && saves==3);
+ // Prior layout without alert_mode keeps NVS default while replaying prefix.
+ config.alert_mode=1;
+ prefs.bytes.assign(bytes,bytes+offsetof(AppConfig,alert_mode));
+ recover();assert(!config.glucose_enabled && config.alert_mode==1 && saves==4);
  // An unrecognized journal must not be interpreted as a partial configuration.
- prefs.bytes.resize(2);recover();assert(saves==3);
+ prefs.bytes.resize(2);recover();assert(saves==4);
 }

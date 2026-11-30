@@ -86,6 +86,14 @@ int main() {
     assert(due(54) == ALARM_URGENT && due(40) == ALARM_URGENT);
     assert(due(55) == ALARM_WARNING && due(69) == ALARM_WARNING);
     assert(due(251) == ALARM_WARNING && due(350) == ALARM_WARNING);  // highs never URGENT
+    // Alert mode: 0 = low & high, 1 = low only, 2 = high only (out-of-range defaults to both).
+    cfg.alert_mode = 1;  // low only
+    assert(due(40) == ALARM_URGENT && due(69) == ALARM_WARNING && due(100) == ALARM_NONE && due(350) == ALARM_NONE);
+    cfg.alert_mode = 2;  // high only
+    assert(due(40) == ALARM_NONE && due(69) == ALARM_NONE && due(100) == ALARM_NONE && due(251) == ALARM_WARNING);
+    cfg.alert_mode = 99;  // invalid falls back to both
+    assert(due(40) == ALARM_URGENT && due(350) == ALARM_WARNING);
+    cfg.alert_mode = 0;
     cfg.alert_low = 50; assert(due(52) == ALARM_URGENT); cfg.alert_low = 70;  // unordered thresholds
     cfg.alert_enabled = false; assert(due(40) == ALARM_NONE);
     cfg.alert_enabled = true; cfg.glucose_enabled = false; assert(due(40) == ALARM_NONE);

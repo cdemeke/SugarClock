@@ -47,6 +47,7 @@ const Field fields[] = {
     {"ambient_character",offsetof(AppConfig,ambient_creature),sizeof(((AppConfig*)0)->ambient_creature),Kind::Int,0,6,false},
     {"ambient_seasonal",offsetof(AppConfig,ambient_seasonal),sizeof(((AppConfig*)0)->ambient_seasonal),Kind::Bool,0,2147483647,false},
     {"alert_enabled",offsetof(AppConfig,alert_enabled),sizeof(((AppConfig*)0)->alert_enabled),Kind::Bool,0,2147483647,false},
+    {"alert_mode",offsetof(AppConfig,alert_mode),sizeof(((AppConfig*)0)->alert_mode),Kind::Int,0,2,false},
     {"alert_low",offsetof(AppConfig,alert_low),sizeof(((AppConfig*)0)->alert_low),Kind::Int,20,600,false},
     {"alert_high",offsetof(AppConfig,alert_high),sizeof(((AppConfig*)0)->alert_high),Kind::Int,20,600,false},
     {"alert_snooze_min",offsetof(AppConfig,alert_snooze_min),sizeof(((AppConfig*)0)->alert_snooze_min),Kind::Int,1,120,false},
@@ -173,7 +174,7 @@ const char* config_patch(AppConfig& c,JsonObjectConst patch,bool web,const Libre
   } else c.libre_patient_name[0]=0;
  }
  if(!(c.thresh_urgent_low<=c.thresh_low && c.thresh_low<c.thresh_high && c.thresh_high<=c.thresh_urgent_high)) return "threshold_order";
- if(c.alert_low>=c.alert_high) return "alert_order";
+ if(c.alert_mode==0 && c.alert_low>=c.alert_high) return "alert_order";
  if(!c.glucose_enabled) c.alert_enabled=false;
  if(!c.time_display_enabled && c.default_mode==1) c.default_mode=0;
  if(!c.ambient_enabled && c.default_mode==3) c.default_mode=0;

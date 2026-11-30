@@ -85,6 +85,10 @@ int main() {
  deserializeJson(patch,"{\"future_field\":1}");assert(config_patch(config,patch.as<JsonObjectConst>()));
  deserializeJson(patch,"{\"dexcom_password\":null}");assert(!config_patch(config,patch.as<JsonObjectConst>()));assert(!config.dexcom_password[0]);
  deserializeJson(patch,"{\"alert_low\":300}");assert(!strcmp(config_patch(config,patch.as<JsonObjectConst>()),"alert_order"));config.alert_low=70;
+ deserializeJson(patch,"{\"alert_mode\":1,\"alert_low\":300}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && config.alert_mode==1 && config.alert_low==300);
+ deserializeJson(patch,"{\"alert_mode\":2,\"alert_high\":60}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && config.alert_mode==2 && config.alert_high==60);
+ deserializeJson(patch,"{\"alert_mode\":3}");assert(!strcmp(config_patch(config,patch.as<JsonObjectConst>()),"alert_mode"));
+ deserializeJson(patch,"{\"alert_mode\":0,\"alert_low\":70,\"alert_high\":250}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && config.alert_mode==0);
 
  config.alert_enabled=true;strcpy(config.dexcom_password,"saved-password");
  AppConfig enabled=config;

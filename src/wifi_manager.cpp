@@ -454,7 +454,9 @@ bool wifi_scan_start() {
     } else if (WiFi.getMode() == WIFI_MODE_NULL) {
         WiFi.mode(WIFI_STA);
     }
-    int rc = WiFi.scanNetworks(true /* async */, true /* show hidden */);
+    // Use a 350ms max active dwell per channel so 2.4 GHz APs are found reliably
+    // even while BLE and the setup SoftAP share the radio.
+    int rc = WiFi.scanNetworks(true /* async */, true /* show hidden */, false /* active */, 350);
     if (rc == WIFI_SCAN_FAILED) {
         scan_failed = true;
         Serial.println("[WIFI] Scan failed to start");
@@ -470,6 +472,16 @@ bool wifi_scan_start() {
 static void scan_collect() {
     int n = WiFi.scanComplete();
     if (n < 0) return;
+
+    // If a scan during BLE/SoftAP radio sharing catches 0 beacons, preserve the
+    // previous cached scan (e.g. boot scan) instead of blanking the network list.
+    if (n == 0 && scan_cache_count > 0) {
+        WiFi.scanDelete();
+        scan_running = false;
+        scan_completed_ms = millis();
+        Serial.printf("[WIFI] Scan returned 0 raw; keeping %d cached networks\n", scan_cache_count);
+        return;
+    }
 
     scan_cache_count = 0;
     for (int i = 0; i < n; i++) {

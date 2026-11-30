@@ -7,7 +7,7 @@ struct Driver {
  int result=WIFI_SCAN_RUNNING,calls=0;
  int getMode() {return WIFI_STA;}
  void mode(int) {}
- int scanNetworks(bool,bool) {++calls;return result;}
+ int scanNetworks(bool,bool,bool=false,uint32_t=300) {++calls;return result;}
  int scanComplete() {return result;}
 } WiFi;
 struct {void println(const char*) {}} Serial;
