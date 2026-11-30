@@ -6,6 +6,9 @@
 // Initialize time engine (NTP + RTC)
 void time_init();
 
+// Apply the configured timezone without waiting for NTP; keep the local RTC in sync.
+void time_apply_timezone();
+
 // Time loop - handles NTP resync
 void time_loop();
 

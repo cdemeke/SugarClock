@@ -4,6 +4,9 @@
 #include "wifi_manager.h"
 #include <Arduino.h>
 #include <time.h>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
 #include <Wire.h>
 #include "esp_sntp.h"
 
@@ -23,6 +26,7 @@ static void on_sntp_time_sync(struct timeval* tv) {
     sntp_time_received = true;
 }
 static bool rtc_available = false;
+static std::atomic<bool> rtc_timezone_update_pending{false};
 static unsigned long last_ntp_sync_ms = 0;
 static unsigned long last_ntp_attempt_ms = 0;
 static unsigned long boot_millis = 0;
@@ -85,7 +89,7 @@ static bool rtc_read_time() {
     uint8_t month = bcd_to_dec(Wire.read());
     uint8_t year = bcd_to_dec(Wire.read());
 
-    struct tm t;
+    struct tm t = {};
     t.tm_sec = sec;
     t.tm_min = min;
     t.tm_hour = hour;
@@ -126,8 +130,23 @@ static void ntp_sync() {
     }
 }
 
+void time_apply_timezone() {
+    const char* timezone = config_get().timezone;
+    const char* previous = getenv("TZ");
+    const bool changed = !previous || strcmp(previous, timezone) != 0;
+    setenv("TZ", timezone, 1);
+    tzset();
+    // The DS1307 stores local wall time. Update it when the zone changes so
+    // an offline reboot interprets its contents using the same timezone.
+    // Settings handlers run on other tasks; leave I2C writes to time_loop().
+    if (changed && rtc_available && time_is_available()) rtc_timezone_update_pending.store(true);
+}
+
 void time_init() {
     boot_millis = millis();
+
+    // RTC wall time must be interpreted in the configured zone, even offline.
+    time_apply_timezone();
 
     sntp_set_time_sync_notification_cb(on_sntp_time_sync);
 
@@ -153,6 +172,8 @@ void time_init() {
 }
 
 void time_loop() {
+    if (rtc_timezone_update_pending.exchange(false)) rtc_write_time();
+
     // Try NTP sync if not yet synced and WiFi just became available (with retry backoff)
     if (!ntp_synced && wifi_is_connected() &&
         (last_ntp_attempt_ms == 0 || millis() - last_ntp_attempt_ms >= NTP_RETRY_INTERVAL_MS)) {

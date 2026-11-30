@@ -16,6 +16,8 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_actual_settings_application_for_all_persistence_outcomes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/settings_apply.cpp').read_text()
+            time_source=(ROOT/'src/time_engine.cpp').read_text()
+            (pathlib.Path(tmp)/'time_timezone.inc').write_text(time_source[time_source.index('void time_apply_timezone()'):time_source.index('void time_init()')])
             (pathlib.Path(tmp)/'settings_apply.inc').write_text(source[source.index('bool settings_apply('):])
             self.compile_run(tmp,'test_settings_apply',['src/config_patch.cpp','src/libre_patient.cpp'])
 
