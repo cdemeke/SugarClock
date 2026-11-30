@@ -48,8 +48,14 @@ int main() {
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
  assert(FastLED.last[3].r==0);
  lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
- // Identify shows HI! when not pairing and yields to urgent glucose.
- passkeyUntil=0;admission=false;now=100;identifyUntil=now+3000;
+ // Identify shows HI! even during open pairing admission, while yielding to passkeys and urgent glucose.
+ passkeyUntil=0;admission=true;now=100;identifyUntil=now+3000;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r=='H');
+ passkeyUntil=now+30000;
+ display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r!='H');
+ passkeyUntil=0;admission=false;
  display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
  assert(FastLED.last[7].r=='H');
  reading.glucose=40;frame('G');reading.glucose=100;

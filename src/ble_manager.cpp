@@ -414,6 +414,10 @@ void ble_render() {
   char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));display_clear();display_set_transition_level(255);
   drawHex6(code,display_color(0,220,220));
   display_show();
+ } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
+  display_clear();display_set_transition_level(255);
+  display_draw_text("HI!",7,0,display_color(52,217,122));
+  display_show();
  } else if(windowOpen() && !secure) {
   // Admission is steady, not a blinking overlay on top of the glucose frame.
   // Network memory leases temporarily pause the radio without ending admission.
@@ -424,10 +428,6 @@ void ble_render() {
   } else {
    display_draw_text(enabled ? "PAIR" : "WAIT",3,0,display_color(0,200,200));
   }
-  display_show();
- } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
-  display_clear();display_set_transition_level(255);
-  display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();
  }
 }
