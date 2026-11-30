@@ -1707,11 +1707,26 @@ pre {
     background: none;
     border: none;
     cursor: pointer;
-    font-size: 18px;
-    padding: 4px 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
     color: var(--text-dim);
     line-height: 1;
-    border-radius: 4px;
+    border-radius: 6px;
+}
+
+.pw-toggle svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
 }
 
 .pw-toggle:hover {

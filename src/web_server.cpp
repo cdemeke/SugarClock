@@ -18,6 +18,7 @@
 #include "sysmon_engine.h"
 #include "countdown_engine.h"
 #include "buzzer.h"
+#include "ble_manager.h"
 #include "hardware_pins.h"
 #include "captive_portal.h"
 #include "net_check.h"
@@ -212,6 +213,7 @@ static void handle_get_config(AsyncWebServerRequest* request) {
 
     // Alerts
     doc["alert_enabled"] = cfg.alert_enabled;
+    doc["alert_mode"] = cfg.alert_mode;
     doc["alert_low"] = cfg.alert_low;
     doc["alert_high"] = cfg.alert_high;
     doc["alert_snooze_min"] = cfg.alert_snooze_min;
@@ -278,9 +280,11 @@ static void handle_get_config(AsyncWebServerRequest* request) {
     doc["countdown_name"] = cfg.countdown_name;
     doc["countdown_target"] = cfg.countdown_target;
 
-    // Auto-cycle
+    // Auto-cycle & automatic updates
     doc["auto_cycle_enabled"] = cfg.auto_cycle_enabled;
     doc["auto_cycle_sec"] = cfg.auto_cycle_sec;
+    doc["auto_update_enabled"] = cfg.auto_update_enabled;
+    doc["auto_update_hour"] = cfg.auto_update_hour;
 
     String output;
     serializeJson(doc, output);
@@ -1076,6 +1080,10 @@ void webserver_init() {
     server.on("/api/test/weather", HTTP_POST, [](AsyncWebServerRequest* r) { handle_test_weather(r); });
     server.on("/api/test/glucose/result", HTTP_GET, [](AsyncWebServerRequest* r) { handle_test_glucose_result(r); });
     server.on("/api/test/glucose", HTTP_POST, [](AsyncWebServerRequest* r) { handle_test_glucose(r); });
+    server.on("/api/identify", HTTP_POST, [](AsyncWebServerRequest* r) {
+        ble_identify();
+        r->send(200, "application/json", "{\"ok\":true}");
+    });
     server.on("/api/test/alarm", HTTP_POST, [](AsyncWebServerRequest* r) { handle_test_alarm(r); });
     server.on("/api/test/tone", HTTP_POST, [](AsyncWebServerRequest* r) { handle_test_tone(r); });
     server.on("/api/test/sweep", HTTP_POST, [](AsyncWebServerRequest* r) { handle_test_sweep(r); });

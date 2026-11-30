@@ -131,11 +131,21 @@ static void on_weather_pre_fetch() {
 static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
+static volatile bool toggle_rebuild_pending = false;
 
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
 
 void engine_rebuild_toggle_order() {
+#ifdef ARDUINO_ARCH_ESP32
+    // Web/BLE handlers run on other FreeRTOS tasks; defer mutation of
+    // toggle_order and user_mode to engine_loop() so Core 1 never sees a
+    // half-rebuilt list or flickers mid-transition.
+    if (engine_task != nullptr && xTaskGetCurrentTaskHandle() != engine_task) {
+        toggle_rebuild_pending = true;
+        return;
+    }
+#endif
     AppConfig& cfg = config_get();
     toggle_count = 0;
     if (cfg.glucose_enabled) {
@@ -252,9 +262,14 @@ static AlarmKind glucose_alarm_due() {
     bool is_stale = (cfg.data_source != 2) && (age >= stale_ms || failures >= FAILURE_STALE_COUNT);
     if (is_stale) return ALARM_NONE;
 
-    // Thresholds are not required to be ordered; urgent lows always escalate.
-    if (reading.glucose < cfg.thresh_urgent_low) return ALARM_URGENT;
-    if (reading.glucose < cfg.alert_low || reading.glucose > cfg.alert_high) return ALARM_WARNING;
+    // Thresholds are not required to be ordered; urgent lows always escalate
+    // when low alarms are active.
+    const int mode = (cfg.alert_mode >= 0 && cfg.alert_mode <= 2) ? cfg.alert_mode : 0;
+    const bool low_enabled = mode != 2;
+    const bool high_enabled = mode != 1;
+    if (low_enabled && reading.glucose < cfg.thresh_urgent_low) return ALARM_URGENT;
+    if ((low_enabled && reading.glucose < cfg.alert_low) ||
+        (high_enabled && reading.glucose > cfg.alert_high)) return ALARM_WARNING;
     return ALARM_NONE;
 }
 
@@ -829,7 +844,9 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_DATA: {
             display_clear();
-            if ((millis() / 2000) % 2 == 0) {
+            if (!http_has_ever_received() && http_get_failure_count() < 2) {
+                display_scroll_text("Loading...", 0, display_color(60, 220, 140), 70);
+            } else if ((millis() / 2000) % 2 == 0) {
                 display_draw_text("NO", 10, 0, display_color(255, 0, 0));
             } else {
                 display_draw_text("DATA", 4, 0, display_color(255, 0, 0));
@@ -941,8 +958,10 @@ void engine_loop() {
     last_render_ms = millis();
 
     // Periodically rebuild toggle order (catches sysmon data appearing/disappearing)
+    // or apply a deferred rebuild requested from another task (e.g. web save).
     static unsigned long last_rebuild_ms = 0;
-    if (millis() - last_rebuild_ms > 5000) {
+    if (toggle_rebuild_pending || millis() - last_rebuild_ms > 5000) {
+        toggle_rebuild_pending = false;
         last_rebuild_ms = millis();
         engine_rebuild_toggle_order();
     }

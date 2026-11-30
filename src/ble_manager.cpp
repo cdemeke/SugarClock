@@ -42,7 +42,7 @@ char work[scble::MaxMessage+1]={};
 uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
 uint8_t lastHash[32]={};
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
-std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0},connectedAt{0},lastActivity{0};
+std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0},identifyUntil{0},connectedAt{0},lastActivity{0};
 std::atomic<bool> secure{false},admittedPairing{false};
 scble::BondOrder bondOrder; // NimBLE host task only, after ble_init loads it.
 bool enabled=false,queued=false,working=false,suspended=false,responsePending=false;
@@ -227,7 +227,7 @@ void execute(JsonDocument& in,JsonDocument& out) {
   out["firmware"]=SUGARCLOCK_VERSION;out["hardware"]="ulanzi-tc001-esp32-4mb";
   out["ota_disconnect"]=true;out["max_message"]=scble::MaxMessage;out["max_packet"]=scble::MaxPacket;
   auto a=out["capabilities"].to<JsonArray>();
-  for(auto cap:{"settings.patch","wifi.trial","wifi.enterprise.preserve","ota.signed_wifi","bonds.physical_reset","schema","network.pause"}) a.add(cap);
+  for(auto cap:{"settings.patch","wifi.trial","wifi.enterprise.preserve","ota.signed_wifi","bonds.physical_reset","schema","network.pause","identify","alarm.test"}) a.add(cap);
  } else if(!strcmp(op,"settings.get")) {
   ConfigGuard guard;config_public(out["settings"].to<JsonObject>(),config_get());out["saved"]=config_is_durable();
  } else if(!strcmp(op,"schema.get")) {
@@ -244,6 +244,9 @@ void execute(JsonDocument& in,JsonDocument& out) {
   LibrePatients people=libre_get_patients();
   const char* error=config_patch(candidate,patch,false,people.get());if(error) { out["error"]="validation";out["field"]=error;return; }
   if(!settings_apply(candidate)) { out["error"]="persistence_failed";return; }
+  // Refresh idle activity for the immediate settings.get readback without
+  // resetting networkWaitingSince, preserving the 45-second starvation bound.
+  lastActivity=millis();
   out["saved"]=true;
  } else if(!strcmp(op,"wifi.scan")) {
   if(ota_is_busy()) { out["error"]="busy";return; }
@@ -270,6 +273,17 @@ void execute(JsonDocument& in,JsonDocument& out) {
   OtaRequestResult r=!strcmp(op,"ota.check")?ota_request_check():ota_request_install(true);
   if(r==OTA_REQUEST_QUEUED) out["state"]="queued";
   else out["error"]=r==OTA_REQUEST_BUSY?"busy":r==OTA_REQUEST_UNSAFE?"deferred":r==OTA_REQUEST_NO_UPDATE?"no_update":"internal";
+ } else if(!strcmp(op,"identify")) {
+  ble_identify();
+ } else if(!strcmp(op,"alarm.test")) {
+  const AppConfig cfg=config_snapshot();
+  long hz=in["hz"]|cfg.alarm_hz;
+  if(hz<200 || hz>8000) hz=ALARM_DEFAULT_HZ;
+  int rawStyle=in["style"]|cfg.alarm_style;
+  AlarmStyle style=(rawStyle>=0 && rawStyle<ALARM_STYLE_COUNT)?(AlarmStyle)rawStyle:ALARM_STYLE_STEADY;
+  buzzer_test_tone((uint16_t)hz,style==ALARM_STYLE_MIX?6000:3000,style);
+ } else if(!strcmp(op,"alarm.stop")) {
+  buzzer_test_stop();
  } else if(!strcmp(op,"bonds.reset")) { out["error"]="physical_action_required"; }
  else out["error"]="unsupported_operation";
 }
@@ -315,6 +329,7 @@ void ble_init() {
 }
 void ble_pairing_window() { if(enabled || suspended) windowUntil=millis()+120000; }
 bool ble_is_connected() { return connection!=BLE_HS_CONN_HANDLE_NONE; }
+void ble_identify() { identifyUntil=millis()+3000; buzzer_beep(2,2400,100); }
 void ble_suspend_for_ota() {
  if(!enabled) return;
  disconnect();NimBLEDevice::stopAdvertising();
@@ -355,6 +370,8 @@ void ble_loop() {
 #endif
  if(suspended && !ota_is_busy() && !networkLease && millis()-networkReleasedAt>=1500) {ble_init();if(enabled) suspended=false;else networkReleasedAt=millis();}
  if(!enabled) return;
+ // Keep pairing open continuously on unconfigured clocks until Wi-Fi or a phone bond is saved.
+ if(!config_has_wifi() && NimBLEDevice::getNumBonds()==0 && !ble_is_connected() && !windowOpen()) ble_pairing_window();
  uint32_t now=millis();
  if(ble_is_connected() && ((!secure && now-connectedAt>45000) || now-lastActivity>60000 || now-connectedAt>600000)) disconnect();
  if(!ble_is_connected()) {
@@ -375,26 +392,42 @@ void ble_loop() {
  { Guard g;if(workEpoch!=sessionEpoch) {working=false;memset(work,0,sizeof(work));return;}
    responseOffset=0;responseID=lastID=workID;memcpy(lastHash,hash,32);
    if(measureJson(out)>scble::MaxMessage) {out.clear();out["v"]=1;out["id"]=workID;out["state"]="failed";out["error"]="response_too_large";}
-   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;working=false; }
+   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;working=false;lastActivity=millis(); }
  memset(work,0,sizeof(work));
 }
 void ble_render() {
  if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
  // Match the engine's freshness rules so a stale urgent reading cannot hide pairing.
  if(engine_urgent_glucose_active()) return;
+ static const uint16_t hexGlyphs[]={0x7B6F,0x2492,0x73E7,0x73CF,0x5BC9,0x79CF,0x79EF,0x7249,0x7BEF,0x7BCF,0x7BED,0x6BAE,0x7927,0x6B6E,0x79A7,0x79A4};
+ auto drawHex6=[&](const char* s,uint16_t col) {
+  for(int d=0;d<6 && s[d];++d) {
+   int v=(s[d]>='0'&&s[d]<='9')?s[d]-'0':(s[d]>='A'&&s[d]<='F')?10+s[d]-'A':(s[d]>='a'&&s[d]<='f')?10+s[d]-'a':-1;
+   if(v<0) continue;
+   for(int y=0;y<5;++y) for(int x=0;x<3;++x)
+    if(hexGlyphs[v] & (1 << (14-y*3-x))) display_draw_pixel(4+d*4+x,1+y,col);
+  }
+ };
  uint32_t until=passkeyUntil;
  if(enabled && until && int32_t(until-millis())>0) {
   // Six 3x5 digits fit in 24 pixels; no scrolling or truncation of the pairing code.
-  static const uint16_t digits[]={0x7B6F,0x2492,0x73E7,0x73CF,0x5BC9,0x79CF,0x79EF,0x7249,0x7BEF,0x7BCF};
   char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));display_clear();display_set_transition_level(255);
-  for(int d=0;d<6;++d) for(int y=0;y<5;++y) for(int x=0;x<3;++x)
-   if(digits[code[d]-'0'] & (1 << (14-y*3-x))) display_draw_pixel(4+d*4+x,1+y,display_color(0,220,220));
+  drawHex6(code,display_color(0,220,220));
+  display_show();
+ } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
+  display_clear();display_set_transition_level(255);
+  display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();
  } else if(windowOpen() && !secure) {
   // Admission is steady, not a blinking overlay on top of the glucose frame.
   // Network memory leases temporarily pause the radio without ending admission.
+  // Periodically show the 6-char device suffix so the clock matches its app name.
   display_clear();display_set_transition_level(255);
-  display_draw_text(enabled ? "PAIR" : "WAIT",3,0,display_color(0,200,200));
+  if(enabled && identity[0] && (millis() % 6500) >= 4500) {
+   drawHex6(identity,display_color(0,220,220));
+  } else {
+   display_draw_text(enabled ? "PAIR" : "WAIT",3,0,display_color(0,200,200));
+  }
   display_show();
  }
 }

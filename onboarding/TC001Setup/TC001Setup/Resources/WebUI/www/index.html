@@ -115,7 +115,7 @@
                             <div class="pw-wrap">
                                 <input type="password" id="wifi_password" maxlength="63"
                                        autocapitalize="off" autocorrect="off" spellcheck="false">
-                                <button type="button" class="pw-toggle" onclick="togglePw('wifi_password')">&#128065;</button>
+                                <button type="button" class="pw-toggle" aria-label="Show password" aria-pressed="false" onclick="togglePw('wifi_password', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                             </div>
                             <div class="hint" id="wifi_password_hint"><span data-i18n="Leave blank for an open network.">Leave blank for an open network.</span></div>
                         </div>
@@ -134,7 +134,7 @@
                                 <div class="pw-wrap">
                                     <input type="password" id="wifi_eap_password" maxlength="127"
                                            autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">
-                                    <button type="button" class="pw-toggle" onclick="togglePw('wifi_eap_password')">&#128065;</button>
+                                    <button type="button" class="pw-toggle" aria-label="Show password" aria-pressed="false" onclick="togglePw('wifi_eap_password', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                                 </div>
                                 <div class="hint" id="wifi_eap_password_hint"></div>
                             </div>
@@ -389,7 +389,7 @@
                             <label><span data-i18n="Auth Token">Auth Token</span></label>
                             <div class="pw-wrap">
                                 <input type="password" id="auth_token" maxlength="255">
-                                <button type="button" class="pw-toggle" onclick="togglePw('auth_token')">&#128065;</button>
+                                <button type="button" class="pw-toggle" aria-label="Show token" aria-pressed="false" onclick="togglePw('auth_token', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                             </div>
                         </div>
                     </div>
@@ -404,7 +404,7 @@
                                 <label><span data-i18n="Password">Password</span></label>
                                 <div class="pw-wrap">
                                     <input type="password" id="dexcom_password" maxlength="63">
-                                    <button type="button" class="pw-toggle" onclick="togglePw('dexcom_password')">&#128065;</button>
+                                    <button type="button" class="pw-toggle" aria-label="Show password" aria-pressed="false" onclick="togglePw('dexcom_password', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                                 </div>
                             </div>
                         </div>
@@ -427,7 +427,7 @@
                                 <label><span data-i18n="LibreLinkUp Password">LibreLinkUp Password</span></label>
                                 <div class="pw-wrap">
                                     <input type="password" id="libre_password" maxlength="63" autocomplete="off">
-                                    <button type="button" class="pw-toggle" onclick="togglePw('libre_password')">&#128065;</button>
+                                    <button type="button" class="pw-toggle" aria-label="Show password" aria-pressed="false" onclick="togglePw('libre_password', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                                 </div>
                             </div>
                         </div>
@@ -518,21 +518,29 @@
                         <input type="checkbox" id="alert_enabled" aria-label="Glucose alarm">
                     </div>
                     <div class="card-details" id="alert-details">
+                        <div class="form-group">
+                            <label for="alert_mode">Alarm for</label>
+                            <select id="alert_mode">
+                                <option value="0">Low &amp; High</option>
+                                <option value="1">Low only</option>
+                                <option value="2">High only</option>
+                            </select>
+                        </div>
                         <div class="form-row">
-                            <div class="form-group">
+                            <div class="form-group" id="alert-low-group">
                                 <label for="alert_low">Alarm below (mg/dL)</label>
                                 <input type="number" id="alert_low" min="20" max="600" value="70">
                             </div>
-                            <div class="form-group">
+                            <div class="form-group" id="alert-high-group">
                                 <label for="alert_high">Alarm above (mg/dL)</label>
                                 <input type="number" id="alert_high" min="20" max="600" value="250">
                             </div>
                         </div>
-                        <div class="hint">Below Urgent Low the clock plays the urgent alarm and flashes the display, even in night mode. After 30 minutes without new data it plays a "no data" alarm.</div>
+                        <div class="hint" id="alert-mode-hint">Below Urgent Low the clock plays the urgent alarm and flashes the display, even in night mode. After 30 minutes without new data it plays a "no data" alarm.</div>
                         <div class="form-group" style="margin-top:12px;">
                             <label for="alert_snooze">Snooze (minutes)</label>
                             <input type="number" id="alert_snooze" min="1" max="120" value="15">
-                            <div class="hint">Tap the middle button to snooze an alarm or stop a test.</div>
+                            <div class="hint">Tap the middle button on the clock to silence a ringing alarm for this long. All glucose alarms stay muted until the timer ends, then resume if you're still out of range.</div>
                         </div>
                         <div class="form-row alarm-sound-row">
                             <div class="form-group">
@@ -789,7 +797,7 @@
                             <label><span data-i18n="API Key">API Key</span></label>
                             <div class="pw-wrap">
                                 <input type="password" id="weather_api_key" maxlength="47">
-                                <button type="button" class="pw-toggle" onclick="togglePw('weather_api_key')">&#128065;</button>
+                                <button type="button" class="pw-toggle" aria-label="Show API key" aria-pressed="false" onclick="togglePw('weather_api_key', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
                             </div>
                             <div class="hint"><span data-i18n="Get a free key at">Get a free key at</span> <a href="https://openweathermap.org/appid" target="_blank" style="color:var(--accent);"><span data-i18n="openweathermap.org">openweathermap.org</span></a></div>
                         </div>
@@ -1014,9 +1022,78 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             document.body.classList.toggle('nav-open', open);
         }
 
-        function togglePw(id) {
+        const PW_EYE_SHOW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+        const PW_EYE_HIDE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+        const SAVED_PW_MASK = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+
+        function setPwToggleVisual(inp, btn) {
+            if (!btn) btn = inp && inp.parentElement ? inp.parentElement.querySelector('.pw-toggle') : null;
+            if (!btn || !inp) return;
+            const visible = inp.type === 'text';
+            btn.innerHTML = visible ? PW_EYE_HIDE : PW_EYE_SHOW;
+            btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+            btn.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+        }
+
+        function setSavedSecret(id, hasSaved, plaintext) {
             const inp = document.getElementById(id);
+            if (!inp) return;
+            inp.type = 'password';
+            setPwToggleVisual(inp);
+            if (plaintext) {
+                inp.value = plaintext;
+                inp.dataset.saved = '0';
+                inp.dataset.hasSaved = '1';
+                return;
+            }
+            inp.dataset.hasSaved = hasSaved ? '1' : '0';
+            if (hasSaved) {
+                inp.value = SAVED_PW_MASK;
+                inp.dataset.saved = '1';
+            } else {
+                inp.value = '';
+                inp.dataset.saved = '0';
+            }
+        }
+
+        function readSecretInput(id) {
+            const inp = document.getElementById(id);
+            if (!inp || inp.dataset.saved === '1') return '';
+            return inp.value;
+        }
+
+        function bindSavedSecretField(id) {
+            const inp = document.getElementById(id);
+            if (!inp) return;
+            inp.addEventListener('focus', () => {
+                if (inp.dataset.saved === '1') {
+                    inp.value = '';
+                    inp.dataset.saved = '0';
+                }
+            });
+            inp.addEventListener('input', () => {
+                inp.dataset.saved = '0';
+            });
+            inp.addEventListener('blur', () => {
+                if (!inp.value && inp.dataset.hasSaved === '1') {
+                    inp.value = SAVED_PW_MASK;
+                    inp.dataset.saved = '1';
+                    inp.type = 'password';
+                    setPwToggleVisual(inp);
+                }
+            });
+        }
+        ['wifi_password', 'wifi_eap_password', 'auth_token', 'dexcom_password', 'libre_password', 'weather_api_key'].forEach(bindSavedSecretField);
+
+        function togglePw(id, btn) {
+            const inp = document.getElementById(id);
+            if (!inp) return;
+            if (inp.dataset.saved === '1') {
+                showToast('Saved on clock (hidden for security). Click the field to enter a new password.', 'success');
+                return;
+            }
             inp.type = inp.type === 'password' ? 'text' : 'password';
+            setPwToggleVisual(inp, btn);
         }
 
         let librePeopleEmail = '';
@@ -1342,8 +1419,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const ssid = document.getElementById('wifi_ssid').value.trim();
             const identity = document.getElementById('wifi_identity').value.trim();
             const password = security === 1
-                ? document.getElementById('wifi_eap_password').value
-                : document.getElementById('wifi_password').value;
+                ? readSecretInput('wifi_eap_password')
+                : readSecretInput('wifi_password');
 
             if (!ssid) {
                 showToast('Choose or enter a network name', 'error');
@@ -1417,30 +1494,27 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
                 // Connection
                 document.getElementById('wifi_ssid').value = c.wifi_ssid || '';
-                document.getElementById('wifi_password').value = '';
+                setSavedSecret('wifi_password', c.has_wifi_password === true);
                 document.getElementById('wifi_security').value = String(c.wifi_security || 0);
                 document.getElementById('wifi_eap_method').value = String(c.wifi_eap_method || 0);
                 document.getElementById('wifi_identity').value = c.wifi_identity || '';
-                document.getElementById('wifi_eap_password').value = '';
+                setSavedSecret('wifi_eap_password', c.has_wifi_eap_password === true);
                 document.getElementById('wifi_anon_identity').value = c.wifi_anon_identity || '';
-                I18n.text(document.getElementById('wifi_password_hint'), c.has_wifi_password ? 'A password is saved. Enter it again only when joining a network.' : 'Leave blank for an open network.');
-                I18n.text(document.getElementById('wifi_eap_password_hint'), c.has_wifi_eap_password ? 'A password is saved. Enter it again to test a new connection.' : '');
+                I18n.text(document.getElementById('wifi_password_hint'), c.has_wifi_password ? 'A password is saved. Click the field to enter a new one when joining a network.' : 'Leave blank for an open network.');
+                I18n.text(document.getElementById('wifi_eap_password_hint'), c.has_wifi_eap_password ? 'A password is saved. Click the field to enter a new one when testing a connection.' : '');
                 setCaState(c.has_wifi_ca);
                 onSecurityChange();
                 document.getElementById('data_source').value = c.data_source || 0;
                 document.getElementById('server_url').value = c.server_url || '';
                 if (!c.server_url && c.has_server_url) document.getElementById('server_url').placeholder = I18n.t('Saved \u2014 leave blank to keep');
-                document.getElementById('auth_token').value = c.auth_token || '';
-                document.getElementById('auth_token').placeholder = (!c.auth_token && c.has_auth_token) ? I18n.t('Saved \u2014 leave blank to keep') : '';
+                setSavedSecret('auth_token', c.has_auth_token === true, c.auth_token || '');
                 document.getElementById('dexcom_username').value = c.dexcom_username || '';
-                document.getElementById('dexcom_password').value = c.dexcom_password || '';
-                document.getElementById('dexcom_password').placeholder = (!c.dexcom_password && c.has_dexcom_password) ? I18n.t('Saved \u2014 leave blank to keep') : '';
+                setSavedSecret('dexcom_password', c.has_dexcom_password === true, c.dexcom_password || '');
                 document.getElementById('dexcom_us').value = c.dexcom_us ? '1' : '0';
                 document.getElementById('libre_email').value = c.libre_email || '';
                 librePeopleEmail = c.libre_email || '';
                 updateLibrePeople(c);
-                document.getElementById('libre_password').value = '';
-                document.getElementById('libre_password').placeholder = c.has_libre_password ? I18n.t('Saved \u2014 leave blank to keep') : '';
+                setSavedSecret('libre_password', c.has_libre_password === true);
                 document.getElementById('poll_interval').value = c.poll_interval;
                 document.getElementById('stale_timeout').value = c.stale_timeout_min || 20;
                 toggleSource();
@@ -1529,7 +1603,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 // Weather
                 document.getElementById('weather_enabled').checked = c.weather_enabled || false;
                 weatherKeySaved = c.has_weather_api_key === true;
-                document.getElementById('weather_api_key').value = '';
+                setSavedSecret('weather_api_key', weatherKeySaved);
                 updateWeatherKeyState();
                 document.getElementById('weather_city').value = c.weather_city || '';
                 document.getElementById('weather_use_f').value = c.weather_use_f ? '1' : '0';
@@ -1540,11 +1614,13 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 document.getElementById('notify_default_duration').value = c.notify_default_duration || 60;
                 document.getElementById('notify_allow_buzzer').checked = c.notify_allow_buzzer !== false;
                 document.getElementById('alert_enabled').checked = c.alert_enabled === true;
+                document.getElementById('alert_mode').value = c.alert_mode >= 0 && c.alert_mode <= 2 ? c.alert_mode : 0;
                 document.getElementById('alert_low').value = c.alert_low || 70;
                 document.getElementById('alert_high').value = c.alert_high || 250;
                 document.getElementById('alert_snooze').value = c.alert_snooze_min || 15;
                 document.getElementById('alarm_style').value = c.alarm_style >= 0 && c.alarm_style <= 4 ? c.alarm_style : 0;
                 setAlarmPitch(c.alarm_hz || 2800);
+                updateAlertModeUI();
                 document.getElementById('sysmon_enabled').checked = c.sysmon_enabled !== false;
                 document.getElementById('sysmon_label').value = c.sysmon_label || 'CPU';
                 document.getElementById('sysmon_display_mode').value = c.sysmon_display_mode || 0;
@@ -1562,7 +1638,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             e.preventDefault();
             const poll = parseInt(document.getElementById('poll_interval').value);
             if (poll < 15) { showToast('Poll interval must be >= 15s', 'error'); return; }
-            if (parseInt(document.getElementById('alert_low').value) >= parseInt(document.getElementById('alert_high').value)) {
+            const alertMode = parseInt(document.getElementById('alert_mode').value);
+            if (alertMode === 0 && parseInt(document.getElementById('alert_low').value) >= parseInt(document.getElementById('alert_high').value)) {
                 showToast('Alarm below must be less than alarm above', 'error'); return;
             }
 
@@ -1577,12 +1654,12 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const data = {
                 data_source: parseInt(document.getElementById('data_source').value),
                 server_url: document.getElementById('server_url').value,
-                auth_token: document.getElementById('auth_token').value,
+                auth_token: readSecretInput('auth_token'),
                 dexcom_username: document.getElementById('dexcom_username').value,
-                dexcom_password: document.getElementById('dexcom_password').value,
+                dexcom_password: readSecretInput('dexcom_password'),
                 dexcom_us: document.getElementById('dexcom_us').value === '1',
                 libre_email: document.getElementById('libre_email').value.trim(),
-                libre_password: document.getElementById('libre_password').value,
+                libre_password: readSecretInput('libre_password'),
                 libre_patient_id: document.getElementById('libre_patient_id').value,
                 poll_interval: poll,
                 stale_timeout_min: parseInt(document.getElementById('stale_timeout').value),
@@ -1625,7 +1702,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 countdown_name: document.getElementById('countdown_name').value,
                 countdown_target: cdTarget,
                 weather_enabled: document.getElementById('weather_enabled').checked,
-                weather_api_key: document.getElementById('weather_api_key').value,
+                weather_api_key: readSecretInput('weather_api_key'),
                 weather_city: document.getElementById('weather_city').value,
                 weather_use_f: document.getElementById('weather_use_f').value === '1',
                 weather_poll_min: parseInt(document.getElementById('weather_poll_min').value),
@@ -1633,6 +1710,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 notify_default_duration: parseInt(document.getElementById('notify_default_duration').value),
                 notify_allow_buzzer: document.getElementById('notify_allow_buzzer').checked,
                 alert_enabled: document.getElementById('alert_enabled').checked,
+                alert_mode: alertMode,
                 alert_low: parseInt(document.getElementById('alert_low').value),
                 alert_high: parseInt(document.getElementById('alert_high').value),
                 alert_snooze_min: parseInt(document.getElementById('alert_snooze').value),
@@ -1650,15 +1728,31 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 const failure = r.ok ? null : await r.json().catch(() => ({}));
                 showToast(r.ok ? 'Configuration saved!' : failure.error === 'libre_patient_id'
                     ? 'Test the Libre connection, then choose a person from the list.' : (failure.error || 'Save failed'), r.ok ? 'success' : 'error');
-                if (r.ok && data.weather_api_key.trim()) {
-                    weatherKeySaved = true;
-                    document.getElementById('weather_api_key').value = '';
-                    updateWeatherKeyState();
+                if (r.ok) {
+                    if (data.auth_token.trim()) setSavedSecret('auth_token', true);
+                    if (data.dexcom_password.trim()) setSavedSecret('dexcom_password', true);
+                    if (data.libre_password.trim()) setSavedSecret('libre_password', true);
+                    if (data.weather_api_key.trim()) {
+                        weatherKeySaved = true;
+                        setSavedSecret('weather_api_key', true);
+                        updateWeatherKeyState();
+                    }
                 }
             } catch (e) { showToast('Network error', 'error'); }
         });
 
         // Glucose alarm sound tests: play the unsaved choices on the clock.
+        function updateAlertModeUI() {
+            const mode = parseInt(document.getElementById('alert_mode').value) || 0;
+            document.getElementById('alert-low-group').hidden = mode === 2;
+            document.getElementById('alert-high-group').hidden = mode === 1;
+            document.getElementById('alert-mode-hint').textContent = mode === 2
+                ? 'Low and Urgent Low alarms are off. After 30 minutes without new data it plays a "no data" alarm.'
+                : 'Below Urgent Low the clock plays the urgent alarm and flashes the display, even in night mode. After 30 minutes without new data it plays a "no data" alarm.';
+        }
+        document.getElementById('alert_mode').addEventListener('change', updateAlertModeUI);
+        updateAlertModeUI();
+
         const ALARM_STYLE_NAMES = ['steady', 'chirp', 'warble', 'siren', 'mix'];
         const alarmPitch = () => Math.min(8000, Math.max(200, parseInt(document.getElementById('alarm_hz').value) || 2800));
         // Keeps a saved pitch that is not one of the choices (set from an older
@@ -1725,7 +1819,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             else key.removeAttribute('data-i18n-placeholder');
             key.placeholder = weatherKeySaved ? I18n.t('Saved \u2014 leave blank to keep') : '';
             document.getElementById('weather_key_warning').hidden =
-                !document.getElementById('weather_enabled').checked || weatherKeySaved || key.value.trim() !== '';
+                !document.getElementById('weather_enabled').checked || weatherKeySaved || readSecretInput('weather_api_key').trim() !== '';
             // The clock no longer shows a loading message, so report a pending first fetch here.
             document.getElementById('weather_waiting_note').hidden =
                 !document.getElementById('weather_enabled').checked || !weatherKeySaved || weatherHasData;
