@@ -1593,15 +1593,15 @@ struct OnboardingFlowView: View {
                 wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
                 return
             }
-            if trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
+            if trial == "associating" || trial == "authenticating" || trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
                 sawTrialInProgress = true
                 continue
             }
             let connected = (model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
             let activeSSID = model.settings["wifi_ssid"] as? String ?? ""
-            let joinedTarget = trial == "succeeded" ||
-                (connected && activeSSID == targetSSID && (!savedSameSSID || sawTrialInProgress))
-            if joinedTarget {
+            let trialConfirmed = (trial == "connected" || trial == "succeeded") && activeSSID == targetSSID
+            let idleConfirmed = trial == "idle" && connected && activeSSID == targetSSID && (!savedSameSSID || sawTrialInProgress)
+            if trialConfirmed || idleConfirmed {
                 wifiPassword = ""
                 selectedSSID = targetSSID
                 await model.tryUpgradeToLocalWiFi()

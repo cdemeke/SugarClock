@@ -130,6 +130,9 @@ final class SettingsPresentationTests:XCTestCase {
         XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Tokyo")!)?.posix,"JST-9")
         XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Australia/Sydney")!)?.posix,"AEST-10AEDT,M10.1.0,M4.1.0/3")
         XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Sao_Paulo")!)?.posix,"<-03>3")
+        XCTAssertEqual(ClockTimeZone.matching("<+04>-4")?.name,"Gulf · Dubai")
+        XCTAssertEqual(ClockTimeZone.matching("<-03>3")?.name,"Brazil · São Paulo")
+        XCTAssertEqual(ClockTimeZone.matching("EST+5EDT,M3.2.0/02:00,M11.1.0/02:00")?.name,"Eastern · New York")
         // Fixed-offset zones must never receive US/EU daylight saving rules or fall back to UTC.
         let bogota=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Bogota")!)
         XCTAssertEqual(bogota?.posix,"<-05>5")

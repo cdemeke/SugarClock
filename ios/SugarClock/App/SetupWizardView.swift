@@ -787,15 +787,15 @@ struct SetupWizardView:View {
                 wifiStatusText=""
                 return
             }
-            if trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
+            if trial == "associating" || trial == "authenticating" || trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
                 sawTrialInProgress = true
                 continue
             }
             let connected=(model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
             let activeSSID = model.settings["wifi_ssid"] as? String ?? ""
-            let joinedTarget = trial == "succeeded" ||
-                (connected && activeSSID == ssid && (!savedSameSSID || sawTrialInProgress))
-            if joinedTarget {
+            let trialConfirmed = (trial == "connected" || trial == "succeeded") && activeSSID == ssid
+            let idleConfirmed = trial == "idle" && connected && activeSSID == ssid && (!savedSameSSID || sawTrialInProgress)
+            if trialConfirmed || idleConfirmed {
                 wifiStatusText="Connected! Upgrading link to local Wi-Fi…"
                 await model.tryUpgradeToLocalWiFi()
                 changeExistingWiFi=false

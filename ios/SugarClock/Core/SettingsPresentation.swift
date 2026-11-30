@@ -31,8 +31,12 @@ struct ClockTimeZone:Identifiable {
         .init(name:"New Zealand · Auckland",posix:"NZST-12NZDT,M9.5.0,M4.1.0/3",observesDaylightSaving:true)
     ]
     static func matching(_ value:String)->ClockTimeZone? {
-        // Explicit 02:00 transition times and a positive offset sign are equivalent.
-        let normalized=value.replacingOccurrences(of:"/0?2(?::00)?(?=,|$)",with:"",options:.regularExpression).replacingOccurrences(of:"+",with:"")
+        if let exact=choices.first(where:{$0.posix==value}) {return exact}
+        // Explicit 02:00 transition times and an optional positive offset sign
+        // outside quoted <...> abbreviations (e.g. EST+5 -> EST5) are equivalent.
+        let normalized=value
+            .replacingOccurrences(of:"/0?2(?::00)?(?=,|$)",with:"",options:.regularExpression)
+            .replacingOccurrences(of:"(?<![<0-9])\\+(?=[0-9])",with:"",options:.regularExpression)
         return choices.first {$0.posix==normalized}
     }
     /// Best-match POSIX rule for the iPhone's current IANA time zone.
