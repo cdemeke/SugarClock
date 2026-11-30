@@ -244,9 +244,9 @@ void execute(JsonDocument& in,JsonDocument& out) {
   LibrePatients people=libre_get_patients();
   const char* error=config_patch(candidate,patch,false,people.get());if(error) { out["error"]="validation";out["field"]=error;return; }
   if(!settings_apply(candidate)) { out["error"]="persistence_failed";return; }
-  // Give the phone a clean window to complete its immediate settings.get readback
-  // confirmation before background HTTPS traffic suspends BLE.
-  lastActivity=millis();networkWaitingSince=0;
+  // Refresh idle activity for the immediate settings.get readback without
+  // resetting networkWaitingSince, preserving the 45-second starvation bound.
+  lastActivity=millis();
   out["saved"]=true;
  } else if(!strcmp(op,"wifi.scan")) {
   if(ota_is_busy()) { out["error"]="busy";return; }
