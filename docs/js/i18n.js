@@ -86,7 +86,10 @@
     const next = chosen || browserLanguage();
     const currentRequest = ++request;
     if (next === 'en' && locale === 'en' && !translated) {
+      setBusy(false);
       preference = chosen;
+      document.documentElement.lang = locale;
+      document.documentElement.dir = 'ltr';
       if (persist) {
         try { if (chosen) localStorage.setItem(storageKey, chosen); else localStorage.removeItem(storageKey); } catch (_) {}
       }

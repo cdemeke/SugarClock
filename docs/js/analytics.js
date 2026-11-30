@@ -5,9 +5,37 @@
   if (!config || !/^phc_/.test(config.token) ||
       (config.enabledHosts || []).indexOf(window.location.hostname) === -1) return;
 
+  var queueKey = "sugarclock.analytics.queue";
   var queue = [];
   var client;
   var failed = false;
+
+  function loadPersistedQueue() {
+    try {
+      var raw = window.sessionStorage && window.sessionStorage.getItem(queueKey);
+      if (!raw) return;
+      window.sessionStorage.removeItem(queueKey);
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      parsed.forEach(function (entry) {
+        if (queue.length < 100 && Array.isArray(entry) && typeof entry[0] === "string" &&
+            entry[1] && typeof entry[1] === "object" && !Array.isArray(entry[1])) {
+          queue.push([entry[0], entry[1]]);
+        }
+      });
+    } catch (_) {}
+  }
+  function persistQueue() {
+    try {
+      if (!window.sessionStorage) return;
+      if (client || failed || queue.length === 0) {
+        window.sessionStorage.removeItem(queueKey);
+      } else {
+        window.sessionStorage.setItem(queueKey, JSON.stringify(queue));
+      }
+    } catch (_) {}
+  }
+  loadPersistedQueue();
   // Bounded labels keep guide traffic separate without capturing arbitrary paths.
   var pages = {
     "/": "home",
@@ -38,14 +66,17 @@
     }, properties);
     try {
       if (client) client.capture(event, props);
-      else if (!failed && queue.length < 100) queue.push([event, props]);
+      else if (!failed && queue.length < 100) {
+        queue.push([event, props]);
+        persistQueue();
+      }
     } catch (_) { /* Analytics must never break site interactions. */ }
   }
 
   var script = document.createElement("script");
   script.async = true;
   script.src = config.assetHost + "/static/array.js";
-  script.onerror = function () { failed = true; queue = []; };
+  script.onerror = function () { failed = true; queue = []; persistQueue(); };
   script.onload = function () {
     try {
       window.posthog.init(config.token, {
@@ -89,6 +120,7 @@
         },
         loaded: function (sdk) {
           client = sdk;
+          persistQueue();
           queue.splice(0).forEach(function (entry) {
             try { sdk.capture(entry[0], entry[1]); } catch (_) {}
           });
@@ -115,6 +147,7 @@
     appendSdk();
   } else {
     window.addEventListener("load", scheduleSdk, { once: true });
+    window.addEventListener("pagehide", persistQueue);
     ["pointerdown", "keydown", "scroll"].forEach(function (ev) {
       window.addEventListener(ev, appendSdk, { once: true, passive: true });
     });

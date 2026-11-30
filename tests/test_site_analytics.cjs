@@ -202,3 +202,45 @@ test('defers SDK script injection until after window load or first interaction w
   assert.equal(events.length, 1);
   assert.equal(events[0][0], '$pageview');
 });
+
+test('preserves queued pageview and early click across navigation before SDK loads', () => {
+  const store = new Map();
+  const sessionStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  };
+  function mountPage(pathname) {
+    const events = [], scripts = [], docListeners = {}, winListeners = {};
+    const document = {
+      readyState: 'interactive', head: { appendChild: s => scripts.push(s) },
+      createElement: () => ({}), addEventListener: (e, cb) => { docListeners[e] = cb; }, querySelectorAll: () => [],
+    };
+    const window = {
+      SUGARCLOCK_ANALYTICS: { token: 'phc_test', enabledHosts: ['sugarclock.com'], assetHost: 'https://us-assets.i.posthog.com', apiHost: 'https://us.i.posthog.com' },
+      location: { hostname: 'sugarclock.com', pathname }, isSecureContext: true, sessionStorage,
+      addEventListener: (ev, cb) => { winListeners[ev] = cb; },
+      posthog: { init: (token, opts) => opts.loaded({ capture: (e, p) => events.push([e, p]) }) },
+    };
+    vm.runInNewContext(source, { window, document, location: window.location, navigator: { serial: {} }, URL });
+    return { events, scripts, docListeners, winListeners };
+  }
+  const home = mountPage('/');
+  home.docListeners.click({
+    target: { closest: sel => sel === '[data-track-event]' ? ({ getAttribute: k => ({ 'data-track-event': 'faq_link_clicked', 'data-track-location': 'navigation' })[k] }) : null },
+  });
+  home.winListeners.pagehide();
+  assert.equal(home.events.length, 0);
+  assert.ok(store.size > 0);
+
+  const faq = mountPage('/faq.html');
+  faq.winListeners.load();
+  faq.scripts[0].onload();
+  assert.deepEqual(faq.events.map(([name, props]) => [name, props.page]), [
+    ['$pageview', 'home'],
+    ['faq_link_clicked', 'home'],
+    ['$pageview', 'faq'],
+  ]);
+  assert.equal(faq.events[1][1].location, 'navigation');
+  assert.equal(store.size, 0);
+});
