@@ -1475,14 +1475,30 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(server.requests.filter {$0=="POST 192.168.1.81/api/config"}.count,posts)
         model.suspend()
     }
-    func testLegacyWiFiReadbackNeverConfirmsLiveValuesAsSaved() async throws {
+    func testLegacyWiFiAcknowledgedSaveConfirmsMatchingReadback() async throws {
         let server=officeServer()
         let (model,radio,_,id)=fixture(server:server)
         radio.holdConnection=true
         await model.connect(id)
         var draft=model.settingsDraft;draft.setText("120",key:"brightness");model.setDraft(draft)
         await model.updateSettings(pollDelay:1_000_000)
-        try await model.refresh()
+        XCTAssertEqual(model.settings["brightness"] as? Int,120)
+        XCTAssertEqual(model.pendingChangeCount,0)
+        guard case .saved=model.saveReceipt(for:["brightness"])?.phase else {
+            model.suspend();return XCTFail("Acknowledged legacy Wi-Fi save should confirm on matching readback")
+        }
+        XCTAssertEqual(server.requests.filter {$0=="POST 192.168.1.81/api/config"}.count,1)
+        model.suspend()
+    }
+    func testLegacyWiFiUnacknowledgedOrMalformedMarkerRemainsUnconfirmed() async throws {
+        // Explicit malformed durability marker must still stay unconfirmed even after 200 OK.
+        let server=officeServer()
+        server.mutateClock(at:"192.168.1.81") {$0.config["configuration_saved"]="true"}
+        let (model,radio,_,id)=fixture(server:server)
+        radio.holdConnection=true
+        await model.connect(id)
+        var draft=model.settingsDraft;draft.setText("120",key:"brightness");model.setDraft(draft)
+        await model.updateSettings(pollDelay:1_000_000)
         XCTAssertEqual(model.settings["brightness"] as? Int,120)
         XCTAssertEqual(model.pendingChangeCount,1)
         XCTAssertEqual(model.saveReceipt(for:["brightness"])?.phase,.unconfirmed)
