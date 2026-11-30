@@ -48,7 +48,7 @@
   <a class="app-skip" href="#main">Skip to content</a>
   <nav class="site-nav" aria-label="Main navigation">
     <div class="container">
-      <a href="index.html" class="nav-brand" aria-label="SugarClock home">
+      <a href="./" class="nav-brand" aria-label="SugarClock home">
         <picture>
           <source srcset="images/logo.webp" type="image/webp">
           <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
@@ -56,15 +56,15 @@
         <span>SugarClock</span>
       </a>
       <ul class="nav-links" id="site-nav-links">
-        <li><a href="index.html#why">Why</a></li>
-        <li><a href="index.html#process">Process</a></li>
+        <li><a href="./#why">Why</a></li>
+        <li><a href="./#process">Process</a></li>
         <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation">Guides</a></li>
         <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation">Demo</a></li>
         <li><a href="app.html" class="active" aria-current="page">App</a></li>
         <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation">FAQ</a></li>
       </ul>
       <div class="nav-actions">
-        <a href="index.html#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation">Install Now</a>
+        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation">Install Now</a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="Open navigation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
             <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -124,7 +124,7 @@
 
     <section class="section-py" id="compatibility"><div class="container">
       <div class="app-compatibility"><div><span class="app-sticker">Before you start</span><h2>A companion for your SugarClock.</h2><p>The app is currently in testing. There is no public App Store download yet. iOS/iPadOS 17 or later and a compatible clock are required; hardware is sold separately.</p></div><ul>
-        <li><strong>A new clock?</strong> It needs Bluetooth-capable firmware first. The existing <a href="index.html#install" data-track-event="install_cta_clicked" data-track-location="app_compatibility">installation page</a> explains USB setup, but don't assume every public installer release includes Bluetooth.</li>
+        <li><strong>A new clock?</strong> It needs Bluetooth-capable firmware first. The existing <a href="./#install" data-track-event="install_cta_clicked" data-track-location="app_compatibility">installation page</a> explains USB setup, but don't assume every public installer release includes Bluetooth.</li>
         <li><strong>Already configured?</strong> Use the compatible OTA or preservation USB migration path. The app reads existing settings after pairing; you don't need to start over.</li>
         <li><strong>Choosing a data source?</strong> The current app configures Dexcom Share and custom URL / compatible Nightscout sources. Libre-specific controls currently remain in the clock's web settings.</li>
         <li><strong>Updates?</strong> The app can request signed updates through the clock's Wi-Fi. It does not transfer firmware over Bluetooth.</li>
@@ -137,7 +137,7 @@
         <details><summary>Does my phone need to stay connected?</summary><p>No. The app uses foreground Bluetooth sessions for configuration. Your clock uses its own Wi-Fi to fetch readings, and its display and configured alerts keep running when the app is closed. Provider and network availability still matter.</p></details>
         <details><summary>What if Bluetooth disconnects while I'm editing?</summary><p>After a clock has loaded once, cached settings remain editable. Review the pending edits and tap Update clock when ready. The app can wait for a foreground connection and confirms the saved result. Brief interruptions can happen during the clock's network work; an unconfirmed update still needs verification.</p></details>
         <details><summary>Can I keep using the web settings?</summary><p>Yes. The app is an additional way to manage your clock. Keep the browser setup and Mac installer available for recovery, initial firmware installation and settings not yet exposed in the app.</p></details>
-        <details id="privacy"><summary>Where do my settings and data go?</summary><p>The app stores clock names and identifiers locally. Settings snapshots and pending edits use device-only Keychain storage, including new secrets you explicitly choose to replace until confirmation or discard. The clock separately connects to your selected provider and the SugarClock fleet service.</p><p>Current fleet firmware reports a pseudonymous installation ID, operational state and enabled-feature categories; it has no reporting opt-out. Fleet reports omit glucose readings, credentials and Wi-Fi names. See the <a href="index.html#installation-reporting">installation reporting notice</a> for details. The app does not measure glucose or replace your primary glucose device.</p></details>
+        <details id="privacy"><summary>Where do my settings and data go?</summary><p>The app stores clock names and identifiers locally. Settings snapshots and pending edits use device-only Keychain storage, including new secrets you explicitly choose to replace until confirmation or discard. The clock separately connects to your selected provider and the SugarClock fleet service.</p><p>Current fleet firmware reports a pseudonymous installation ID, operational state and enabled-feature categories; it has no reporting opt-out. Fleet reports omit glucose readings, credentials and Wi-Fi names. See the <a href="./#installation-reporting">installation reporting notice</a> for details. The app does not measure glucose or replace your primary glucose device.</p></details>
       </div>
     </div></section>
     <section class="cta-band"><div class="container"><h2>A little help for your everyday clock.</h2><p>Explore the app, try the virtual clock in your browser, and keep making SugarClock yours.</p><div class="cta-actions"><a href="demo/" class="btn" data-track-event="demo_link_clicked" data-track-location="app_bottom">Try Live Demo</a><a href="faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="app_bottom">Get setup help</a></div><p class="app-safety">Use your CGM receiver, app or meter and your care team's guidance for medical decisions.</p></div></section>
@@ -146,7 +146,7 @@
     <div class="container">
       <div class="footer-grid">
         <div class="footer-brand-col">
-          <a href="index.html" class="nav-brand" aria-label="SugarClock home">
+          <a href="./" class="nav-brand" aria-label="SugarClock home">
             <picture>
               <source srcset="images/logo.webp" type="image/webp">
               <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">

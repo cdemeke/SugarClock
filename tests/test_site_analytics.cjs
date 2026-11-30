@@ -28,7 +28,11 @@ test('disabled without token or on preview hosts', () => {
 });
 test('separates guide pageviews from home and uses a bounded label for unknown paths', () => {
   for (const [pathname, expected] of [
-    ['/', 'home'], ['/index.html', 'home'], ['/faq.html', 'faq'], ['/app.html', 'app'],
+    ['/', 'home'], ['/index.html', 'home'],
+    ['/de/', 'home_de'], ['/de/index.html', 'home_de'],
+    ['/es/', 'home_es'], ['/fr/', 'home_fr'], ['/ar/', 'home_ar'],
+    ['/pt/', 'home_pt'], ['/ru/', 'home_ru'], ['/zh/', 'home_zh'],
+    ['/faq.html', 'faq'], ['/app.html', 'app'],
     ['/demo/', 'demo'], ['/demo/index.html', 'demo'],
     ['/guides.html', 'guides'], ['/sugarpixel-alternative.html', 'compare'],
     ['/dexcom-blood-sugar-clock.html', 'guide_dexcom'],
@@ -90,11 +94,20 @@ test('all FAQ questions have unique nonempty static IDs and all marketing pages 
     assert.ok(html.indexOf('js/analytics-config.js') < html.indexOf('js/analytics.js'));
     assert.match(html, /<script defer src="js\/analytics-config.js"/);
     assert.match(html, /<script defer src="js\/analytics.js"/);
+    assert.doesNotMatch(html, /href="(?:\.\.\/|\.\/)?index\.html(?:#|")/);
+  }
+  for (const locale of ['de', 'es', 'fr', 'ar', 'pt', 'ru', 'zh']) {
+    const html = fs.readFileSync(`docs/${locale}/index.html`, 'utf8');
+    assert.ok(html.indexOf('../js/analytics-config.js') < html.indexOf('../js/analytics.js'));
+    assert.match(html, /<script defer src="\.\.\/js\/analytics-config.js"/);
+    assert.match(html, /<script defer src="\.\.\/js\/analytics.js"/);
+    assert.doesNotMatch(html, /href="(?:\.\.\/|\.\/)?index\.html(?:#|")/);
   }
   const demoHtml = fs.readFileSync('docs/demo/index.html', 'utf8');
   assert.ok(demoHtml.indexOf('../js/analytics-config.js') < demoHtml.indexOf('../js/analytics.js'));
   assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics-config.js"/);
   assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics.js"/);
+  assert.doesNotMatch(demoHtml, /href="(?:\.\.\/|\.\/)?index\.html(?:#|")/);
 });
 test('missing enabledHosts disables analytics without throwing', () => {
   assert.equal(boot({enabledHosts: null}).scripts.length, 0);

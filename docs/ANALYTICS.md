@@ -17,6 +17,7 @@ Every event includes `page`, `web_serial_supported`, and `secure_context`, plus 
 | Path | `page` |
 | --- | --- |
 | `/` or `/index.html` | `home` |
+| `/<locale>/` or `/<locale>/index.html` (`de`, `es`, `fr`, `ar`, `pt`, `ru`, `zh`) | `home_<locale>` |
 | `/faq.html` | `faq` |
 | `/app.html` | `app` |
 | `/demo/` or `/demo/index.html` | `demo` |

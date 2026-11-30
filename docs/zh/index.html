@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>if((location.protocol==="https:"||location.protocol==="http:")&&/\/index\.html$/.test(location.pathname)){location.replace(location.pathname.slice(0,-10)+location.search+location.hash);}</script>
+  <title data-i18n="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">SugarClock | 支持 Dexcom、Libre 和 Nightscout 的开源血糖时钟</title>
+  <meta name="description"
+    content="将约 $40 的 Ulanzi TC001 像素时钟变成 Wi-Fi 血糖显示屏，支持 Dexcom Share、通过 LibreLinkUp 连接的 FreeStyle Libre 与 Nightscout。免费开源，无需订阅。">
+  <link rel="canonical" href="https://sugarclock.com/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="en" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="de" href="https://sugarclock.com/de/">
+  <link rel="alternate" hreflang="es" href="https://sugarclock.com/es/">
+  <link rel="alternate" hreflang="fr" href="https://sugarclock.com/fr/">
+  <link rel="alternate" hreflang="ar" href="https://sugarclock.com/ar/">
+  <link rel="alternate" hreflang="pt" href="https://sugarclock.com/pt/">
+  <link rel="alternate" hreflang="ru" href="https://sugarclock.com/ru/">
+  <link rel="alternate" hreflang="zh" href="https://sugarclock.com/zh/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SugarClock">
+  <meta property="og:title" content="SugarClock | 支持 Dexcom、Libre 和 Nightscout 的开源血糖时钟">
+  <meta property="og:description" content="将约 $40 的 Ulanzi TC001 像素时钟变成 Wi-Fi 血糖显示屏，支持 Dexcom Share、通过 LibreLinkUp 连接的 FreeStyle Libre 与 Nightscout。免费开源，无需订阅。">
+  <meta property="og:url" content="https://sugarclock.com/zh/">
+  <meta property="og:image" content="https://sugarclock.com/images/hero.png">
+  <meta property="og:image:alt" content="SugarClock pixel clock displaying a glucose reading and trend arrow">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "@id": "https://sugarclock.com/#website",
+          "url": "https://sugarclock.com/zh/",
+          "name": "SugarClock",
+          "alternateName": "Sugar Clock",
+          "description": "将约 $40 的 Ulanzi TC001 像素时钟变成 Wi-Fi 血糖显示屏，支持 Dexcom Share、通过 LibreLinkUp 连接的 FreeStyle Libre 与 Nightscout。免费开源，无需订阅。",
+          "inLanguage": "zh"
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "https://sugarclock.com/#software",
+          "name": "SugarClock",
+          "alternateName": "Sugar Clock",
+          "applicationCategory": "UtilitiesApplication",
+          "operatingSystem": "ESP32 (Ulanzi TC001), Web Serial (Chrome/Edge), macOS",
+          "url": "https://sugarclock.com/zh/",
+          "downloadUrl": "https://github.com/cdemeke/SugarClock/releases/latest",
+          "softwareHelp": "https://sugarclock.com/guides.html",
+          "license": "https://opensource.org/licenses/MIT",
+          "isAccessibleForFree": true,
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          },
+          "description": "将约 $40 的 Ulanzi TC001 像素时钟变成 Wi-Fi 血糖显示屏，支持 Dexcom Share、通过 LibreLinkUp 连接的 FreeStyle Libre 与 Nightscout。免费开源，无需订阅。",
+          "inLanguage": "zh"
+        },
+        {
+          "@type": "VideoObject",
+          "name": "SugarClock demo: $40 open-source blood sugar clock",
+          "description": "See SugarClock running on a Ulanzi TC001 pixel clock displaying live CGM glucose readings, trend arrows, and animations.",
+          "thumbnailUrl": "https://img.youtube.com/vi/vfTbYTnHQdA/maxresdefault.jpg",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/vfTbYTnHQdA",
+          "contentUrl": "https://www.youtube.com/watch?v=vfTbYTnHQdA"
+        }
+      ]
+    }
+  </script>
+
+  <link rel="preload" as="image" type="image/webp"
+    imagesrcset="../images/demo-thumb-480.webp 480w, ../images/demo-thumb-768.webp 768w, ../images/demo-thumb-1280.webp 1280w"
+    imagesizes="(max-width: 672px) calc(100vw - 1.25rem), 640px" fetchpriority="high">
+  <link rel="preload" href="../fonts/lilita-one-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    @font-face{font-family:"Lilita One Fallback";src:local("Arial Black"),local("Impact");size-adjust:83%;ascent-override:105.7%;descent-override:32.2%;line-gap-override:0%}
+    @font-face{font-family:"Source Sans 3 Fallback";src:local("Arial"),local("Helvetica Neue"),local("Helvetica");size-adjust:93.2%;ascent-override:105.6%;descent-override:29.3%;line-gap-override:0%}
+    @font-face{font-family:"Lilita One";font-style:normal;font-weight:400;font-display:swap;src:url("../fonts/lilita-one-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+    @font-face{font-family:"Source Sans 3";font-style:normal;font-weight:400 700;font-display:swap;src:url("../fonts/source-sans-3-latin.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+    :root{--paper:#fff7cc;--paper-deep:#f7efb7;--ink:#080808;--muted:#423b2b;--panel:#fffdf3;--accent:#ef5538;--accent-dark:#c93925;--accent-soft:#ffe3d5;--green:#2bbf66;--border:4px solid var(--ink);--border-thin:2.5px solid var(--ink);--radius:8px;--radius-lg:13px;--radius-pill:999px;--shadow:6px 6px 0 var(--ink);--container:848px;--font-display:"Lilita One","Lilita One Fallback","Arial Black",Impact,sans-serif;--font-body:"Source Sans 3","Source Sans 3 Fallback",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}
+    html{scroll-behavior:smooth;font-size:12.8px}
+    body{margin:0;background:radial-gradient(circle at 20% 0%,rgba(255,255,255,.75),transparent 34rem),radial-gradient(circle at 80% 12%,rgba(255,255,255,.55),transparent 30rem),linear-gradient(90deg,var(--paper-deep),var(--paper) 24%,#fff9d7 76%,var(--paper-deep));color:var(--ink);font-family:var(--font-body);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+    a{color:inherit;text-decoration:none;touch-action:manipulation}
+    button{touch-action:manipulation}
+    img{display:block;max-width:100%}
+    h1,h2,h3,h4,p{margin-top:0}
+    h1,h2,h3,h4,h5,h6{font-family:var(--font-body);letter-spacing:0;text-wrap:balance}
+    .skip-link{position:fixed;top:-80px;inset-inline-start:1rem;z-index:60;padding:.75rem 1rem;border:var(--border-thin);border-radius:var(--radius);background:var(--panel);color:var(--ink);box-shadow:3px 4px 0 var(--ink);font-weight:700}
+    .brand-title,.nav-brand{font-family:var(--font-display)}
+    .container{width:min(var(--container),calc(100% - 2rem));margin:0 auto}
+    .site-nav{position:sticky;top:0;z-index:20;background:rgba(255,247,204,.92);border-bottom:var(--border-thin);backdrop-filter:blur(10px)}
+    .site-nav .container{width:min(1040px,calc(100% - 2rem));min-height:64px;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:.9rem}
+    .nav-brand{display:inline-flex;align-items:center;gap:.75rem;font-size:1.65rem;line-height:1}
+    .site-nav .nav-brand span{color:var(--accent);letter-spacing:.04em;text-shadow:-1.5px -1.5px 0 var(--ink),1.5px -1.5px 0 var(--ink),-1.5px 1.5px 0 var(--ink),1.5px 1.5px 0 var(--ink)}
+    .nav-logo{width:42px;height:42px;object-fit:contain;filter:drop-shadow(2px 2px 0 var(--ink))}
+    .nav-links{display:flex;flex-wrap:nowrap;justify-content:center;align-items:center;gap:clamp(.15rem,.8vw,.75rem);margin:0;padding:0;list-style:none}
+    .nav-links a:not(.btn){display:inline-flex;align-items:center;min-height:40px;padding:.25rem .7rem;border:2.5px solid transparent;border-radius:var(--radius-pill);font-weight:600;font-size:14px;white-space:nowrap}
+    .nav-actions{display:flex;align-items:center;gap:12px}
+    [data-language-picker="site"]{position:relative;min-width:112px;min-height:44px;display:inline-flex;align-items:center;justify-content:flex-end}
+    [data-language-picker="site"] .language-picker{position:relative;font:600 14.5px/1.3 var(--font-body)}
+    [data-language-picker="site"] .language-trigger{appearance:none;display:flex;align-items:center;gap:.55rem;min-height:44px;padding:0 1rem;border:var(--border-thin);border-radius:999px;background:var(--panel);color:var(--ink);box-shadow:3px 4px 0 var(--ink);font:inherit;letter-spacing:.02em;white-space:nowrap;cursor:pointer}
+    .language-picker svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;flex:none}
+    .language-globe,.language-chevron{display:inline-flex;align-items:center}
+    .language-globe svg{width:17px;height:17px}
+    .language-chevron svg{width:13px;height:13px}
+    .language-trigger-code{display:none;letter-spacing:.04em}
+    .language-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+    .language-menu[hidden],.language-status:empty{display:none}
+    .nav-toggle{display:none;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:var(--border-thin);border-radius:var(--radius-pill);background:var(--panel);color:var(--ink);box-shadow:3px 4px 0 var(--ink);cursor:pointer}
+    .nav-toggle svg{width:20px;height:20px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;padding:.75rem 1.45rem;border:var(--border-thin);border-radius:var(--radius-pill);background:var(--accent);color:var(--ink);box-shadow:3px 4px 0 var(--ink);font-family:var(--font-body);font-size:15px;font-weight:700;line-height:1.1;letter-spacing:.02em;cursor:pointer}
+    .btn-secondary{background:#fffdf3;color:var(--ink)}
+    .btn-sm{min-height:44px;padding:.55rem 1.05rem;font-size:14px}
+    .icon-inline{width:18px;height:18px;flex:0 0 auto}
+    .hero{padding:clamp(2.2rem,5vw,4.25rem) 0 2.2rem}
+    .masthead{display:flex;flex-direction:column;align-items:center;text-align:center;gap:1.25rem;margin-bottom:clamp(2rem,4vw,3rem)}
+    .brand-mark{width:104px;height:104px;object-fit:contain;filter:drop-shadow(4px 5px 0 var(--ink))}
+    .brand-lockup{min-width:0}
+    .brand-title{margin:0;color:var(--accent);font-size:clamp(3.2rem,8.4vw,6.9rem);font-weight:400;line-height:.78;letter-spacing:.04em;text-shadow:-3px -3px 0 var(--ink),3px -3px 0 var(--ink),-3px 3px 0 var(--ink),3px 3px 0 var(--ink),8px 8px 0 rgba(0,0,0,.12)}
+    .masthead-tagline{max-width:650px;margin:1.55rem auto 0;color:var(--ink);font-size:clamp(18px,2vw,22px);font-weight:700;line-height:1.38}
+    .hero-stack{display:flex;flex-direction:column;align-items:center;text-align:center;gap:clamp(1.75rem,4vw,2.75rem)}
+    .section-desc{margin:0 auto;max-width:740px;color:var(--muted);font-size:16px;line-height:1.6}
+    .reassurance-list{display:flex;flex-wrap:wrap;justify-content:center;gap:.75rem 1.75rem;margin:0;padding:0;list-style:none}
+    .reassurance-list li{display:flex;align-items:center;gap:.45rem;min-width:0;color:var(--ink);font-size:13px;font-weight:600;line-height:1.55;overflow-wrap:anywhere}
+    .reassurance-list svg{flex:0 0 auto;width:16px;height:16px;stroke-width:3;color:var(--accent)}
+    .hero-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:1rem;margin-top:0}
+    .hero-actions .btn-primary{padding-inline:2.1rem;font-size:16px}
+    .hero-photo-wrap{width:100%;max-width:640px;margin:0 auto;padding:0;border:var(--border);border-radius:var(--radius-lg);background:#171717;box-shadow:var(--shadow);transform:rotate(.75deg);overflow:hidden}
+    .youtube-facade{position:relative;display:block;width:100%;padding:0;border:0;background:#171717;cursor:pointer}
+    .youtube-facade img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover}
+    .youtube-play{position:absolute;top:72%;left:50%;width:54px;height:38px;border:var(--border-thin);border-radius:12px;background:var(--accent);box-shadow:3px 4px 0 var(--ink);transform:translate(-50%,-50%)}
+    .youtube-play::before{content:"";position:absolute;top:50%;left:53%;border-top:8px solid transparent;border-bottom:8px solid transparent;border-left:13px solid #fff4dc;transform:translate(-50%,-50%)}
+    .trust-note{max-width:480px;margin:0 auto;color:var(--muted);font-size:14px;font-weight:500;line-height:1.6}
+    .hidden-initial{display:none}
+    @media (max-width:880px){.brand-mark{width:124px;height:124px}}
+    @media (max-width:820px){.site-nav .container{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-block:.35rem}.nav-toggle{display:inline-flex;flex:0 0 auto}.site-nav .nav-actions{display:inline-flex;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-inline-start:auto}.nav-actions .btn-sm{max-width:100%;padding:.45rem .75rem;font-size:13px}.site-nav:not(.is-open) .nav-links{display:none}.reassurance-list{flex-wrap:wrap}}
+    @media (max-width:620px){.container{width:calc(100vw - 1.25rem);max-width:calc(100vw - 1.25rem)}.nav-logo{width:40px;height:40px}.site-nav .nav-brand span{display:none}.brand-title{font-size:clamp(2.7rem,13vw,3.1rem);text-shadow:-2px -2px 0 var(--ink),2px -2px 0 var(--ink),-2px 2px 0 var(--ink),2px 2px 0 var(--ink),5px 5px 0 rgba(0,0,0,.12)}.masthead{overflow:hidden}.masthead-tagline{max-width:340px;margin-top:1.15rem;font-size:17px;line-height:1.4}.section-desc,.trust-note{max-width:340px}.hero-actions{gap:.65rem}.hero-actions .btn{flex:1 1 auto;min-width:0;padding-inline:1rem;white-space:normal}.reassurance-list{gap:clamp(.3rem,1.6vw,.55rem)}.reassurance-list li{gap:.25rem;font-size:clamp(9px,2.7vw,11px)}.reassurance-list svg{width:12px;height:12px}}
+    @media (max-width:600px){[data-language-picker="site"]{min-width:78px}[data-language-picker="site"] .language-trigger-name{display:none}[data-language-picker="site"] .language-trigger-code{display:inline;font-size:13px;font-weight:700;letter-spacing:.05em}}
+  </style>
+
+  <link rel="stylesheet" href="../style.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="../js/i18n.css" media="print" onload="this.media='all'">
+  <noscript>
+    <link rel="stylesheet" href="../style.css">
+    <link rel="stylesheet" href="../js/i18n.css">
+  </noscript>
+  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="../favicon-16x16.png">
+  <link rel="icon" href="../favicon.ico">
+  <link rel="manifest" href="../site.webmanifest">
+  <meta name="theme-color" content="#fff7cc">
+  <script defer src="../js/analytics-config.js"></script>
+  <script defer src="../js/analytics.js"></script>
+  <script defer src="../js/i18n.js" data-page-locale="zh"></script>
+  <script defer src="../js/site-nav.js"></script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <nav class="site-nav" aria-label="主导航" data-i18n-aria-label="Main navigation">
+    <div class="container">
+      <a href="./" class="nav-brand" aria-label="SugarClock 家" data-i18n-aria-label="SugarClock home">
+        <picture>
+          <source srcset="../images/logo.webp" type="image/webp">
+          <img src="../images/logo.png" alt="" class="nav-logo" width="42" height="42">
+        </picture>
+        <span>SugarClock</span>
+      </a>
+
+      <ul class="nav-links" id="site-nav-links">
+        <li><a href="#why"><span data-i18n="Why">为什么</span></a></li>
+        <li><a href="#process"><span data-i18n="Process">工艺流程</span></a></li>
+        <li><a href="../guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span data-i18n="Guides">指南</span></a></li>
+        <li><a href="../demo/" data-track-event="demo_link_clicked" data-track-location="navigation"><span data-i18n="Demo">演示</span></a></li>
+        <li><a href="../app.html"><span data-i18n="App">应用</span></a></li>
+        <li><a href="../faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span data-i18n="FAQ">FAQ</span></a></li>
+      </ul>
+
+      <div class="nav-actions">
+        <div data-language-picker="site"></div>
+        <a href="#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span data-i18n="Install Now">立即安装</span></a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="打开导航" data-i18n-aria-label="Open navigation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container">
+        <div class="masthead">
+          <picture>
+            <source srcset="../images/logo.webp" type="image/webp">
+            <img src="../images/logo.png" alt="SugarClock 显示屏显示血糖趋势" class="brand-mark" width="104" height="104" fetchpriority="high" data-i18n-alt="SugarClock display showing a glucose trend">
+          </picture>
+          <div class="brand-lockup">
+            <p class="brand-title">SugarClock</p>
+            <h1 class="masthead-tagline"><span data-i18n="Open-source ~$40 blood sugar clock for Dexcom, FreeStyle Libre &amp; Nightscout.">约 $40 的开源血糖时钟，支持 Dexcom、FreeStyle Libre 和 Nightscout。</span></h1>
+          </div>
+
+          <ul class="reassurance-list">
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="No subscription">没有订阅</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="Runs on a Ulanzi TC001">运行于 Ulanzi TC001</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span data-i18n="No coding required">无需编码</span></li>
+          </ul>
+        </div>
+
+        <div class="hero-stack">
+          <div class="hero-actions">
+            <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="hero"><span data-i18n="Install Now">立即安装</span></a>
+            <a href="https://github.com/cdemeke/SugarClock" class="btn btn-secondary" target="_blank"
+              rel="noopener" data-track-event="github_viewed" data-track-location="hero"><svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg><span data-i18n="View on GitHub">在 GitHub 上查看</span></a>
+          </div>
+
+          <figure class="hero-photo-wrap">
+            <button class="youtube-facade" type="button" data-video-id="vfTbYTnHQdA"
+              data-track-event="demo_video_requested"
+              aria-label="播放视频：SugarClock 演示" data-i18n-aria-label="Play video: SugarClock demo">
+              <picture>
+                <source type="image/webp"
+                  srcset="../images/demo-thumb-480.webp 480w, ../images/demo-thumb-768.webp 768w, ../images/demo-thumb-1280.webp 1280w"
+                  sizes="(max-width: 672px) calc(100vw - 1.25rem), 640px">
+                <img src="../images/demo-thumb-640.jpg"
+                  alt="SugarClock 演示视频缩略图" width="1280" height="720" fetchpriority="high" data-i18n-alt="SugarClock demo video thumbnail">
+              </picture>
+              <span class="youtube-play" aria-hidden="true"></span>
+            </button>
+          </figure>
+
+          <p class="trust-note"><span data-i18n="Built on about">建立在关于</span> <strong><span data-i18n="$40 hardware">40 美元硬件</span></strong><span data-i18n=", open source, and designed as a convenience display for your home.">，开源，旨在为您的家庭提供便利的展示。</span></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section-py">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label"><span data-i18n="Features">功能亮点</span></span>
+          <h2><span data-i18n="Built for nightstands, kitchens, and classrooms">专为床头柜、厨房和教室打造</span></h2>
+          <p class="section-desc"><span data-i18n="Everything you need for quick, readable glucose visibility—without subscriptions or cloud lock-in.">快速清晰查看血糖所需的一切——无订阅费，无云端锁定。</span></p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+            </div>
+            <h3><span data-i18n="Color-coded glucose &amp; stale cues">彩色血糖显示与数据过期提示</span></h3>
+            <p><span data-i18n="Large mg/dL or mmol/L numbers with diagonal trend arrows. Readings automatically shift to a configurable stale color if upstream data stops arriving.">大号 mg/dL 或 mmol/L 数字搭配斜向趋势箭头。如果上游数据中断，读数会自动切换为可配置的过期颜色。</span></p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+            </div>
+            <h3><span data-i18n="Audible alarms &amp; low-glucose lock">声音警报与低血糖锁屏</span></h3>
+            <p><span data-i18n="Configurable high, low, and urgent alerts with a physical snooze button, plus an optional low-glucose focus mode that keeps lows pinned on screen.">可自定义高血糖、低血糖及紧急警报，支持实体贪睡按键，并可选低血糖锁定模式，将低值固定显示在屏幕上。</span></p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+            </div>
+            <h3><span data-i18n="Bedside night mode &amp; auto brightness">床头夜间模式与自动亮度</span></h3>
+            <p><span data-i18n="The TC001 light sensor adapts to room lighting automatically, and scheduled night mode dims the LEDs while you sleep.">TC001 光线传感器可根据室内光线自动调节亮度，定时夜间模式可在您睡眠时自动调暗 LED。</span></p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>
+            </div>
+            <h3><span data-i18n="7 Pixel Companions &amp; daily tools">7 位像素伙伴与日常工具</span></h3>
+            <p><span data-i18n="Pick Pip, Boo, Mochi, Sprout, Pebble, Inky, or Maple to react to your range—alongside animated weather, clock, Pomodoro timer, and event countdowns.">可选择 Pip、Boo、Mochi、Sprout、Pebble、Inky 或 Maple 随血糖范围互动，还内置动态天气、时钟、番茄钟和倒计时。</span></p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>
+            </div>
+            <h3><span data-i18n="Home, dorm &amp; school Wi-Fi">家庭、宿舍与校园 Wi-Fi</span></h3>
+            <p><span data-i18n="Works on standard 2.4 GHz Wi-Fi and supports WPA2-Enterprise (PEAP / EAP-TTLS) with optional CA certificates for classrooms and workplaces.">支持标准 2.4 GHz Wi-Fi 及 WPA2-Enterprise（PEAP / EAP-TTLS），可选配 CA 证书，适用于教室和办公场所。</span></p>
+            <a href="../faq.html" data-track-event="faq_link_clicked" data-track-location="features"><span data-i18n="See school Wi-Fi FAQ →">查看校园 Wi-Fi 常见问题 →</span></a>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+            </div>
+            <h3><span data-i18n="Signed Wi-Fi updates &amp; iOS companion">签名 Wi-Fi 更新与 iOS 伴侣应用</span></h3>
+            <p><span data-i18n="Cryptographically signed OTA updates with automatic rollback keep clocks healthy, and an iOS Bluetooth companion app is in testing.">加密签名的 OTA 更新支持自动回滚，保障时钟稳定运行，iOS 蓝牙伴侣应用也正在测试中。</span></p>
+            <a href="../app.html"><span data-i18n="Explore the iOS companion →">探索 iOS 伴侣应用 →</span></a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="why" class="section-py">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label"><span data-i18n="Why">为什么</span></span>
+          <h2><span data-i18n="What makes SugarClock different">SugarClock 有何不同</span></h2>
+          <p class="section-desc"><strong><span data-i18n="Most CGM displays are expensive, locked down, or hard to customize.">大多数 CGM 显示器价格昂贵、锁定或难以定制。</span></strong>
+            <span data-i18n="SugarClock is different: it is affordable, open, and made for everyday visibility.">SugarClock 与众不同：它价格实惠、开放且适合日常可见性。</span></p>
+        </div>
+
+        <div class="comparison-shell">
+          <table class="comparison-table">
+            <thead>
+              <tr>
+                <th><span data-i18n="Traditional Solutions">传统解决方案</span></th>
+                <th class="highlight-col">SugarClock</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span data-i18n="$100-$200+ displays">$100-$200+ 展示</span> <span class="detail"><span data-i18n="Dedicated devices can be expensive or hard to customize.">专用设备可能价格昂贵或难以定制。</span></span></td>
+                <td class="highlight-col"><strong><span data-i18n="~$40 hardware">硬件约 40 美元</span></strong> <span class="detail"><span data-i18n="Built around the Ulanzi TC001 smart clock.">围绕 Ulanzi TC001 智能时钟构建。</span></span> <a href="#buy-clock" class="table-link"><span data-i18n="Where to buy">哪里购买</span></a></td>
+              </tr>
+              <tr>
+                <td><span data-i18n="Closed software">封闭式软件</span> <span class="detail"><span data-i18n="Limited visibility into how data is fetched or shown.">对如何获取或显示数据的可见性有限。</span></span></td>
+                <td class="highlight-col"><strong><span data-i18n="Open source">开源</span></strong> <span class="detail"><span data-i18n="MIT licensed firmware and web UI.">MIT 许可的固件和 Web UI。</span></span></td>
+              </tr>
+              <tr>
+                <td><span data-i18n="Configuration friction">配置摩擦</span> <span class="detail"><span data-i18n="Often requires vendor accounts or hidden settings.">通常需要供应商帐户或隐藏设置。</span></span></td>
+                <td class="highlight-col"><strong><span data-i18n="Browser setup">浏览器设置</span></strong> <span class="detail"><span data-i18n="Install from the web and configure locally.">从网络安装并在本地配置。</span></span></td>
+              </tr>
+              <tr>
+                <td><span data-i18n="Narrow integrations">狭窄的集成</span> <span class="detail"><span data-i18n="Support can be tied to one ecosystem.">支持可以与一个生态系统挂钩。</span></span></td>
+                <td class="highlight-col"><strong><span data-i18n="Dexcom + Libre + Nightscout">Dexcom + Libre + Nightscout</span></strong> <span class="detail"><span data-i18n="Use Dexcom Share, LibreLinkUp, or any compatible JSON API.">使用 Dexcom Share、LibreLinkUp 或任何兼容的 JSON API。</span></span></td>
+              </tr>
+              <tr>
+                <td><span data-i18n="Hard to inspect">难以检查</span> <span class="detail"><span data-i18n="You cannot always see what runs on the device.">您无法始终看到设备上运行的内容。</span></span></td>
+                <td class="highlight-col"><strong><span data-i18n="Hackable">可破解</span></strong> <span class="detail"><a href="https://github.com/cdemeke/SugarClock"
+                    target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="comparison"><span data-i18n="Read the source">阅读源码</span></a> <span data-i18n="and make it yours.">并让它成为你的。</span></span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="install-alt-note"><span data-i18n="Weighing commercial vs. DIY options? Read">正在对比成品与 DIY 方案？请阅读</span> <a href="../sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="comparison"><span data-i18n="SugarClock vs. SugarPixel &amp; DIY CGM displays">SugarClock 对比 SugarPixel 与 DIY CGM 显示屏</span> →</a></p>
+      </div>
+    </section>
+
+    <section id="process" class="section-py">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label"><span data-i18n="Process">工艺流程</span></span>
+          <h2><span data-i18n="From clock to CGM display">从时钟到 CGM 显示</span></h2>
+          <p class="section-desc"><span data-i18n="Setup takes about 5 minutes and does not require coding.">设置大约需要 5 分钟，并且不需要编码。</span></p>
+        </div>
+
+        <div class="process-grid">
+          <article class="process-card" id="buy-clock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path><line x1="3" y1="6" x2="21" y2="6"></line><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+            <h3><span data-i18n="Pick up a compatible clock">选择兼容的时钟</span></h3>
+            <p><span data-i18n="Start with the affordable Ulanzi TC001 smart pixel clock.">从经济实惠的 Ulanzi TC001 智能像素时钟开始。</span></p>
+            <div class="buy-links">
+              <span><span data-i18n="Buy from">购买自</span></span>
+              <a href="https://www.amazon.com/ULANZI-TC001-Smart-Pixel-Clock/dp/B0CXX91TY5" target="_blank"
+                rel="noopener" data-track-event="purchase_link_clicked" data-track-vendor="amazon"><span data-i18n="Amazon.com">亚马逊网站</span></a>
+              <a href="https://www.ulanzi.com/products/ulanzi-pixel-smart-clock-2882" target="_blank"
+                rel="noopener" data-track-event="purchase_link_clicked" data-track-vendor="ulanzi"><span data-i18n="Ulanzi">Ulanzi</span></a>
+            </div>
+          </article>
+
+          <article class="process-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="12" x2="2" y2="12"></line><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" y1="16" x2="6.01" y2="16"></line><line x1="10" y1="16" x2="10.01" y2="16"></line></svg>
+            <h3><span data-i18n="Plug it into your computer">将其插入您的计算机</span></h3>
+            <p><span data-i18n="Use a USB-C data cable so your browser can see the clock.">使用 USB-C 数据线，以便您的浏览器可以看到时钟。</span></p>
+          </article>
+
+          <article class="process-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 17 12 21 16 17"></polyline><line x1="12" y1="12" x2="12" y2="21"></line><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"></path></svg>
+            <h3><span data-i18n="Install SugarClock directly from your browser">直接从浏览器安装 SugarClock</span></h3>
+            <p><span data-i18n="Click Install and follow the guided prompts. No terminal or coding.">单击“安装”并按照引导提示进行操作。无终端或编码。</span></p>
+            <a href="#install" class="card-link" data-track-event="install_cta_clicked" data-track-location="process"><span data-i18n="Go to install">前往安装</span></a>
+          </article>
+
+          <article class="process-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+            <h3><span data-i18n="Connect your CGM data">连接您的 CGM 数据</span></h3>
+            <p><span data-i18n="Add Dexcom Share, LibreLinkUp, or Nightscout details on the clock&#x27;s local setup page.">在时钟的本地设置页面上添加 Dexcom Share、LibreLinkUp 或 Nightscout 详细信息。</span></p>
+          </article>
+
+          <article class="process-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+            <h3><span data-i18n="Choose your display settings">选择您的显示设置</span></h3>
+            <p><span data-i18n="Set units, brightness, ranges, and the display style that works for your space.">设置适合您空间的单位、亮度、范围和显示样式。</span></p>
+          </article>
+
+          <article class="process-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+            <h3><span data-i18n="Put it where your family can see it">将其放在家人可以看到的地方</span></h3>
+            <p><span data-i18n="Place it on a desk, nightstand, kitchen counter, or caregiver station.">将其放在桌子、床头柜、厨房柜台或护理站上。</span></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-py"><div class="container"><aside class="guide-links" aria-label="连接指南" data-i18n-aria-label="Connection Guides"><h2><span data-i18n="Connect your CGM data">连接您的 CGM 数据</span></h2><p><span data-i18n="Step-by-step connection guides (English):">分步连接指南（英文）：</span></p><ul><li><a href="../dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="dexcom"><span data-i18n="Dexcom Share blood sugar clock">Dexcom Share 血糖时钟</span></a></li><li><a href="../freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="libre"><span data-i18n="FreeStyle Libre display via LibreLinkUp">通过 LibreLinkUp 显示 FreeStyle Libre</span></a></li><li><a href="../nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="nightscout"><span data-i18n="Nightscout via a custom JSON adapter">通过自定义 JSON 适配器接入 Nightscout</span></a></li><li><a href="../sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="home_box"><span data-i18n="SugarClock vs. SugarPixel &amp; DIY CGM displays">SugarClock 对比 SugarPixel 与 DIY CGM 显示屏</span></a></li></ul><p><a href="../guides.html" data-track-event="guide_link_clicked" data-track-location="home_box" data-track-target="all"><span data-i18n="Browse all connection guides →">浏览所有连接指南 →</span></a></p></aside></div></section>
+
+    <section id="install" class="section-py install-section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label"><span data-i18n="Install">安装</span></span>
+          <h2><span data-i18n="You&#x27;re a few minutes away from a working display.">您距离正常工作的显示器只有几分钟的路程。</span></h2>
+          <p class="section-desc"><span data-i18n="Use Chrome or Edge on a computer. SugarClock guides you through each step, and the Mac setup app is available when browser installation is not supported.">在计算机上使用 Chrome 或 Edge。 SugarClock 会指导您完成每个步骤，并且在不支持浏览器安装时可以使用 Mac 设置应用程序。</span></p>
+        </div>
+
+        <div id="mac-app-card" class="install-panel clean-card install-flash-card hidden-initial">
+          <div class="install-flash-inner">
+            <div class="install-flash-header">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              </div>
+              <div>
+                <h3><span data-i18n="Install with the Mac App">使用 Mac 应用程序安装</span></h3>
+                <p class="text-muted text-sm"><span data-i18n="Your browser does not support direct USB installation, so the app walks you through the same setup.">您的浏览器不支持直接 USB 安装，因此该应用程序将引导您完成相同的设置。</span></p>
+              </div>
+            </div>
+
+            <ol class="install-prereq-list">
+              <li><strong><span data-i18n="Download and open">下载并打开</span></strong> <span data-i18n="the SugarClock Setup app on your Mac.">Mac 上的 SugarClock 设置应用程序。</span></li>
+              <li><strong><span data-i18n="Plug in the clock">插入时钟</span></strong> <span data-i18n="with a USB-C data cable.">配有 USB-C 数据线。</span></li>
+              <li><strong><span data-i18n="Follow the prompts">按照提示操作</span></strong> <span data-i18n="to install SugarClock and connect Wi-Fi.">安装 SugarClock 并连接 Wi-Fi。</span></li>
+            </ol>
+
+            <div class="install-button-wrap">
+              <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener"
+                class="btn btn-lg" data-track-event="installer_download_clicked" data-track-location="install" data-track-method="mac">
+                <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span data-i18n="Download Mac App">下载Mac应用程序</span>
+              </a>
+            </div>
+            <p class="install-alt-note" lang="en">Prefer browser setup? Open <code>sugarclock.com/#install</code> in Google Chrome or Microsoft Edge.</p>
+          </div>
+        </div>
+
+        <div id="desktop-browser-card" class="install-panel clean-card install-flash-card hidden-initial" lang="en">
+          <div class="install-flash-inner">
+            <div class="install-flash-header">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+              </div>
+              <div>
+                <h3>Open in Chrome or Edge to install</h3>
+                <p class="text-muted text-sm">This browser does not support Web Serial USB flashing. SugarClock works on Windows, macOS, Linux, and ChromeOS using Chrome or Microsoft Edge.</p>
+              </div>
+            </div>
+
+            <ol class="install-prereq-list">
+              <li><strong>Copy this page link</strong> and open it in Google Chrome or Microsoft Edge.</li>
+              <li><strong>Plug in the Ulanzi TC001</strong> with a USB-C data cable.</li>
+              <li><strong>Click Install SugarClock</strong> to flash firmware directly from your browser.</li>
+            </ol>
+
+            <div class="install-route-actions">
+              <button type="button" class="btn btn-lg copy-setup-link" data-track-event="setup_link_copied" data-track-location="install_desktop_browser">Copy Setup Link</button>
+              <a href="#buy-clock" class="btn btn-secondary">Where to Buy Clock</a>
+            </div>
+            <p class="copy-status" role="status" aria-live="polite"></p>
+            <p class="install-alt-note">Using a Mac? You can also <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener" data-track-event="installer_download_clicked" data-track-location="install_alt" data-track-method="mac">download the Mac Setup app</a>.</p>
+          </div>
+        </div>
+
+        <div id="mobile-install-card" class="install-panel clean-card install-flash-card hidden-initial" lang="en">
+          <div class="install-flash-inner">
+            <div class="install-flash-header">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+              </div>
+              <div>
+                <h3>Install from any computer via USB-C</h3>
+                <p class="text-muted text-sm">First-time installation takes 5 minutes on Windows, macOS, Linux, or ChromeOS (using Chrome, Edge, or the Mac Setup app). After setup, you can manage the clock right from your phone.</p>
+              </div>
+            </div>
+
+            <ol class="install-prereq-list">
+              <li><strong>Pick up a Ulanzi TC001</strong> (~$40) if you do not have one yet.</li>
+              <li><strong>Open <code>sugarclock.com/#install</code></strong> in Chrome or Edge on a computer.</li>
+              <li><strong>Plug in via USB-C</strong> and click Install—no coding or terminal required.</li>
+            </ol>
+
+            <div class="install-route-actions">
+              <button type="button" class="btn btn-lg copy-setup-link" data-track-event="setup_link_copied" data-track-location="install_mobile">Copy Setup Link</button>
+              <a href="#buy-clock" class="btn btn-secondary">Buy Ulanzi TC001</a>
+            </div>
+            <p class="copy-status" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div id="web-flash-card" class="install-panel clean-card install-flash-card">
+          <div class="install-flash-inner">
+            <div class="install-flash-header">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              </div>
+              <div>
+                <h3><span data-i18n="Install SugarClock">安装SugarClock</span></h3>
+                <p class="text-muted text-sm"><span data-i18n="Browser-based setup for the Ulanzi TC001 smart pixel clock.">Ulanzi TC001 智能像素时钟基于浏览器的设置。</span></p>
+              </div>
+            </div>
+
+            <p class="install-prereq-note"><span data-i18n="These steps assume you already have a">这些步骤假设您已经拥有</span> <a href="#buy-clock"><span data-i18n="Ulanzi TC001 smart pixel clock">Ulanzi TC001 智能像素时钟</span></a><span data-i18n=". Need one first? Use the buying links above.">。首先需要一个吗？使用上面的购买链接。</span></p>
+
+            <ol class="install-prereq-list">
+              <li><strong><span data-i18n="Plug in the clock">插入时钟</span></strong> <span data-i18n="with a USB-C data cable.">配有 USB-C 数据线。</span></li>
+              <li><strong><span data-i18n="Click Install">单击安装</span></strong> <span data-i18n="and choose the clock when your browser asks.">并在浏览器询问时选择时钟。</span></li>
+              <li><strong><span data-i18n="Finish setup locally">本地完成设置</span></strong> <span data-i18n="by following the prompt on the display.">按照显示屏上的提示进行操作。</span></li>
+            </ol>
+
+            <div class="callout callout-info">
+              <div class="callout-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
+              </div>
+              <div class="callout-text">
+                <strong><span data-i18n="You may hear beeping during installation.">安装过程中您可能会听到蜂鸣声。</span></strong> <span data-i18n="That is expected while the clock updates, and it stops when setup is complete.">这是预期的时钟更新，并在设置完成后停止。</span>
+              </div>
+            </div>
+
+            <div class="install-button-wrap">
+              <esp-web-install-button id="install-btn" manifest="../manifest.json">
+                <button id="web-install-activate" class="btn btn-lg" type="button" slot="activate" disabled aria-busy="true" data-track-event="firmware_install_clicked" data-track-method="web">
+                  <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                  <span data-i18n="Install SugarClock">安装SugarClock</span>
+                </button>
+              </esp-web-install-button>
+            </div>
+            <p id="web-install-status" class="copy-status" role="status" aria-live="polite" lang="en"></p>
+            <div id="web-install-retry-wrap" class="install-route-actions hidden-initial" lang="en">
+              <button id="web-install-retry" type="button" class="btn btn-secondary">Retry Loading Installer</button>
+              <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary">Download from GitHub Releases</a>
+            </div>
+
+            <p class="text-muted text-sm text-center">
+              <span data-i18n="SugarClock is not a medical device. Use your CGM receiver, app, or meter for medical decisions.">SugarClock 不是医疗设备。使用 CGM 接收器、应用程序或仪表做出医疗决策。</span>
+            </p>
+          </div>
+        </div>
+
+        <aside class="install-panel clean-card reporting-card" aria-label="安装报告通知" data-i18n-aria-label="Installation reporting notice">
+          <h3 id="installation-reporting"><span data-i18n="Built-in installation reporting">内置安装报告</span></h3>
+          <div class="reporting-summary" lang="en">
+            <div class="reporting-col">
+              <strong>Sent to the fleet service (always on)</strong>
+              Random pseudonymous installation ID, firmware version, health status, configured source type, enabled feature categories, and IP-estimated city/country.
+            </div>
+            <div class="reporting-col">
+              <strong>Never sent</strong>
+              Glucose readings, CGM account credentials, Wi-Fi network names, or your configured weather location.
+            </div>
+          </div>
+          <details class="reporting-details">
+            <summary lang="en">Read full reporting &amp; automatic update notice</summary>
+            <p><span data-i18n="SugarClock automatically sends its random installation ID, firmware version, activity and health, configured data source (Dexcom, Libre, custom or demo), and enabled features such as weather and display pet to the fleet service. The administrator can view individual installations and add nicknames. Your network address may be used to estimate city and country.">SugarClock 自动将其随机安装 ID、固件版本、活动和运行状况、配置的数据源（Dexcom、Libre、自定义或演示）以及启用的功能（例如天气和显示宠物）发送到车队服务。管理员可以查看各个安装并添加昵称。您的网络地址可用于估计城市和国家/地区。</span></p>
+            <p><span data-i18n="Reporting cannot be switched off. These linked records are pseudonymous, not anonymous. Fleet reports exclude glucose readings, account credentials, Wi-Fi names, and your configured weather location. Automatic updates follow the administrator’s stable rollout; selected test clocks may receive candidates.">报告无法关闭。这些链接记录是假名的，而不是匿名的。车队报告不包括血糖读数、帐户凭据、Wi-Fi 名称和您配置的天气位置。管理员稳定推出后自动更新；选定的考试钟可能会接收考生。</span></p>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <section class="cta-band">
+      <div class="container">
+        <h2><span data-i18n="Keep your number in sight.">让您的号码在视线范围内。</span></h2>
+        <p><span data-i18n="Give yourself and your family a dedicated display for the number you check all day.">为您自己和您的家人提供专门的显示屏，显示您整天查看的号码。</span></p>
+        <div class="cta-actions">
+          <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="bottom_cta"><span data-i18n="Install SugarClock">安装SugarClock</span></a>
+          <a href="../faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="bottom_cta"><span data-i18n="Read FAQ">阅读常见问题解答</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand-col">
+          <a href="./" class="nav-brand" aria-label="SugarClock 家" data-i18n-aria-label="SugarClock home">
+            <picture>
+              <source srcset="../images/logo.webp" type="image/webp">
+              <img src="../images/logo.png" alt="" class="nav-logo" width="42" height="42">
+            </picture>
+            <span>SugarClock</span>
+          </a>
+          <p class="mt-3"><span data-i18n="An open-source DIY project for making glucose data more visible and accessible.">一个开源 DIY 项目，旨在使血糖数据更加可见和易于访问。</span></p>
+        </div>
+        <div class="footer-links">
+          <h2><span data-i18n="Links">友情链接</span></h2>
+          <ul>
+            <li><a href="../guides.html" data-track-event="guide_link_clicked" data-track-location="footer"><span data-i18n="Connection Guides">连接指南</span></a></li>
+            <li><a href="../sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer"><span data-i18n="Compare Displays">对比显示屏</span></a></li>
+            <li><a href="../demo/" data-track-event="demo_link_clicked" data-track-location="footer"><span data-i18n="Interactive Demo">交互式演示</span></a></li>
+            <li><a href="../app.html"><span data-i18n="App">应用</span></a></li>
+            <li><a href="../faq.html" data-track-event="faq_link_clicked" data-track-location="footer"><span data-i18n="FAQ">FAQ</span></a></li>
+            <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer"><span data-i18n="Issue Tracker">问题跟踪器</span></a></li>
+            <li><a href="https://github.com/cdemeke/SugarClock" target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="footer"><span data-i18n="Source Code">源代码</span></a></li>
+          </ul>
+        </div>
+        <div class="footer-links">
+          <h2><span data-i18n="Project">项目</span></h2>
+          <p><a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener"><span data-i18n="Released under the MIT License by SugarClock contributors.">由 SugarClock 贡献者根据 MIT 许可发布。</span></a></p>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p class="disclaimer text-sm"><strong data-i18n="Not a medical device.">非医疗器械。</strong> <span data-i18n="SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.">SugarClock 是一个非官方的 DIY 项目，与 Dexcom、Abbott、Nightscout 或 Ulanzi 无关联，也未获得其认可。读数可能延迟或缺失，并且当数据过时时，时钟可能不会发出警报。请勿将 SugarClock 用于治疗决策，也不要用它替代 CGM 自身的警报；请始终通过 CGM 接收器、应用或血糖仪进行确认。</span></p>
+        <p><span data-i18n="© 2026 SugarClock Contributors.">© 2026 SugarClock 贡献者。</span></p>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      // Scroll-spy: highlight the nav link for the section currently in view
+      const spySections = [...document.querySelectorAll("#why, #process")];
+      const navMap = {};
+      spySections.forEach(s => {
+        navMap[s.id] = document.querySelector('.nav-links a[href="#' + s.id + '"]');
+      });
+      if ("IntersectionObserver" in window) {
+        const spyState = new Map();
+        const spyObserver = new IntersectionObserver(entries => {
+          entries.forEach(e => spyState.set(e.target.id, e.isIntersecting));
+          let activeId = null;
+          spySections.forEach(s => { if (!activeId && spyState.get(s.id)) activeId = s.id; });
+          Object.entries(navMap).forEach(([id, link]) => {
+            if (link) link.classList.toggle("active", id === activeId);
+          });
+        }, { rootMargin: "-45% 0px -50% 0px", threshold: 0 });
+        spySections.forEach(s => spyObserver.observe(s));
+      }
+
+      const facade = document.querySelector(".youtube-facade");
+      if (facade) {
+        facade.addEventListener("click", () => {
+          const iframe = document.createElement("iframe");
+          iframe.className = "youtube-embed";
+          iframe.src = "https://www.youtube-nocookie.com/embed/" + facade.dataset.videoId + "?autoplay=1&rel=0";
+          iframe.title = "SugarClock demo video";
+          iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+          iframe.allowFullscreen = true;
+          facade.replaceWith(iframe);
+        });
+      }
+
+      // Show the install path that actually fits the visitor's device and browser.
+      const installSection = document.getElementById("install");
+      const cards = {
+        web_serial: document.getElementById("web-flash-card"),
+        mac_app: document.getElementById("mac-app-card"),
+        unsupported_desktop: document.getElementById("desktop-browser-card"),
+        mobile: document.getElementById("mobile-install-card"),
+      };
+      function detectInstallRoute() {
+        if ("serial" in navigator) return "web_serial";
+        const ua = navigator.userAgent || "";
+        const isTouchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+        const isMobile = isTouchMac || /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+        if (isMobile) return "mobile";
+        const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ua;
+        if (/Mac/i.test(platform)) return "mac_app";
+        return "unsupported_desktop";
+      }
+      const route = detectInstallRoute();
+      if (installSection) installSection.setAttribute("data-install-route", route);
+      Object.entries(cards).forEach(([key, card]) => {
+        if (card) card.style.display = key === route ? "block" : "none";
+      });
+
+      // Load ESP Web Tools lazily only when Web Serial is available, keeping the
+      // activate button disabled until the custom element is upgraded and ready.
+      if (route === "web_serial") {
+        const activateBtn = document.getElementById("web-install-activate");
+        const statusEl = document.getElementById("web-install-status");
+        const retryWrap = document.getElementById("web-install-retry-wrap");
+        const retryBtn = document.getElementById("web-install-retry");
+        const installerUrl = "https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module";
+        let state = "idle"; // idle | loading | ready | error
+        let activeScript = null;
+        let loadTimer = null;
+
+        const markReady = () => {
+          state = "ready";
+          if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+          if (activateBtn) {
+            activateBtn.disabled = false;
+            activateBtn.setAttribute("aria-busy", "false");
+          }
+          if (statusEl) statusEl.textContent = "";
+          if (retryWrap) retryWrap.style.display = "none";
+        };
+
+        const markError = () => {
+          if (state === "ready") return;
+          state = "error";
+          if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+          if (activateBtn) {
+            activateBtn.disabled = true;
+            activateBtn.setAttribute("aria-busy", "false");
+          }
+          if (statusEl) statusEl.textContent = "Could not load the browser installer. Check your connection or retry below.";
+          if (retryWrap) retryWrap.style.display = "flex";
+        };
+
+        const loadInstaller = (forceRetry = false) => {
+          if (state === "ready") return;
+          if (state === "loading" && !forceRetry) return;
+          if (window.customElements && customElements.get("esp-web-install-button")) {
+            markReady();
+            return;
+          }
+          state = "loading";
+          if (activateBtn) {
+            activateBtn.disabled = true;
+            activateBtn.setAttribute("aria-busy", "true");
+          }
+          if (statusEl) statusEl.textContent = "Preparing browser installer…";
+          if (retryWrap) retryWrap.style.display = "none";
+          if (activeScript) {
+            activeScript.remove();
+            activeScript = null;
+          }
+          if (loadTimer) clearTimeout(loadTimer);
+          loadTimer = setTimeout(() => {
+            if (state === "loading") markError();
+          }, 12000);
+
+          const s = document.createElement("script");
+          s.type = "module";
+          s.src = forceRetry ? installerUrl + "&retry=" + Date.now() : installerUrl;
+          s.onerror = markError;
+          activeScript = s;
+          document.head.appendChild(s);
+
+          if (window.customElements && customElements.whenDefined) {
+            customElements.whenDefined("esp-web-install-button").then(() => {
+              requestAnimationFrame(markReady);
+            });
+          } else {
+            s.onload = markReady;
+          }
+        };
+
+        if (retryBtn) retryBtn.addEventListener("click", () => loadInstaller(true));
+        document.querySelectorAll('a[href="#install"]').forEach(link => {
+          link.addEventListener("click", () => loadInstaller(false));
+        });
+
+        if (window.location.hash === "#install") {
+          loadInstaller(false);
+        } else if ("IntersectionObserver" in window && installSection) {
+          const io = new IntersectionObserver(entries => {
+            if (entries.some(e => e.isIntersecting)) {
+              loadInstaller(false);
+              io.disconnect();
+            }
+          }, { rootMargin: "350px 0px" });
+          io.observe(installSection);
+        } else {
+          loadInstaller(false);
+        }
+        const installBtn = document.getElementById("install-btn");
+        if (installBtn) installBtn.addEventListener("pointerenter", () => loadInstaller(false), { once: true });
+      }
+
+      // Copy setup link helper for mobile & non-WebSerial desktop cards.
+      document.querySelectorAll(".copy-setup-link").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const status = btn.closest(".install-flash-inner").querySelector(".copy-status");
+          const url = "https://sugarclock.com/#install";
+          let copied = false;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(url);
+              copied = true;
+            } else {
+              const input = document.createElement("input");
+              input.value = url;
+              input.setAttribute("readonly", "");
+              document.body.appendChild(input);
+              input.select();
+              copied = document.execCommand("copy");
+              input.remove();
+            }
+          } catch (_) {
+            copied = false;
+          }
+          if (status) {
+            status.textContent = copied
+              ? "Copied https://sugarclock.com/#install"
+              : "Could not copy automatically. Open https://sugarclock.com/#install in Chrome or Edge.";
+          }
+        });
+      });
+    });
+  </script>
+</body>
+
+</html>
