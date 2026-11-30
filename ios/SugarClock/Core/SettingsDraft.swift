@@ -233,7 +233,8 @@ public struct SettingsDraft:Equatable,Codable {
         if thresholds.count==4,!(thresholds[0]<=thresholds[1] && thresholds[1]<thresholds[2] && thresholds[2]<=thresholds[3]) {
             throw DraftError.invalid("glucose_threshold_order")
         }
-        if let low=candidate["alert_low"] as? Int,let high=candidate["alert_high"] as? Int,low>=high {throw DraftError.invalid("alert_threshold_order")}
+        let alertMode=candidate["alert_mode"] as? Int ?? 0
+        if alertMode==0,let low=candidate["alert_low"] as? Int,let high=candidate["alert_high"] as? Int,low>=high {throw DraftError.invalid("alert_threshold_order")}
         for (key,desired) in result {
             let current=settings[key]
             let unchanged:Bool

@@ -1803,7 +1803,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 if (d.ok) {
                     const useMmol = document.getElementById('use_mmol').value === '1';
                     if (useMmol && Number.isFinite(d.glucose)) {
-                        I18n.text(res, `Glucose: ${(d.glucose / 18).toFixed(1)} mmol/L, Trend: ${d.trend}`, false);
+                        I18n.text(res, I18n.message("Glucose: {0} mmol/L, Trend: {1}", [(d.glucose / 18).toFixed(1), d.trend]));
                     } else {
                         I18n.text(res, I18n.message("Glucose: {0} mg/dL, Trend: {1}", [d.glucose, d.trend]));
                     }

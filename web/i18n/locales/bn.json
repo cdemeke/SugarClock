@@ -312,6 +312,7 @@
   "Glucose Unit": "গ্লুকোজ ইউনিট",
   "Glucose: ": "গ্লুকোজ:",
   "Glucose: {0} mg/dL, Trend: {1}": "গ্লুকোজ: {0} mg/dL, প্রবণতা: {1}",
+  "Glucose: {0} mmol/L, Trend: {1}": "গ্লুকোজ: {0} mmol/L, প্রবণতা: {1}",
   "Go to install": "ইন্সটল করতে যান",
   "Green": "সবুজ",
   "HTTP ": "HTTP",
@@ -972,8 +973,6 @@
   "App": "অ্যাপ",
   "Test the Libre connection, then choose a person from the list.": "Libre সংযোগ পরীক্ষা করুন, তারপর তালিকা থেকে একজন ব্যক্তিকে বেছে নিন।",
   "SugarClock FAQ | CGM Display Setup & Troubleshooting": "SugarClock FAQ | CGM ডিসপ্লে সেটআপ ও সমস্যা সমাধান",
-  "SugarClock (Sugar Clock) | Open-Source CGM Display": "SugarClock (Sugar Clock) | ওপেন-সোর্স CGM ডিসপ্লে",
-  "SugarClock (Sugar Clock) turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.": "SugarClock (Sugar Clock) একটি সাশ্রয়ী Ulanzi TC001 পিক্সেল ঘড়িকে Dexcom Share, LibreLinkUp-এর মাধ্যমে FreeStyle Libre এবং Nightscout-এর জন্য Wi-Fi রক্তে শর্করার ডিসপ্লেতে পরিণত করে।",
   "All time": "সব সময়",
   "Latest reported config from all installations that have checked in. “Enabled” is configuration, not usage. Snapshots are cleared after 90 days without contact.": "সংযুক্ত হওয়া সব ইনস্টলেশনের সর্বশেষ রিপোর্ট করা কনফিগারেশন। “সক্রিয়” বলতে কনফিগারেশন বোঝায়, ব্যবহার নয়। 90 দিন যোগাযোগ না থাকলে স্ন্যাপশট মুছে ফেলা হয়।",
   "All installations that have checked in, grouped by country. IP estimates may be inaccurate or unavailable. Locations are cleared after 90 days without contact.": "সংযুক্ত হওয়া সব ইনস্টলেশন, দেশ অনুযায়ী সাজানো। IP অনুমান ভুল বা অনুপলব্ধ হতে পারে। 90 দিন যোগাযোগ না থাকলে অবস্থান মুছে ফেলা হয়।",
@@ -981,5 +980,7 @@
   "Share of {0} installations in this time range{1}.": "এই সময়সীমার {0}টি ইনস্টলেশনের অনুপাত{1}।",
   "Share of {0} installations in this time range. Unknown means the clock didn’t report that setting.": "এই সময়সীমার {0}টি ইনস্টলেশনের অনুপাত। অজানা মানে ঘড়িটি ওই সেটিং রিপোর্ট করেনি।",
   "Latest reported config from installations active in the last {0} days. “Enabled” is configuration, not usage.": "গত {0} দিনে সক্রিয় ইনস্টলেশন থেকে সর্বশেষ রিপোর্ট করা কনফিগ। \"সক্ষম\" হল কনফিগারেশন, ব্যবহার নয়।",
-  "Active in the last {0} days, grouped by country. IP estimates may be inaccurate or unavailable.": "দেশ অনুসারে গোষ্ঠীবদ্ধ, গত {0} দিনে সক্রিয়৷ IP অনুমান ভুল বা অনুপলব্ধ হতে পারে."
+  "Active in the last {0} days, grouped by country. IP estimates may be inaccurate or unavailable.": "দেশ অনুসারে গোষ্ঠীবদ্ধ, গত {0} দিনে সক্রিয়৷ IP অনুমান ভুল বা অনুপলব্ধ হতে পারে.",
+  "SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre & Nightscout": "SugarClock | Dexcom, Libre ও Nightscout-এর জন্য ওপেন-সোর্স ব্লাড সুগার ঘড়ি",
+  "SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.": "SugarClock একটি সাশ্রয়ী Ulanzi TC001 পিক্সেল ঘড়িকে Dexcom Share, LibreLinkUp-এর মাধ্যমে FreeStyle Libre এবং Nightscout-এর জন্য Wi-Fi রক্তে শর্করার ডিসপ্লেতে পরিণত করে।"
 }
