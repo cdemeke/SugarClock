@@ -2,23 +2,38 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://sugarclock.com/</loc>
+    <lastmod>2026-11-29</lastmod>
+  </url>
+  <url>
+    <loc>https://sugarclock.com/demo/</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/app.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/faq.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/guides.html</loc>
+    <lastmod>2026-11-29</lastmod>
+  </url>
+  <url>
+    <loc>https://sugarclock.com/sugarpixel-alternative.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/dexcom-blood-sugar-clock.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/freestyle-libre-display.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
   <url>
     <loc>https://sugarclock.com/nightscout-clock.html</loc>
+    <lastmod>2026-11-29</lastmod>
   </url>
 </urlset>

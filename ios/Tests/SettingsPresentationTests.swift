@@ -120,7 +120,45 @@ final class SettingsPresentationTests:XCTestCase {
         XCTAssertFalse(SettingsCategory.all.contains {$0.id=="alerts"})
         let alerts=try XCTUnwrap(glucose.sections.last)
         XCTAssertEqual(alerts.0,"Glucose alerts")
-        XCTAssertEqual(alerts.1,["alert_enabled","alert_low","alert_high","alert_snooze_min"])
+        XCTAssertEqual(alerts.1,["alert_enabled","alert_mode","alert_low","alert_high","alert_snooze_min","alarm_style","alarm_hz"])
+    }
+    func testPhoneTimeZoneMapsToMatchingPosixRule() {
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/New_York")!)?.posix,"EST5EDT,M3.2.0,M11.1.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Los_Angeles")!)?.posix,"PST8PDT,M3.2.0,M11.1.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Phoenix")!)?.posix,"MST7")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Europe/London")!)?.posix,"GMT0BST,M3.5.0/1,M10.5.0")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Tokyo")!)?.posix,"JST-9")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Australia/Sydney")!)?.posix,"AEST-10AEDT,M10.1.0,M4.1.0/3")
+        XCTAssertEqual(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Sao_Paulo")!)?.posix,"<-03>3")
+        XCTAssertEqual(ClockTimeZone.matching("<+04>-4")?.name,"Gulf · Dubai")
+        XCTAssertEqual(ClockTimeZone.matching("<-03>3")?.name,"Brazil · São Paulo")
+        XCTAssertEqual(ClockTimeZone.matching("EST+5EDT,M3.2.0/02:00,M11.1.0/02:00")?.name,"Eastern · New York")
+        // Fixed-offset zones must never receive US/EU daylight saving rules or fall back to UTC.
+        let bogota=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Bogota")!)
+        XCTAssertEqual(bogota?.posix,"<-05>5")
+        XCTAssertEqual(bogota?.observesDaylightSaving,false)
+        let lagos=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Africa/Lagos")!)
+        XCTAssertEqual(lagos?.posix,"<+01>-1")
+        XCTAssertEqual(lagos?.observesDaylightSaving,false)
+        let kathmandu=ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"Asia/Kathmandu")!)
+        XCTAssertEqual(kathmandu?.posix,"<+0545>-5:45")
+        XCTAssertEqual(kathmandu?.observesDaylightSaving,false)
+        // Unknown DST zones return nil so onboarding preserves existing settings instead of substituting UTC0.
+        XCTAssertNil(ClockTimeZone.forPhoneTimeZone(TimeZone(identifier:"America/Santiago")!))
+    }
+    func testSingleSidedAlertModeAllowsIndependentThresholds() throws {
+        let fields:[[String:Any]]=[
+            ["key":"alert_mode","type":"int","min":0,"max":2],
+            ["key":"alert_low","type":"int","min":20,"max":600],
+            ["key":"alert_high","type":"int","min":20,"max":600]
+        ]
+        var draft=SettingsDraft(settings:["alert_mode":0,"alert_low":70,"alert_high":250],fields:fields)
+        draft.setText("300",key:"alert_low")
+        XCTAssertThrowsError(try draft.validatedPatch(settings:["alert_mode":0,"alert_low":70,"alert_high":250],fields:fields))
+        draft.setText("1",key:"alert_mode")
+        let patch=try draft.validatedPatch(settings:["alert_mode":0,"alert_low":70,"alert_high":250],fields:fields)
+        XCTAssertEqual(patch["alert_mode"] as? Int,1)
+        XCTAssertEqual(patch["alert_low"] as? Int,300)
     }
     func testEnablingServiceKeepsSavedOptionsAndDoesNotChangeConfirmedGrouping() throws {
         let category=try XCTUnwrap(SettingsCategory.all.first {$0.id=="pomodoro"})
@@ -137,4 +175,22 @@ final class SettingsPresentationTests:XCTestCase {
         XCTAssertEqual(category.enabled(in:confirmed),true)
     }
 
+    @MainActor func testMergeWiFiNetworksKeepsCachedAndPrefersFreshRSSI() {
+        let cached:[[String:Any]]=[
+            ["ssid":"HomeWiFi","rssi":-58,"auth":3,"enterprise":false],
+            ["ssid":"Guest","rssi":-72,"auth":0,"enterprise":false]
+        ]
+        let fresh:[[String:Any]]=[
+            ["ssid":"HomeWiFi","rssi":-50,"auth":3,"enterprise":false],
+            ["ssid":"Office","rssi":-65,"auth":3,"enterprise":true]
+        ]
+        let merged=ClockModel.mergeWiFiNetworks(fresh:fresh,cached:cached)
+        let bySSID=Dictionary(uniqueKeysWithValues:merged.compactMap {entry -> (String,Int)? in
+            guard let ssid=entry["ssid"] as? String,let rssi=entry["rssi"] as? Int else {return nil}
+            return (ssid,rssi)
+        })
+        XCTAssertEqual(bySSID["HomeWiFi"],-50)
+        XCTAssertEqual(bySSID["Guest"],-72)
+        XCTAssertEqual(bySSID["Office"],-65)
+    }
 }
