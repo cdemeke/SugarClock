@@ -96,7 +96,29 @@
       });
     } catch (_) { script.onerror(); }
   };
-  document.head.appendChild(script);
+  var sdkAppended = false;
+  function appendSdk() {
+    if (sdkAppended) return;
+    sdkAppended = true;
+    document.head.appendChild(script);
+  }
+  function scheduleSdk() {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(appendSdk, { timeout: 2500 });
+    } else if (typeof window.setTimeout === "function") {
+      window.setTimeout(appendSdk, 0);
+    } else {
+      appendSdk();
+    }
+  }
+  if (document.readyState === "complete" || typeof window.addEventListener !== "function") {
+    appendSdk();
+  } else {
+    window.addEventListener("load", scheduleSdk, { once: true });
+    ["pointerdown", "keydown", "scroll"].forEach(function (ev) {
+      window.addEventListener(ev, appendSdk, { once: true, passive: true });
+    });
+  }
   track("$pageview");
 
   document.addEventListener("click", function (event) {

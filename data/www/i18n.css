@@ -28,6 +28,7 @@
 .language-chevron svg { width: 13px; height: 13px; transition: transform .2s cubic-bezier(0.4, 0, 0.2, 1); }
 .language-trigger[aria-expanded="true"] .language-chevron svg { transform: rotate(180deg); }
 .language-trigger-code { display: none; letter-spacing: .04em; }
+.language-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .language-picker.is-loading .language-globe svg { animation: language-spin 1s linear infinite; }
 @keyframes language-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .language-picker.is-loading .language-globe svg { animation: none; opacity: .5; } }
@@ -67,6 +68,7 @@
 .language-status:empty { display: none; }
 
 /* Marketing site: poster-style chunky pill matching the nav buttons and site typography. */
+[data-language-picker="site"] { min-height: 44px; min-width: 112px; display: inline-flex; align-items: center; justify-content: flex-end; }
 [data-language-picker="site"] .language-picker {
   --lp-surface: var(--panel, #fffdf3); --lp-text: var(--ink, #080808); --lp-muted: var(--muted, #423b2b); --lp-line: var(--ink, #080808);
   --lp-hover: var(--accent-soft, #ffe3d5); --lp-selected-bg: var(--accent, #ef5538); --lp-selected-text: #fff4dc;
@@ -123,6 +125,7 @@ header > .login + [data-language-picker="header"] { margin-inline-start: 0; }
 [data-language-picker="inline"] .language-trigger { min-height: 34px; padding: 0 .6rem; font-size: 13px; font-weight: 500; color: var(--text-secondary, inherit); }
 
 @media (max-width: 600px) {
+  [data-language-picker="site"] { min-width: 78px; }
   [data-language-picker="site"] .language-trigger-name, [data-language-picker="header"] .language-trigger-name { display: none; }
   [data-language-picker="site"] .language-trigger-code, [data-language-picker="header"] .language-trigger-code { display: inline; font-size: 13px; font-weight: 700; letter-spacing: .05em; }
   .language-menu { width: 320px; }

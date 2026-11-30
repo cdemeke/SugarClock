@@ -177,3 +177,28 @@ test('captures bounded install_route on install section view and bounded languag
   assert.equal(langEvents.length, 1);
   assert.equal(langEvents[0][1].locale, 'es');
 });
+
+test('defers SDK script injection until after window load or first interaction without losing pageview', () => {
+  const events = [], scripts = [], winListeners = {};
+  let idleCb;
+  const document = {
+    readyState: 'interactive', head: { appendChild: s => scripts.push(s) },
+    createElement: () => ({}), addEventListener: () => {}, querySelectorAll: () => [],
+  };
+  const window = {
+    SUGARCLOCK_ANALYTICS: { token: 'phc_test', enabledHosts: ['sugarclock.com'], assetHost: 'https://us-assets.i.posthog.com', apiHost: 'https://us.i.posthog.com' },
+    location: { hostname: 'sugarclock.com', pathname: '/' }, isSecureContext: true,
+    addEventListener: (ev, cb) => { winListeners[ev] = cb; },
+    requestIdleCallback: cb => { idleCb = cb; },
+    posthog: { init: (token, opts) => opts.loaded({ capture: (e, p) => events.push([e, p]) }) },
+  };
+  vm.runInNewContext(source, { window, document, location: window.location, navigator: { serial: {} }, URL });
+  assert.equal(scripts.length, 0);
+  winListeners.load();
+  assert.equal(scripts.length, 0);
+  idleCb();
+  assert.equal(scripts.length, 1);
+  scripts[0].onload();
+  assert.equal(events.length, 1);
+  assert.equal(events[0][0], '$pageview');
+});

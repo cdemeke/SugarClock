@@ -81,7 +81,8 @@ test('all 20 languages render marketing and admin without overflow or script err
 });
 test('regional browser language, persistence, FAQ navigation and English override',async()=>{
  const {page,context,errors}=await pageFor('es-MX');await page.goto(siteURL);await ready(page,'es');
- assert.equal(await page.locator('[data-language-trigger]').getAttribute('aria-label'),'Idioma: Español');
+ assert.equal(await page.locator('[data-language-trigger]').evaluate(el=>el.querySelector('.language-sr').textContent+el.querySelector('.language-trigger-name').textContent),'Idioma: Español');
+ assert.equal(await page.locator('[data-language-trigger]').getAttribute('title'),'Idioma: Español');
  await page.locator('[data-language-trigger]').press('ArrowDown');
  assert.equal(await page.evaluate(()=>document.activeElement.dataset.languageOption),'auto');
  await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>'languageTrigger' in document.activeElement.dataset),true);

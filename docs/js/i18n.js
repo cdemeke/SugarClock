@@ -18,7 +18,7 @@
   const bindings = new Map();
   let cleanupPending = false;
   const cache = new Map([['en', {}]]);
-  let locale = 'en', dictionary = {}, request = 0, preference = '';
+  let locale = 'en', dictionary = {}, request = 0, preference = '', translated = false;
   try { preference = localStorage.getItem(storageKey) || ''; } catch (_) {}
   if (!supported.has(preference)) preference = '';
   function browserLanguage() {
@@ -85,6 +85,19 @@
     const chosen = supported.has(value) ? value : '';
     const next = chosen || browserLanguage();
     const currentRequest = ++request;
+    if (next === 'en' && locale === 'en' && !translated) {
+      preference = chosen;
+      if (persist) {
+        try { if (chosen) localStorage.setItem(storageKey, chosen); else localStorage.removeItem(storageKey); } catch (_) {}
+      }
+      for (const [element, source] of bindings) {
+        if (element.isConnected) text(element, source);
+        else bindings.delete(element);
+      }
+      renderPickers();
+      document.dispatchEvent(new CustomEvent('languagechange', {detail: {language: locale}}));
+      return true;
+    }
     setBusy(true);
     try {
       if (!cache.has(next)) {
@@ -97,7 +110,7 @@
       }
       if (currentRequest !== request) return false;
       setBusy(false);
-      locale = next; dictionary = cache.get(next); preference = chosen;
+      locale = next; dictionary = cache.get(next); preference = chosen; translated = true;
       if (persist) {
         try { if (chosen) localStorage.setItem(storageKey, chosen); else localStorage.removeItem(storageKey); } catch (_) {}
       }
@@ -125,28 +138,62 @@
       picker.querySelector('.language-trigger').setAttribute('aria-busy', String(busy));
     });
   }
+  function updatePickerMenu(picker) {
+    const menu = picker.querySelector('.language-menu');
+    menu.setAttribute('aria-label', t('Language'));
+    const heading = menu.querySelector('.language-menu-heading');
+    if (!heading) return;
+    heading.textContent = t('Language');
+    menu.querySelectorAll('[data-language-option]').forEach(item => {
+      const optionVal = item.dataset.languageOption;
+      const selected = optionVal === (preference || 'auto');
+      item.setAttribute('aria-checked', String(selected));
+      const isActiveLanguage = optionVal === locale;
+      item.classList.toggle('is-current-locale', isActiveLanguage);
+      if (optionVal === 'auto') {
+        item.querySelector('.language-option-name > span').textContent = t('Use browser language');
+        item.querySelector('.language-option-detail').textContent = nameOf(browserLanguage());
+      }
+    });
+  }
   // The selector is drawn in each language's own name, so anyone can find theirs.
   function renderPickers() {
     document.querySelectorAll('.language-picker').forEach(picker => {
       const trigger = picker.querySelector('.language-trigger');
+      trigger.querySelector('.language-sr').textContent = t('Language') + ': ';
       trigger.querySelector('.language-trigger-name').textContent = nameOf(locale);
       trigger.querySelector('.language-trigger-code').textContent = locale.toUpperCase();
-      trigger.setAttribute('aria-label', t('Language') + ': ' + nameOf(locale));
-      trigger.title = t('Language');
-      picker.querySelector('.language-menu').setAttribute('aria-label', t('Language'));
-      picker.querySelector('.language-menu-heading').textContent = t('Language');
-      picker.querySelectorAll('[data-language-option]').forEach(item => {
-        const optionVal = item.dataset.languageOption;
-        const selected = optionVal === (preference || 'auto');
-        item.setAttribute('aria-checked', String(selected));
-        const isActiveLanguage = optionVal === locale;
-        item.classList.toggle('is-current-locale', isActiveLanguage);
-        if (optionVal === 'auto') {
-          item.querySelector('.language-option-name > span').textContent = t('Use browser language');
-          item.querySelector('.language-option-detail').textContent = nameOf(browserLanguage());
-        }
-      });
+      trigger.title = t('Language') + ': ' + nameOf(locale);
+      updatePickerMenu(picker);
     });
+  }
+  function ensureMenu(picker) {
+    const menu = picker.querySelector('.language-menu');
+    if (menu.childElementCount) return menu;
+    const heading = document.createElement('div');
+    heading.className = 'language-menu-heading'; heading.setAttribute('role', 'presentation');
+    const option = (value, name, detail) => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'language-option'; item.tabIndex = -1;
+      item.setAttribute('role', 'menuitemradio'); item.dataset.languageOption = value;
+      item.innerHTML = `<span class="language-option-name"></span><span class="language-option-detail"></span><span class="language-check">${check}</span>`;
+      // Isolate each name in its own script direction; the row layout follows the page.
+      const label = document.createElement(value === 'auto' ? 'span' : 'bdi');
+      if (value !== 'auto') label.lang = value;
+      label.textContent = name;
+      item.querySelector('.language-option-name').append(label);
+      item.querySelector('.language-option-detail').textContent = detail;
+      item.addEventListener('click', () => choose(picker, value));
+      return item;
+    };
+    const list = document.createElement('div');
+    list.className = 'language-options'; list.setAttribute('role', 'group');
+    languages.forEach(([code, name]) => list.append(option(code, name, code.toUpperCase())));
+    const separator = document.createElement('div');
+    separator.className = 'language-separator'; separator.setAttribute('role', 'separator');
+    menu.append(heading, option('auto', 'Use browser language', ''), separator, list);
+    updatePickerMenu(picker);
+    return menu;
   }
   function closeMenu(picker, restoreFocus = false) {
     const menu = picker.querySelector('.language-menu');
@@ -158,7 +205,7 @@
   }
   function openMenu(picker, focus = 'checked') {
     document.querySelectorAll('.language-picker').forEach(other => { if (other !== picker) closeMenu(other); });
-    const menu = picker.querySelector('.language-menu');
+    const menu = ensureMenu(picker);
     menu.hidden = false;
     picker.querySelector('.language-trigger').setAttribute('aria-expanded', 'true');
     // Keep the panel on screen when the trigger sits near a viewport edge.
@@ -183,31 +230,9 @@
     const trigger = document.createElement('button');
     trigger.type = 'button'; trigger.className = 'language-trigger'; trigger.dataset.languageTrigger = '';
     trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'false'); trigger.setAttribute('aria-controls', id);
-    trigger.innerHTML = `<span class="language-globe">${globe}</span><span class="language-trigger-name"></span><span class="language-trigger-code"></span><span class="language-chevron">${chevron}</span>`;
+    trigger.innerHTML = `<span class="language-sr"></span><span class="language-globe">${globe}</span><span class="language-trigger-name"></span><span class="language-trigger-code"></span><span class="language-chevron">${chevron}</span>`;
     const menu = document.createElement('div');
     menu.id = id; menu.className = 'language-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
-    const heading = document.createElement('div');
-    heading.className = 'language-menu-heading'; heading.setAttribute('role', 'presentation');
-    const option = (value, name, detail) => {
-      const item = document.createElement('button');
-      item.type = 'button'; item.className = 'language-option'; item.tabIndex = -1;
-      item.setAttribute('role', 'menuitemradio'); item.dataset.languageOption = value;
-      item.innerHTML = `<span class="language-option-name"></span><span class="language-option-detail"></span><span class="language-check">${check}</span>`;
-      // Isolate each name in its own script direction; the row layout follows the page.
-      const label = document.createElement(value === 'auto' ? 'span' : 'bdi');
-      if (value !== 'auto') label.lang = value;
-      label.textContent = name;
-      item.querySelector('.language-option-name').append(label);
-      item.querySelector('.language-option-detail').textContent = detail;
-      item.addEventListener('click', () => choose(picker, value));
-      return item;
-    };
-    const list = document.createElement('div');
-    list.className = 'language-options'; list.setAttribute('role', 'group');
-    languages.forEach(([code, name]) => list.append(option(code, name, code.toUpperCase())));
-    const separator = document.createElement('div');
-    separator.className = 'language-separator'; separator.setAttribute('role', 'separator');
-    menu.append(heading, option('auto', 'Use browser language', ''), separator, list);
     const status = document.createElement('span');
     status.dataset.languageStatus = ''; status.className = 'language-status'; status.setAttribute('role', 'status');
     trigger.addEventListener('click', () => menu.hidden ? openMenu(picker) : closeMenu(picker));
