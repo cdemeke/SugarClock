@@ -109,7 +109,7 @@
     .masthead{display:flex;flex-direction:column;align-items:center;text-align:center;gap:1.25rem;margin-bottom:clamp(2rem,4vw,3rem)}
     .brand-mark{width:104px;height:104px;object-fit:contain;filter:drop-shadow(4px 5px 0 var(--ink))}
     .brand-lockup{min-width:0}
-    .brand-title{margin:0;color:var(--accent);font-size:clamp(3.2rem,8.4vw,6.9rem);line-height:.78;letter-spacing:.04em;text-shadow:-3px -3px 0 var(--ink),3px -3px 0 var(--ink),-3px 3px 0 var(--ink),3px 3px 0 var(--ink),8px 8px 0 rgba(0,0,0,.12)}
+    .brand-title{margin:0;color:var(--accent);font-size:clamp(3.2rem,8.4vw,6.9rem);font-weight:400;line-height:.78;letter-spacing:.04em;text-shadow:-3px -3px 0 var(--ink),3px -3px 0 var(--ink),-3px 3px 0 var(--ink),3px 3px 0 var(--ink),8px 8px 0 rgba(0,0,0,.12)}
     .masthead-tagline{max-width:620px;margin:2rem auto 0;color:var(--ink);font-size:clamp(13px,1.2vw,16px);font-weight:400;line-height:1.55}
     .hero-stack{display:flex;flex-direction:column;align-items:center;text-align:center;gap:clamp(1.75rem,4vw,2.75rem)}
     .section-desc{margin:0 auto;max-width:740px;color:var(--muted);font-size:16px;line-height:1.6}
@@ -166,7 +166,6 @@
         <li><a href="#why"><span data-i18n="Why">Why</span></a></li>
         <li><a href="#process"><span data-i18n="Process">Process</span></a></li>
         <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span lang="en">Guides</span></a></li>
-        <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation"><span lang="en">Demo</span></a></li>
         <li><a href="app.html"><span data-i18n="App">App</span></a></li>
         <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span data-i18n="FAQ">FAQ</span></a></li>
       </ul>
@@ -194,7 +193,7 @@
             <img src="images/logo.png" alt="SugarClock display showing a glucose trend" class="brand-mark" width="104" height="104" fetchpriority="high" data-i18n-alt="SugarClock display showing a glucose trend">
           </picture>
           <div class="brand-lockup">
-            <p class="brand-title">SugarClock</p>
+            <h1 class="brand-title">SugarClock</h1>
             <p class="masthead-tagline"><span data-i18n="A glanceable CGM for shared spaces.">A glanceable CGM for shared spaces.</span></p>
           </div>
 
@@ -206,10 +205,8 @@
         </div>
 
         <div class="hero-stack">
-          <h1 class="section-desc" style="font-size: clamp(18px, 2vw, 22px); font-weight: 600; color: var(--ink);"><span data-i18n="SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.">SugarClock turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.</span></h1>
           <div class="hero-actions">
             <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="hero"><span data-i18n="Install Now">Install Now</span></a>
-            <a href="demo/" class="btn btn-secondary" data-track-event="demo_link_clicked" data-track-location="hero"><span lang="en">Try Live Demo</span></a>
             <a href="https://github.com/cdemeke/SugarClock" class="btn btn-secondary" target="_blank"
               rel="noopener" data-track-event="github_viewed" data-track-location="hero"><svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg><span data-i18n="View on GitHub">View on GitHub</span></a>
           </div>
@@ -293,14 +290,6 @@
             <p>Cryptographically signed OTA updates with automatic rollback keep clocks healthy, and an iOS Bluetooth companion app is in testing.</p>
             <a href="app.html">Explore the iOS companion →</a>
           </article>
-        </div>
-
-        <div class="demo-banner">
-          <div>
-            <h3>Test-drive the 32×8 display in your browser</h3>
-            <p>Try glucose presets, trend arrows, animated weather, timers, and all 7 Pixel Companions before buying hardware.</p>
-          </div>
-          <a href="demo/" class="btn" data-track-event="demo_link_clicked" data-track-location="features">Open Interactive Demo →</a>
         </div>
       </div>
     </section>
@@ -496,7 +485,6 @@
             <div class="install-route-actions">
               <button type="button" class="btn btn-lg copy-setup-link" data-track-event="setup_link_copied" data-track-location="install_mobile">Copy Setup Link</button>
               <a href="#buy-clock" class="btn btn-secondary">Buy Ulanzi TC001</a>
-              <a href="demo/" class="btn btn-secondary" data-track-event="demo_link_clicked" data-track-location="install_mobile">Try Live Demo</a>
             </div>
             <p class="copy-status" role="status" aria-live="polite"></p>
           </div>
@@ -609,7 +597,6 @@
           <ul>
             <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer"><span lang="en">Connection Guides</span></a></li>
             <li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer"><span lang="en">Compare Displays</span></a></li>
-            <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="footer"><span lang="en">Interactive Demo</span></a></li>
             <li><a href="app.html"><span data-i18n="App">App</span></a></li>
             <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer"><span data-i18n="FAQ">FAQ</span></a></li>
             <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer"><span data-i18n="Issue Tracker">Issue Tracker</span></a></li>

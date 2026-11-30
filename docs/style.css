@@ -444,6 +444,7 @@ h6 {
   margin: 0;
   color: var(--accent);
   font-size: clamp(3.2rem, 8.4vw, 6.9rem);
+  font-weight: 400;
   line-height: 0.78;
   letter-spacing: 0.04em;
   animation: hero-rise 0.6s ease-out 0.22s both;
@@ -1550,33 +1551,6 @@ h6 {
   text-underline-offset: 3px;
 }
 
-.demo-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.5rem;
-  margin-top: 1.75rem;
-  padding: 1.4rem 1.6rem;
-  border: var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--accent-soft);
-  box-shadow: var(--shadow);
-}
-
-.demo-banner h3 {
-  margin: 0 0 0.3rem;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-.demo-banner p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1.55;
-}
-
 /* Scannable installation reporting disclosure */
 .reporting-card {
   margin-top: 1.4rem;
@@ -1707,11 +1681,5 @@ h6 {
   .features-grid,
   .reporting-summary {
     grid-template-columns: 1fr;
-  }
-
-  .demo-banner {
-    flex-direction: column;
-    align-items: stretch;
-    text-align: center;
   }
 }
