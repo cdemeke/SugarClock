@@ -164,10 +164,10 @@ static void load_identity() {
 }
 
 static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient& plain,
-                          const String& url) {
+                          const String& url, uint32_t timeout_ms = 5000) {
     if (url.startsWith("https://")) {
         secure.setCACert(OTA_TRUSTED_ROOTS_PEM);
-        secure.setHandshakeTimeout(5);
+        secure.setHandshakeTimeout(timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
         return http.begin(secure, url);
     }
 #if SUGARCLOCK_FLEET_ALLOW_INSECURE
@@ -194,14 +194,15 @@ private:
 };
 
 static int post_json_to_base(const char* base_url, const char* path,
-                             const String& payload, String& response) {
+                             const String& payload, String& response,
+                             uint32_t timeout_ms = 5000) {
     String url = String(base_url) + path;
     WiFiClientSecure secure;
     WiFiClient plain;
     HTTPClient http;
-    if (!begin_request(http, secure, plain, url)) return -1;
-    http.setConnectTimeout(5000);
-    http.setTimeout(5000);
+    if (!begin_request(http, secure, plain, url, timeout_ms)) return -1;
+    http.setConnectTimeout(timeout_ms);
+    http.setTimeout(timeout_ms);
     http.setUserAgent(String("SugarClock/") + SUGARCLOCK_VERSION);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", String("Bearer ") + credential);
@@ -215,8 +216,9 @@ static int post_json_to_base(const char* base_url, const char* path,
     return code;
 }
 
-static int post_json(const char* path, const String& payload, String& response) {
-    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response);
+static int post_json(const char* path, const String& payload, String& response,
+                     uint32_t timeout_ms = 5000) {
+    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response, timeout_ms);
 }
 
 static bool post_result(const char* command_id, const char* status,
@@ -573,7 +575,11 @@ bool fleet_authorize_update(const char* manifest_url, const char* version,
     String body, response;
     serializeJson(doc, body);
     String path = String("/device/v1/updates/") + pending_ota_command + "/authorize";
-    if (post_json(path.c_str(), body, response) != 200) return false;
+    int code = post_json(path.c_str(), body, response, 10000);
+    if (code != 200) {
+        Serial.printf("[FLEET] Authorize failed: HTTP %d\n", code);
+        return false;
+    }
     JsonDocument result;
     if (deserializeJson(result, response) || !(result["authorized"] | false) ||
         (result["expires_at"] | 0L) <= time(nullptr)) return false;

@@ -319,9 +319,15 @@ static bool install_firmware(const OtaManifest& manifest, char* error, size_t er
     }
 
     // Redirects/TLS may consume the authorization lease or cross a local window.
-    // Recheck just before touching flash, and retry with a new authorization later.
-    const char* safety = ota_safety_failure(collect_safety_inputs());
-    if (!fleet_update_authorization_current() || safety) {
+    // Recheck just before touching flash, using the post-TLS heap floor since
+    // this firmware TLS session and transfer buffer are already allocated.
+    const OtaSafetyInputs inputs = collect_safety_inputs();
+    const char* safety = ota_active_transfer_safety_failure(inputs);
+    const bool auth_current = fleet_update_authorization_current();
+    if (!auth_current || safety) {
+        Serial.printf("[OTA] Deferred before flash: auth=%d safety=%s free=%u\n",
+                      int(auth_current), safety ? safety : "ok",
+                      static_cast<unsigned>(inputs.free_heap));
         copy_text(error, error_size, "authorization_or_safety_changed");
         http.end();
         return false;

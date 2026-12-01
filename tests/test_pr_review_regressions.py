@@ -65,3 +65,11 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertLess(loop.index('if (weather_paused) return;'),loop.index('force_requested.exchange(false)'))
         self.assertNotIn('weather_do_fetch(',loop)
         self.assertLess(loop.index('ble_acquire_network()'),loop.index('xTaskCreate(weather_worker'))
+
+    def test_ota_install_uses_post_tls_heap_floor_after_opening_download_stream(self):
+        source = (ROOT / 'src/ota_manager.cpp').read_text()
+        install = source[source.index('static bool install_firmware('):source.index('static void record_failure(')]
+        run = source[source.index('static void run_ota_update('):source.index('static void ota_worker(')]
+        self.assertIn('ota_active_transfer_safety_failure(', install)
+        self.assertNotIn('ota_safety_failure(', install)
+        self.assertGreaterEqual(run.count('ota_safety_failure('), 2)
