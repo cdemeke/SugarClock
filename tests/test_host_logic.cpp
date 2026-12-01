@@ -508,6 +508,15 @@ int main() {
     assert(strcmp(ota_safety_failure(test), "time_unavailable") == 0);
     test = safe; test.free_heap = 74999;
     assert(strcmp(ota_safety_failure(test), "heap_low") == 0);
+    assert(ota_active_transfer_safety_failure(test) == nullptr);
+    test = safe; test.free_heap = OTA_ACTIVE_TRANSFER_MIN_FREE_HEAP_BYTES;
+    assert(ota_active_transfer_safety_failure(test) == nullptr);
+    test = safe; test.free_heap = OTA_ACTIVE_TRANSFER_MIN_FREE_HEAP_BYTES - 1;
+    assert(strcmp(ota_active_transfer_safety_failure(test), "heap_low") == 0);
+    test = safe; test.free_heap = 50000; test.urgent_glucose = true;
+    assert(strcmp(ota_active_transfer_safety_failure(test), "urgent_glucose") == 0);
+    test = safe; test.free_heap = 50000; test.battery_percent = 44;
+    assert(strcmp(ota_active_transfer_safety_failure(test), "battery_low") == 0);
 
     assert(ota_in_install_window(3, 3));
     assert(!ota_in_install_window(4, 3));
