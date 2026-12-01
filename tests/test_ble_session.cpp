@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "ble_protocol.h"
+#include "display.h"
 
 // The runner includes the actual firmware callbacks below. Only the hardware
 // boundary is stubbed, allowing either ordering of NimBLE's connection events.

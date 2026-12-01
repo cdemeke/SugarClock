@@ -102,6 +102,7 @@ void loadBondOrder() {
 void recordBondUse(NimBLEConnInfo& c) {
  scble::BondPeer bonded[scble::MaxBonds];unsigned n=bondedPeers(bonded);
  if(!bondOrder.touch(bondPeer(*c.getIdAddress().getBase()),bonded,n)) return;
+ DisplayFlashGuard display_guard;
  Preferences p;if(p.begin("scble_bonds",false)) {p.putBytes("order",&bondOrder,sizeof(bondOrder));p.end();}
 }
 int replaceLeastRecentBond(const ble_addr_t& incoming) {

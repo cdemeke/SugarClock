@@ -17,14 +17,18 @@ struct DeviceView: View {
         let conn = model.connectionStatus
         switch conn.level {
         case .connected:
+            let via = conn.link.map { $0.hasPrefix("Wi-Fi") ? "Wi-Fi" : "Bluetooth" }
             if let age = model.status["data_age_ms"] as? Double, age >= 0, age < 4_000_000_000 {
                 let mins = max(1, Int((age / 60000.0).rounded()))
+                if let via {
+                    return ("Connected via \(via) · \(mins) min ago", .green)
+                }
                 return ("Live · updated \(mins) min ago", .green)
             }
-            if let link = conn.link {
-                return ("Live · \(link)", .green)
+            if let via {
+                return ("Connected via \(via)", .green)
             }
-            return ("Live · connected", .green)
+            return ("Connected", .green)
         case .connecting:
             return ("Syncing with clock…", .amber)
         case .failed, .idle:
@@ -93,12 +97,6 @@ struct DeviceView: View {
 
     private var stopwatchTileValue: String {
         draftBool("stopwatch_enabled", fallback: false) ? "Ready" : "Off"
-    }
-
-    private var sysmonTileValue: String {
-        guard draftBool("sysmon_enabled", fallback: false) else { return "Off" }
-        let lbl = model.settingsDraft.text["sysmon_label"] ?? (model.settings["sysmon_label"] as? String ?? "CPU")
-        return lbl.isEmpty ? "On" : lbl
     }
 
     var body: some View {
@@ -199,13 +197,6 @@ struct DeviceView: View {
                             value: stopwatchTileValue,
                             on: draftBool("stopwatch_enabled", fallback: false)
                         ) { StopwatchSettingsView() }
-
-                        serviceTile(
-                            symbol: "cpu",
-                            title: "System monitor",
-                            value: sysmonTileValue,
-                            on: draftBool("sysmon_enabled", fallback: false)
-                        ) { SystemMonitorSettingsView() }
                     }
                 }
             }
@@ -539,7 +530,6 @@ struct ConfigurationView: View {
         case "pomodoro":   PomodoroSettingsView()
         case "stopwatch":  StopwatchSettingsView()
         case "countdown":  CountdownSettingsView()
-        case "system":     SystemMonitorSettingsView()
         case "display":    DisplaySettingsView()
         default:
             SettingsPage(
@@ -575,7 +565,7 @@ struct AllSettingsView: View {
     private var allFields: [[String: Any]] {
         SettingsCategory.preferredFields(model.fields).filter {
             let key = $0["key"] as? String ?? ""
-            return !key.hasPrefix("night_") && !key.hasPrefix("notify_")
+            return !key.hasPrefix("night_") && !key.hasPrefix("notify_") && !key.hasPrefix("sysmon_")
         }
     }
 

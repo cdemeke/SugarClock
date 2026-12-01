@@ -170,7 +170,7 @@ struct SettingsCategory:Identifiable {
         return fields.filter {$0["key"] as? String != "ambient_creature"}
     }
     var enableKey:String? {
-        ["glucose":"glucose_enabled","time":"time_display_enabled","companions":"ambient_enabled","weather":"weather_enabled","pomodoro":"timer_enabled","stopwatch":"stopwatch_enabled","countdown":"countdown_enabled","system":"sysmon_enabled"][id]
+        ["glucose":"glucose_enabled","time":"time_display_enabled","companions":"ambient_enabled","weather":"weather_enabled","pomodoro":"timer_enabled","stopwatch":"stopwatch_enabled","countdown":"countdown_enabled"][id]
     }
     func supported(by fields:[[String:Any]])->Bool {
         let keys=Set(fields.compactMap {$0["key"] as? String})
@@ -200,8 +200,6 @@ struct SettingsCategory:Identifiable {
         .init(id:"stopwatch",title:"Stopwatch",subtitle:"Use the clock’s buttons to control the stopwatch.",symbol:"stopwatch",sections:[
             ("Stopwatch",["stopwatch_enabled"])]),
         .init(id:"countdown",title:"Countdown",subtitle:"Count down to an event.",symbol:"calendar.badge.clock",sections:[
-            ("Countdown",["countdown_enabled","countdown_name","countdown_target"])]),
-        .init(id:"system",title:"System Monitor",subtitle:"Requires an integration that sends system data to your clock.",symbol:"desktopcomputer",sections:[
-            ("System monitor",["sysmon_enabled","sysmon_label","sysmon_display_mode","sysmon_warn_pct","sysmon_crit_pct"])])
+            ("Countdown",["countdown_enabled","countdown_name","countdown_target"])])
     ]
 }

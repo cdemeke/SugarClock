@@ -69,11 +69,12 @@ struct PendingSettingsBar: View {
                     ProgressView().tint(Color(red: 0.059, green: 0.102, blue: 0.078)).scaleEffect(0.8)
                 }
                 Text(sendTitle)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Color(red: 0.059, green: 0.102, blue: 0.078))
             }
-            .padding(.horizontal, 16)
-            .frame(height: 40)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 46)
+            .padding(.horizontal, 12)
             .background(SugarTheme.ledMint, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
@@ -90,11 +91,12 @@ struct PendingSettingsBar: View {
             else { review() }
         } label: {
             Text(model.settingsUpdatePhase == .waiting ? "Cancel" : "Review")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.86))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 46)
                 .padding(.horizontal, 12)
-                .frame(height: 40)
-                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.settingsUpdatePhase == .waiting ? "Cancel update, keep changes" : "Review pending changes")
@@ -102,30 +104,32 @@ struct PendingSettingsBar: View {
     }
 
     var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(labelText)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
-                    HStack(spacing: 8) { sendButton; reviewButton }
+        VStack(spacing: 10) {
+            Text(labelText)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+
+            if model.pendingChangeCount == 0 && model.settingsUpdatePhase == .idle {
+                sendButton
+            } else if typeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    sendButton
+                    reviewButton
                 }
             } else {
                 HStack(spacing: 10) {
-                    Text(labelText)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
                     reviewButton
                     sendButton
                 }
             }
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
-        .background(Color(red: 0.059, green: 0.102, blue: 0.078), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .background(Color(red: 0.059, green: 0.102, blue: 0.078), in: RoundedRectangle(cornerRadius: 22))
         .shadow(color: .black.opacity(0.24), radius: 18, x: 0, y: 8)
     }
 }

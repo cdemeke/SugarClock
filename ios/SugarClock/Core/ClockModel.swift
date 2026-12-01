@@ -133,10 +133,13 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// The clock list's status line: the open clock's session, or whether any
     /// other clock answers on Wi-Fi. Nil before the first check.
     func listStatus(for clock:SavedClock)->(level:ConnectionStatus.Level,text:String)? {
-        if clock.id==selected?.id {return (connectionStatus.level,connectionSummary)}
+        if clock.id==selected?.id {
+            let text=(sessionReady && !updatingClock && !syncingSettings) ? "Connected" : connectionSummary
+            return (connectionStatus.level, text)
+        }
         switch availability[clock.id] {
         case .checking?:return (.connecting,"Searching…")
-        case .onWiFi?:return (.connected,"Available on Wi-Fi")
+        case .onWiFi?:return (.connected,"Connected")
         case .notFound?:return (.idle,"Not connected")
         case nil:return nil
         }

@@ -6,6 +6,10 @@
 #include <FastLED.h>
 #include <FastLED_NeoMatrix.h>
 #include <Adafruit_GFX.h>
+#ifdef ARDUINO_ARCH_ESP32
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#endif
 
 // LED array
 static CRGB leds[MATRIX_NUM_LEDS];
@@ -33,6 +37,16 @@ static uint32_t last_frame_publish_ms = 0;
 static uint32_t frame_epoch = 1;
 #ifdef ARDUINO_ARCH_ESP32
 static portMUX_TYPE frame_mux = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t display_hw_mutex_storage;
+static SemaphoreHandle_t display_hw_mutex = nullptr;
+
+void display_flash_lock() {
+    if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
+}
+
+void display_flash_unlock() {
+    if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
+}
 #endif
 
 void display_copy_frame(DisplayFrame& frame) {
@@ -62,6 +76,9 @@ DisplayFrameStatus display_request_frame() {
 
 void display_init() {
 #ifdef ARDUINO_ARCH_ESP32
+    if (!display_hw_mutex) {
+        display_hw_mutex = xSemaphoreCreateRecursiveMutexStatic(&display_hw_mutex_storage);
+    }
     frame_epoch = esp_random(); // ETags must not collide across device reboots.
 #endif
     FastLED.addLeds<WS2812B, PIN_MATRIX_DATA, GRB>(output_leds, MATRIX_NUM_LEDS);
@@ -121,7 +138,13 @@ void display_show() {
             if (source.b == peak) output_leds[i].b = minimum;
         }
     }
+#ifdef ARDUINO_ARCH_ESP32
+    if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
+#endif
     FastLED.show(output_brightness);
+#ifdef ARDUINO_ARCH_ESP32
+    if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
+#endif
     static_assert(MATRIX_WIDTH == 32 && MATRIX_HEIGHT == 8, "Update DisplayFrame dimensions");
     const uint32_t now = static_cast<uint32_t>(millis());
 #ifdef ARDUINO_ARCH_ESP32

@@ -76,24 +76,6 @@ private struct ServiceHeadRow: View {
     }
 }
 
-private struct ServiceOffEmptyState: View {
-    let pitch: String
-    let buttonTitle: String
-    let canEdit: Bool
-    let onTurnOn: () -> Void
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Text(pitch)
-                .font(.system(size: 15))
-                .foregroundStyle(SugarTheme.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 8)
-        }
-    }
-}
-
 // MARK: - 05. Blood Sugar View
 
 struct BloodSugarView: View {
@@ -334,13 +316,7 @@ struct BloodSugarView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled, model.hasField("glucose_enabled") {
-                Button("Turn on Blood sugar") {
-                    model.updateDraftBool(true, key: "glucose_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            }
+            EmptyView()
         }
         .sheet(isPresented: $showSourceSheet) {
             ReadingSourceSheet()
@@ -580,13 +556,7 @@ struct AlarmsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on alarms") {
-                    model.updateDraftBool(true, key: "alert_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft || !model.draftBool("glucose_enabled", fallback: true))
-            } else if model.supportsAlarmTest {
+            if enabled && model.supportsAlarmTest {
                 Button {
                     toggleTestAlarm()
                 } label: {
@@ -769,13 +739,7 @@ struct TimeSettingsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on Time") {
-                    model.updateDraftBool(true, key: "time_display_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            }
+            EmptyView()
         }
         .sheet(isPresented: $showTimeZoneSheet) {
             TimeZonePickerSheet(selectedPosix: Binding(
@@ -941,13 +905,7 @@ struct PixelPetsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on Pixel Pets") {
-                    model.updateDraftBool(true, key: "ambient_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            }
+            EmptyView()
         }
     }
 }
@@ -1175,13 +1133,7 @@ struct PomodoroSettingsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on Pomodoro") {
-                    model.updateDraftBool(true, key: "timer_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            }
+            EmptyView()
         }
     }
 }
@@ -1228,13 +1180,7 @@ struct StopwatchSettingsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on Stopwatch") {
-                    model.updateDraftBool(true, key: "stopwatch_enabled")
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            }
+            EmptyView()
         }
     }
 }
@@ -1340,16 +1286,7 @@ struct CountdownSettingsView: View {
                     .padding(.top, 8)
             }
         } actions: {
-            if !enabled {
-                Button("Turn on Countdown") {
-                    model.updateDraftBool(true, key: "countdown_enabled")
-                    if timestamp <= 0 {
-                        model.updateDraftText(String(Int(Date().addingTimeInterval(86400 * 30).timeIntervalSince1970)), key: "countdown_target")
-                    }
-                }
-                .buttonStyle(SugarButtonStyle(prominent: true))
-                .disabled(!model.canEditSettingsDraft)
-            } else {
+            if enabled {
                 Button("Clear countdown", role: .destructive) {
                     model.updateDraftBool(false, key: "countdown_enabled")
                     model.updateDraftText("", key: "countdown_name")
@@ -1358,104 +1295,6 @@ struct CountdownSettingsView: View {
                 .buttonStyle(SugarTertiaryButtonStyle(destructive: true))
                 .disabled(!model.canEditSettingsDraft)
             }
-        }
-    }
-}
-
-// MARK: - 13. System Monitor View
-
-struct SystemMonitorSettingsView: View {
-    @EnvironmentObject var model: ClockModel
-
-    private var enabled: Bool { model.draftBool("sysmon_enabled", fallback: false) }
-    private var style: Int { model.draftInt("sysmon_display_mode", fallback: 0) }
-    private var warnPct: Int { model.draftInt("sysmon_warn_pct", fallback: 70) }
-    private var critPct: Int { model.draftInt("sysmon_crit_pct", fallback: 90) }
-    private var labelText: String {
-        let raw = model.draftText("sysmon_label", fallback: "CPU").trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "CPU" : String(raw.prefix(4)).uppercased()
-    }
-
-    private var previewTone: LEDTone {
-        if 42 >= critPct { return .low }
-        if 42 >= warnPct { return .amber }
-        return .on
-    }
-
-    var body: some View {
-        AppHeroShell(hero: .compact, tone: .night, showBack: true, settingsDock: true) {
-            if style == 1 {
-                PixelMatrixPreview(
-                    segments: [.text(labelText, previewTone), .bar(42, previewTone)],
-                    tone: previewTone,
-                    dim: !enabled
-                )
-                .frame(width: 244)
-            } else {
-                PixelMatrixPreview(
-                    text: "\(labelText) 42%",
-                    tone: previewTone,
-                    dim: !enabled
-                )
-                .frame(width: 244)
-            }
-        } topRight: {
-            EmptyView()
-        } content: {
-            OperationFeedback(showsSettingsFeedback: true)
-
-            ServiceHeadRow(
-                title: "System monitor",
-                toggle: enabled ? Binding(get: { enabled }, set: { model.updateDraftBool($0, key: "sysmon_enabled") }) : nil,
-                disabled: !model.canEditSettingsDraft
-            )
-
-            if !enabled {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Needs the SugarClock helper")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
-                    Text("A small app on your computer sends its stats to the clock.")
-                        .font(.system(size: 15))
-                        .foregroundStyle(SugarTheme.secondary)
-                    Button("Turn on System monitor") {
-                        model.updateDraftBool(true, key: "sysmon_enabled")
-                    }
-                    .buttonStyle(SugarButtonStyle(prominent: true))
-                    .disabled(!model.canEditSettingsDraft)
-                }
-                .padding(18)
-                .background(SugarTheme.accentTint, in: RoundedRectangle(cornerRadius: 22))
-            }
-
-            AppSegmentedControl(
-                options: [(0, "Number"), (1, "Bar")],
-                selection: Binding(get: { style }, set: { model.updateDraftInt($0, key: "sysmon_display_mode") })
-            )
-            .disabled(!model.canEditSettingsDraft)
-
-            AppGroup {
-                AppListRow(title: "Turn amber at") {
-                    AppStepper(
-                        valueText: "\(warnPct)%",
-                        canDecrease: warnPct > 10 && model.canEditSettingsDraft,
-                        canIncrease: warnPct + 5 < critPct && model.canEditSettingsDraft,
-                        onDecrease: { model.updateDraftInt(max(10, warnPct - 5), key: "sysmon_warn_pct") },
-                        onIncrease: { model.updateDraftInt(min(critPct - 5, warnPct + 5), key: "sysmon_warn_pct") }
-                    )
-                }
-                SugarDivider(inset: 16)
-                AppListRow(title: "Turn red at") {
-                    AppStepper(
-                        valueText: "\(critPct)%",
-                        canDecrease: critPct - 5 > warnPct && model.canEditSettingsDraft,
-                        canIncrease: critPct < 100 && model.canEditSettingsDraft,
-                        onDecrease: { model.updateDraftInt(max(warnPct + 5, critPct - 5), key: "sysmon_crit_pct") },
-                        onIncrease: { model.updateDraftInt(min(100, critPct + 5), key: "sysmon_crit_pct") }
-                    )
-                }
-            }
-        } actions: {
-            EmptyView()
         }
     }
 }

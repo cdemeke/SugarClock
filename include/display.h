@@ -16,6 +16,23 @@ void display_end_frame();
 // Push buffer to LEDs (deferred inside a composed frame)
 void display_show();
 
+// Serialize SPI flash/NVS writes against FastLED's I2S DMA frame transfer.
+// ESP32 flash writes stall both cores and block non-IRAM interrupts while I2S
+// DMA keeps clocking its circular buffer, corrupting LED colors mid-frame.
+#ifdef ARDUINO_ARCH_ESP32
+void display_flash_lock();
+void display_flash_unlock();
+#else
+inline void display_flash_lock() {}
+inline void display_flash_unlock() {}
+#endif
+struct DisplayFlashGuard {
+    DisplayFlashGuard() { display_flash_lock(); }
+    ~DisplayFlashGuard() { display_flash_unlock(); }
+    DisplayFlashGuard(const DisplayFlashGuard&) = delete;
+    DisplayFlashGuard& operator=(const DisplayFlashGuard&) = delete;
+};
+
 // Last fully rendered frame, in logical left-to-right RGB order (not LED wiring order).
 // Full color for browser readability; hardware brightness remains device-only.
 struct DisplayFrame {

@@ -453,7 +453,7 @@ struct TroubleshootingView: View {
             steps: [
                 "Live blood sugar from Dexcom Share, FreeStyle Libre, or Nightscout",
                 "Audible low & high alarms with one-tap middle-button snooze",
-                "Time, Weather, Pixel Pets, Pomodoro, Countdown, Stopwatch, and System Monitor"
+                "Time, Weather, Pixel Pets, Pomodoro, Countdown, and Stopwatch"
             ],
             showHardwareButtons: false
         ),

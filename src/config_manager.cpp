@@ -2,6 +2,7 @@
 #include "alarm_pattern.h"
 #include "config_transaction.h"
 #include "companion.h"
+#include "display.h"
 #include <Preferences.h>
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -439,6 +440,7 @@ void config_init() {
 
 bool config_save() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     auto result=config_transaction(
       [] {return prefs.putBytes("pending_v2",&config,sizeof(config))==sizeof(config);},
       [] {
@@ -601,10 +603,11 @@ bool config_save() {
 }
 
 bool config_bond_reset_pending() {ConfigGuard guard;return prefs.getBool("ble_reset",false);}
-void config_bond_reset_finished() {ConfigGuard guard;prefs.remove("ble_reset");}
+void config_bond_reset_finished() {ConfigGuard guard;DisplayFlashGuard display_guard;prefs.remove("ble_reset");}
 
 void config_reset() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     Serial.println("[CONFIG] Factory reset");
     prefs.clear();
     prefs.putBool("ble_reset",true); // Consumed by BLE on the post-reset boot.
@@ -685,6 +688,7 @@ size_t config_ca_read(char* out, size_t out_size) {
 
 bool config_ca_write(const char* pem, size_t len) {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!pem || len == 0) return false;
     if (!ca_mount()) return false;
     File f = LittleFS.open(CA_PATH, "w");
@@ -696,6 +700,7 @@ bool config_ca_write(const char* pem, size_t len) {
 
 bool config_ca_delete() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!ca_mount()) return false;
     if (!LittleFS.exists(CA_PATH)) return true;
     return LittleFS.remove(CA_PATH);
