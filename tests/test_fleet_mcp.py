@@ -45,10 +45,17 @@ class FleetClientSecurityTests(unittest.TestCase):
             validate_token_format("not-a-valid-token")
 
         with tempfile.TemporaryDirectory() as directory:
-            token_path = Path(directory) / "prod.token"
+            shared_dir = Path(directory) / "shared"
+            shared_dir.mkdir(mode=0o755)
+            if os.name == "posix":
+                shared_dir.chmod(0o755)
+            token_path = shared_dir / "prod.token"
             save_token(valid, profile="prod", token_file=token_path)
             self.assertEqual(load_token(profile="prod", token_file=token_path), valid)
             if os.name == "posix":
+                # Existing user-selected parent directory permissions must stay unchanged.
+                self.assertEqual(shared_dir.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(token_path.stat().st_mode & 0o777, 0o600)
                 token_path.chmod(0o644)
                 with self.assertRaises(FleetClientError):
                     load_token(profile="prod", token_file=token_path)
@@ -260,13 +267,108 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertTrue(is_err)
         self.assertEqual(blocked_exp["code"], "expansion_blocked_by_failures")
 
+        # Default MCP (enable_stable=False) must reject retrying a stable rollout
+        # even if the token has rollouts:stable, while allowing candidate retries.
+        default_mcp = self._make_mcp(enable_stable=False)
+        is_err, denied_retry = self._call(default_mcp, "fleet_retry_rollout", {"rollout_id": rid})
+        self.assertTrue(is_err)
+        self.assertEqual(denied_retry["code"], "stable_tools_disabled")
+
         # Pausing is always allowed even when failures exist.
         is_err, paused = self._call(mcp, "fleet_update_rollout", {"rollout_id": rid, "paused": True})
         self.assertFalse(is_err, paused)
         self.assertEqual(paused["stage_summary"]["gate"], "paused")
 
-        # Verify stage_summary soak schedule & date calculations across healthy states.
+        # Verify persisted stage_changed_at is used consistently on subsequent reads
+        # even if expansion happened many days after created_at.
+        with self.app.app_context():
+            conn = get_db()
+            ten_days_ago = 1_796_169_600 - 10 * 86400
+            conn.execute(
+                "UPDATE rollouts SET created_at=?, stage_changed_at=? WHERE id=?",
+                (ten_days_ago, ten_days_ago, rid),
+            )
+            conn.execute("UPDATE rollout_targets SET status='boot_validated', reason=NULL WHERE rollout_id=?", (rid,))
+            conn.commit()
+        is_err, expanded_day10 = self._call(
+            mcp, "fleet_update_rollout", {"rollout_id": rid, "percentage": 50, "paused": False}
+        )
+        self.assertFalse(is_err, expanded_day10)
+        new_stage_ts = expanded_day10["rollout"]["stage_changed_at"]
+        self.assertGreater(new_stage_ts, ten_days_ago)
+        # Subsequent status read must report the exact same soak target date as the update reply.
+        is_err, listed = self._call(mcp, "fleet_list_rollouts", {"kind": "stable"})
+        self.assertFalse(is_err, listed)
+        read_back = next(r for r in listed["rollouts"] if r["id"] == rid)
+        self.assertEqual(
+            read_back["stage_summary"]["recommended_next_step_date"],
+            expanded_day10["stage_summary"]["recommended_next_step_date"],
+        )
+        self.assertEqual(read_back["stage_summary"]["days_remaining"], 2)
+
+        # Verify stage_summary soak schedule & health gate accuracy across edge cases.
         start_ts = 1_796_169_600  # 2026-12-02T00:00:00Z
+        # Partial validation (1/15 validated, 14 still pending) MUST stay waiting_for_validation
+        # even after the soak target date passes.
+        partial_canary = build_stage_summary(
+            {
+                "id": 9,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "stage_changed_at": start_ts,
+                "target_count": 15,
+                "cohort_count": 149,
+                "outcomes": {"targeted": 14, "installing": 0, "deferred": 0, "boot_validated": 1, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 5 * 86400,
+        )
+        self.assertEqual(partial_canary["gate"], "waiting_for_validation")
+        self.assertEqual(partial_canary["gate_label"], "⏳ Waiting on Canary")
+
+        # 100% rollout with 0 boot validations MUST NOT report healthy after monitoring window.
+        unvalidated_full = build_stage_summary(
+            {
+                "id": 10,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 100,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "stage_changed_at": start_ts,
+                "target_count": 20,
+                "cohort_count": 20,
+                "outcomes": {"targeted": 20, "installing": 0, "deferred": 0, "boot_validated": 0, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 10 * 86400,
+        )
+        self.assertEqual(unvalidated_full["gate"], "waiting_for_validation")
+        self.assertNotIn("Healthy", unvalidated_full["gate_label"])
+
+        # 100% rollout with all non-deferred clocks validated and soak complete reports healthy.
+        healthy_full = build_stage_summary(
+            {
+                "id": 11,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 100,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "stage_changed_at": start_ts,
+                "target_count": 20,
+                "cohort_count": 20,
+                "outcomes": {"targeted": 0, "installing": 0, "deferred": 3, "boot_validated": 17, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 3 * 86400,
+        )
+        self.assertEqual(healthy_full["gate"], "complete_at_100")
+        self.assertEqual(healthy_full["gate_label"], "✅ Full Rollout (100%) Healthy")
+
         soaking_canary = build_stage_summary(
             {
                 "id": 9,

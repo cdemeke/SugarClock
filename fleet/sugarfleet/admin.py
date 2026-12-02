@@ -529,6 +529,19 @@ def api_rollouts():
     return {"rollouts": rollouts.serialize_many(connection, rows)}
 
 
+@bp.get("/api/rollouts/<int:rollout_id>")
+@admin_required
+@scope_required("read")
+def api_rollout(rollout_id):
+    connection = get_db()
+    row = connection.execute(
+        "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
+    ).fetchone()
+    if not row:
+        raise ApiError("rollout_not_found", "rollout not found", 404)
+    return {"rollout": rollouts.serialize(connection, row)}
+
+
 @bp.post("/api/rollouts")
 @admin_required
 @csrf_required

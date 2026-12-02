@@ -11,3 +11,4 @@ CREATE TABLE admin_api_tokens (
  revoked_at INTEGER
 );
 CREATE INDEX admin_api_tokens_owner ON admin_api_tokens(owner, revoked_at);
+ALTER TABLE rollouts ADD COLUMN stage_changed_at INTEGER;

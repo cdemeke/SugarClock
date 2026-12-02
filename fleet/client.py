@@ -91,13 +91,17 @@ def _read_private_token_file(path: Path) -> str:
     return validate_token_format(path.read_text(encoding="utf-8"))
 
 
-def _write_private_token_file(path: Path, token: str) -> None:
+def _write_private_token_file(
+    path: Path, token: str, *, restrict_parent: bool = False
+) -> None:
+    parent_existed = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
+    if os.name == "posix" and restrict_parent and not parent_existed:
         try:
             path.parent.chmod(0o700)
         except OSError:
             pass
+    if os.name == "posix":
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(fd, 0o600)
@@ -169,7 +173,7 @@ def save_token(
     explicit_file = token_file or os.environ.get("FLEET_API_TOKEN_FILE")
     if explicit_file:
         target = Path(explicit_file).expanduser()
-        _write_private_token_file(target, cleaned)
+        _write_private_token_file(target, cleaned, restrict_parent=False)
         return str(target)
 
     if sys.platform == "darwin":
@@ -195,7 +199,7 @@ def save_token(
         return f"macOS Keychain (service={keychain_service}, account={profile})"
 
     target = default_token_file(profile)
-    _write_private_token_file(target, cleaned)
+    _write_private_token_file(target, cleaned, restrict_parent=True)
     return str(target)
 
 
@@ -305,6 +309,11 @@ class FleetClient:
 
     def list_rollouts(self) -> dict:
         return self.request("GET", "/admin/api/rollouts")
+
+    def get_rollout(self, rollout_id: int) -> dict:
+        if type(rollout_id) is not int or rollout_id <= 0:
+            raise FleetClientError("rollout_id must be a positive integer")
+        return self.request("GET", f"/admin/api/rollouts/{rollout_id}")
 
     def sync_releases(self) -> dict:
         return self.request("POST", "/admin/api/releases/sync", body={})

@@ -72,14 +72,23 @@ def build_stage_summary(
     cohort_count = int(rollout.get("cohort_count") or 0)
     outcomes = rollout.get("outcomes") or {}
     boot_validated = int(outcomes.get("boot_validated") or 0)
+    pending = int(outcomes.get("targeted") or 0)
+    installing = int(outcomes.get("installing") or 0)
+    deferred = int(outcomes.get("deferred") or 0)
     failed = int(outcomes.get("failed") or 0)
     rolled_back = int(outcomes.get("rolled_back") or 0)
+    in_progress = pending + installing
     current = (
         int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         if now_epoch is None
         else int(now_epoch)
     )
     created_at = int(rollout.get("created_at") or current)
+    persisted_stage_start = int(
+        stage_started_at
+        if stage_started_at is not None
+        else (rollout.get("stage_changed_at") or created_at)
+    )
 
     recommended_wait_days: int | None = None
     next_step_at: int | None = None
@@ -145,28 +154,21 @@ def build_stage_summary(
             stage_label = f"Stage 2/4 · Stable Canary ({percentage}% — {target_count} of {cohort_count} clocks)"
             next_pct = 50
             recommended_wait_days = CANARY_SOAK_DAYS
-            anchor = stage_started_at if stage_started_at is not None else created_at
-            next_step_at = anchor + CANARY_SOAK_DAYS * 86400
+            next_step_at = persisted_stage_start + CANARY_SOAK_DAYS * 86400
         elif percentage < 100:
             stage = "stable_expanded"
             stage_number = 3
             stage_label = f"Stage 3/4 · Expanded Stable ({percentage}% — {target_count} of {cohort_count} clocks)"
             next_pct = 100
             recommended_wait_days = EXPANDED_SOAK_DAYS
-            if stage_started_at is not None:
-                next_step_at = stage_started_at + EXPANDED_SOAK_DAYS * 86400
-            else:
-                next_step_at = created_at + (CANARY_SOAK_DAYS + EXPANDED_SOAK_DAYS) * 86400
+            next_step_at = persisted_stage_start + EXPANDED_SOAK_DAYS * 86400
         else:
             stage = "stable_full"
             stage_number = 4
             stage_label = f"Stage 4/4 · Full Stable (100% — {target_count} clocks)"
             next_pct = None
             recommended_wait_days = FULL_MONITOR_DAYS
-            if stage_started_at is not None:
-                next_step_at = stage_started_at + FULL_MONITOR_DAYS * 86400
-            else:
-                next_step_at = created_at + (CANARY_SOAK_DAYS + EXPANDED_SOAK_DAYS + FULL_MONITOR_DAYS) * 86400
+            next_step_at = persisted_stage_start + FULL_MONITOR_DAYS * 86400
 
         if next_pct is not None:
             next_stage_target_count = _stage_target_count(cohort_count, next_pct)
@@ -181,6 +183,7 @@ def build_stage_summary(
         remaining_seconds = next_step_at - current
         days_remaining = 0 if remaining_seconds <= 0 else (remaining_seconds + 86399) // 86400
         soak_complete = days_remaining == 0
+        deferred_note = f", {deferred} deferred" if deferred > 0 else ""
 
         if paused:
             gate = "paused"
@@ -195,35 +198,52 @@ def build_stage_summary(
                 "Inspect per-clock errors via fleet_list_rollouts(include_targets=true) before expanding or retrying."
             )
         elif percentage >= 100:
-            gate = "complete_at_100"
-            if days_remaining > 0:
+            if target_count > 0 and boot_validated == 0:
+                gate = "waiting_for_validation"
                 next_action = (
-                    f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated). "
-                    f"Monitor for {days_remaining} more day(s) (final health check on {next_step_date})."
+                    f"Full 100% rollout active for v{version}, but 0/{target_count} targeted clocks have reported "
+                    f"boot_validated yet ({in_progress} pending/installing{deferred_note}). Wait for boot validations "
+                    "or inspect deferrals/connectivity."
                 )
+            elif in_progress > 0 or not soak_complete:
+                gate = "complete_at_100"
+                if days_remaining > 0:
+                    next_action = (
+                        f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} boot-validated, "
+                        f"{in_progress} pending/installing{deferred_note}). Monitor for {days_remaining} more day(s) "
+                        f"(check back on {next_step_date})."
+                    )
+                else:
+                    next_action = (
+                        f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} boot-validated, "
+                        f"{in_progress} still pending/installing{deferred_note}). Continue monitoring until remaining "
+                        "clocks validate or inspect offline/deferred targets."
+                    )
             else:
+                gate = "complete_at_100"
                 next_action = (
-                    f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated; "
-                    f"initial {FULL_MONITOR_DAYS}-day monitoring window complete as of {next_step_date})."
+                    f"Full 100% rollout healthy for v{version} ({boot_validated}/{target_count} boot-validated"
+                    f"{deferred_note}, 0 failures/rollbacks; {FULL_MONITOR_DAYS}-day monitoring window complete as of {next_step_date})."
                 )
-        elif boot_validated == 0:
+        elif target_count == 0 or boot_validated == 0 or in_progress > 0:
             gate = "waiting_for_validation"
             if days_remaining > 0:
                 next_action = (
-                    f"Hold at {percentage}% ({target_count} clocks) — wait {days_remaining} day(s) (until {next_step_date}) "
-                    f"for targeted clocks to pass nightly maintenance windows and report boot_validated "
-                    f"(0/{target_count} validated so far), then expand rollout #{rollout_id} to {next_target_desc}."
+                    f"Hold at {percentage}% ({target_count} clocks) — {boot_validated}/{target_count} boot-validated, "
+                    f"{in_progress} still pending/installing{deferred_note}. Wait {days_remaining} day(s) (until {next_step_date}) "
+                    f"for targeted clocks to finish validating before expanding rollout #{rollout_id} to {next_target_desc}."
                 )
             else:
                 next_action = (
-                    f"Hold at {percentage}% ({target_count} clocks) — target date ({next_step_date}) passed, but "
-                    f"0/{target_count} targeted clocks have reported boot_validated yet. Check deferrals/connectivity "
+                    f"Hold at {percentage}% ({target_count} clocks) — target date ({next_step_date}) passed, with "
+                    f"{boot_validated}/{target_count} boot-validated and {in_progress} still pending/installing{deferred_note}. "
+                    f"Wait for remaining targets or inspect offline/pending clocks via fleet_list_rollouts(include_targets=true) "
                     f"before expanding rollout #{rollout_id} to {next_target_desc}."
                 )
         elif not soak_complete:
             gate = "soaking"
             next_action = (
-                f"{boot_validated}/{target_count} targeted clocks boot-validated with 0 failures/rollbacks. "
+                f"{boot_validated}/{target_count} targeted clocks boot-validated{deferred_note} with 0 failures/rollbacks. "
                 f"Wait {days_remaining} more day(s) (until {next_step_date}) to finish the {recommended_wait_days}-day soak window, "
                 f"then expand rollout #{rollout_id} from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
@@ -231,7 +251,7 @@ def build_stage_summary(
             gate = "ready_to_expand"
             next_action = (
                 f"Soak window complete (target date {next_step_date}) with {boot_validated}/{target_count} targeted clocks "
-                f"boot-validated and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} "
+                f"boot-validated{deferred_note} and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} "
                 f"from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
 
@@ -241,6 +261,12 @@ def build_stage_summary(
         "stable_expanded": f"Expanded ({percentage}%)",
         "stable_full": "Full Rollout (100%)",
     }[stage]
+    full_healthy = (
+        stage == "stable_full"
+        and (days_remaining or 0) == 0
+        and in_progress == 0
+        and (target_count == 0 or boot_validated > 0)
+    )
     gate_label_map = {
         "finished": "✅ Finished Dev Candidate",
         "paused": f"⏸️ Paused on {gate_stage_name}",
@@ -250,9 +276,9 @@ def build_stage_summary(
         "soaking": f"⏳ Soaking {gate_stage_name}",
         "waiting_for_validation": f"⏳ Waiting on {gate_stage_name}",
         "complete_at_100": (
-            "⏳ Monitoring Full Rollout (100%)"
-            if (days_remaining or 0) > 0
-            else "✅ Full Rollout (100%) Healthy"
+            "✅ Full Rollout (100%) Healthy"
+            if full_healthy
+            else "⏳ Monitoring Full Rollout (100%)"
         ),
     }
 
@@ -479,8 +505,22 @@ def _handle_finish_candidate(client: FleetClient, args: dict[str, Any]) -> dict[
     return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
-def _handle_retry_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+def _handle_retry_rollout(
+    client: FleetClient, args: dict[str, Any], *, enable_stable: bool = False
+) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
+    if not enable_stable:
+        existing = client.get_rollout(rollout_id).get("rollout")
+        if not isinstance(existing, dict):
+            raise FleetClientError(
+                f"Cannot retry rollout #{rollout_id}: unable to read rollout metadata.",
+                code="rollout_health_unavailable",
+            )
+        if existing.get("kind") != "candidate":
+            raise FleetClientError(
+                "Retrying a stable rollout requires starting the MCP server with --enable-stable.",
+                code="stable_tools_disabled",
+            )
     data = client.retry_rollout(rollout_id)
     return {"observed_at": _utc_now_iso(), **data}
 
@@ -512,11 +552,13 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
     if percentage is None and paused is None:
         raise FleetClientError("Provide 'percentage' and/or 'paused'")
     if percentage is not None and not allow_expand_with_failures:
-        existing = next(
-            (item for item in client.list_rollouts().get("rollouts", []) if item.get("id") == rollout_id),
-            None,
-        )
-        if existing is not None and percentage > int(existing.get("percentage") or 0):
+        existing = client.get_rollout(rollout_id).get("rollout")
+        if not isinstance(existing, dict):
+            raise FleetClientError(
+                f"Cannot expand rollout #{rollout_id}: unable to read current rollout health.",
+                code="rollout_health_unavailable",
+            )
+        if percentage > int(existing.get("percentage") or 0):
             outcomes = existing.get("outcomes") or {}
             failed = int(outcomes.get("failed") or 0)
             rolled_back = int(outcomes.get("rolled_back") or 0)
@@ -528,16 +570,7 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
                     code="expansion_blocked_by_failures",
                 )
     data = client.update_rollout(rollout_id, percentage=percentage, paused=paused)
-    stage_started = (
-        int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-        if percentage is not None
-        else None
-    )
-    summary = (
-        build_stage_summary(data["rollout"], stage_started_at=stage_started)
-        if isinstance(data.get("rollout"), dict)
-        else None
-    )
+    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
     return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
@@ -720,7 +753,21 @@ class FleetMCPServer:
         self._client: FleetClient | None = None
         tools: list[ToolDefinition] = list(READ_TOOLS)
         if not read_only:
-            tools.extend(CANDIDATE_TOOLS)
+            for tool in CANDIDATE_TOOLS:
+                if tool.name == "fleet_retry_rollout":
+                    tools.append(
+                        ToolDefinition(
+                            name=tool.name,
+                            description=tool.description,
+                            input_schema=tool.input_schema,
+                            annotations=tool.annotations,
+                            handler=lambda client, args, _allow=enable_stable: _handle_retry_rollout(
+                                client, args, enable_stable=_allow
+                            ),
+                        )
+                    )
+                else:
+                    tools.append(tool)
             if enable_stable:
                 tools.extend(STABLE_TOOLS)
         self._tools: dict[str, ToolDefinition] = {tool.name: tool for tool in tools}

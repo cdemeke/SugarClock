@@ -221,6 +221,7 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         self.assertIn("release_history", detail.get_json())
         self.assertEqual(self.client.get("/admin/api/releases", headers=headers).status_code, 200)
         self.assertEqual(self.client.get("/admin/api/rollouts", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/admin/api/rollouts/9999", headers=headers).status_code, 404)
 
         # Read-only token cannot mutate anything.
         for method, path, body in (

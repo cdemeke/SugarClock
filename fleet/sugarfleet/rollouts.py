@@ -31,6 +31,7 @@ def compatible(device):
 
 def _serialize_one(row, release, cohort_count, targets):
     value = dict(row)
+    value["stage_changed_at"] = value.get("stage_changed_at") or value["created_at"]
     value["release"] = dict(release)
     value["version"] = release["version"]
     value["release_version"] = release["version"]
@@ -235,12 +236,13 @@ def create(connection, value, administrator):
                 and version(release["version"]) > version(d["firmware_version"])
             ]
         cursor = connection.execute(
-            "INSERT INTO rollouts(release_id,kind,percentage,previous_stable_id,created_at,administrator) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO rollouts(release_id,kind,percentage,previous_stable_id,created_at,stage_changed_at,administrator) VALUES(?,?,?,?,?,?,?)",
             (
                 release_id,
                 kind,
                 percentage,
                 fallback["id"] if kind == "stable" and fallback else None,
+                now,
                 now,
                 administrator,
             ),
@@ -306,9 +308,14 @@ def modify(connection, rollout_id, value, administrator):
             )
         if row["kind"] == "candidate" and percent != 100:
             raise ApiError("invalid_percentage", "Candidates use explicit targets")
+        stage_changed_at = (
+            now_epoch()
+            if percent != row["percentage"]
+            else (row["stage_changed_at"] or row["created_at"])
+        )
         connection.execute(
-            "UPDATE rollouts SET percentage=?,paused=? WHERE id=?",
-            (percent, int(paused), rollout_id),
+            "UPDATE rollouts SET percentage=?,paused=?,stage_changed_at=? WHERE id=?",
+            (percent, int(paused), stage_changed_at, rollout_id),
         )
         row = connection.execute(
             "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
