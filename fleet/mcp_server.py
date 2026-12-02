@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import datetime
 import getpass
 import json
+import math
 import os
 import sys
 from typing import Any, Callable, TextIO
@@ -47,13 +48,20 @@ def _epoch_to_iso_date(epoch: int) -> str:
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).date().isoformat()
 
 
+def _stage_target_count(cohort_count: int, percentage: int) -> int:
+    """Match Fleet's exact ceil(percentage * frozen cohort / 100) formula."""
+    if cohort_count <= 0 or percentage <= 0:
+        return 0
+    return math.ceil(cohort_count * percentage / 100)
+
+
 def build_stage_summary(
     rollout: dict[str, Any],
     *,
     now_epoch: int | None = None,
     stage_started_at: int | None = None,
 ) -> dict[str, Any]:
-    """Compute human-clear gradual rollout stage, soak schedule, health gate, and next action."""
+    """Compute human-clear gradual rollout stage, device counts, soak schedule, health gate, and next action."""
     kind = rollout.get("kind")
     rollout_id = rollout.get("id")
     version = rollout.get("version") or rollout.get("release_version") or ""
@@ -78,11 +86,14 @@ def build_stage_summary(
     next_step_date: str | None = None
     days_remaining: int | None = None
     soak_complete: bool | None = None
+    stage_device_counts: dict[str, int] | None = None
+    next_stage_target_count: int | None = None
+    next_stage_additional_devices: int | None = None
 
     if kind == "candidate":
         stage = "candidate"
         stage_number = 1
-        stage_label = f"Stage 1/4 · Candidate Test Clock ({target_count} targeted)"
+        stage_label = f"Stage 1/4 · Candidate Test Clock ({target_count} clock{'s' if target_count != 1 else ''})"
         next_pct = None
         recommended_wait_days = 0
         if ended:
@@ -110,11 +121,28 @@ def build_stage_summary(
                 f"Wait for test clock(s) to install v{version} and report boot_validated "
                 f"({boot_validated}/{target_count} validated so far; typically 5–10 minutes on check-in or immediate manual install)."
             )
+        ladder = [
+            f"Candidate ({target_count} dev clock{'s' if target_count != 1 else ''})",
+            f"10% Stable Canary ({CANARY_SOAK_DAYS}d soak)",
+            f"50% Expanded Stable ({EXPANDED_SOAK_DAYS}d soak)",
+            f"100% Full Stable ({FULL_MONITOR_DAYS}d monitor)",
+        ]
     else:
+        count_10 = _stage_target_count(cohort_count, 10)
+        count_50 = _stage_target_count(cohort_count, 50)
+        count_100 = _stage_target_count(cohort_count, 100)
+        stage_device_counts = {"10%": count_10, "50%": count_50, "100%": count_100}
+        ladder = [
+            "Candidate (dev clock)",
+            f"10% Stable Canary ({count_10} clocks, {CANARY_SOAK_DAYS}d soak)",
+            f"50% Expanded Stable ({count_50} clocks, {EXPANDED_SOAK_DAYS}d soak)",
+            f"100% Full Stable ({count_100} clocks, {FULL_MONITOR_DAYS}d monitor)",
+        ]
+
         if percentage <= MAX_CANARY_PERCENTAGE:
             stage = "stable_canary"
             stage_number = 2
-            stage_label = f"Stage 2/4 · Stable Canary ({percentage}%)"
+            stage_label = f"Stage 2/4 · Stable Canary ({percentage}% — {target_count} of {cohort_count} clocks)"
             next_pct = 50
             recommended_wait_days = CANARY_SOAK_DAYS
             anchor = stage_started_at if stage_started_at is not None else created_at
@@ -122,7 +150,7 @@ def build_stage_summary(
         elif percentage < 100:
             stage = "stable_expanded"
             stage_number = 3
-            stage_label = f"Stage 3/4 · Expanded Stable ({percentage}%)"
+            stage_label = f"Stage 3/4 · Expanded Stable ({percentage}% — {target_count} of {cohort_count} clocks)"
             next_pct = 100
             recommended_wait_days = EXPANDED_SOAK_DAYS
             if stage_started_at is not None:
@@ -132,13 +160,22 @@ def build_stage_summary(
         else:
             stage = "stable_full"
             stage_number = 4
-            stage_label = "Stage 4/4 · Full Stable (100%)"
+            stage_label = f"Stage 4/4 · Full Stable (100% — {target_count} clocks)"
             next_pct = None
             recommended_wait_days = FULL_MONITOR_DAYS
             if stage_started_at is not None:
                 next_step_at = stage_started_at + FULL_MONITOR_DAYS * 86400
             else:
                 next_step_at = created_at + (CANARY_SOAK_DAYS + EXPANDED_SOAK_DAYS + FULL_MONITOR_DAYS) * 86400
+
+        if next_pct is not None:
+            next_stage_target_count = _stage_target_count(cohort_count, next_pct)
+            next_stage_additional_devices = max(0, next_stage_target_count - target_count)
+            next_target_desc = (
+                f"{next_pct}% ({next_stage_target_count} clocks; +{next_stage_additional_devices} more)"
+            )
+        else:
+            next_target_desc = ""
 
         next_step_date = _epoch_to_iso_date(next_step_at)
         remaining_seconds = next_step_at - current
@@ -148,13 +185,13 @@ def build_stage_summary(
         if paused:
             gate = "paused"
             next_action = (
-                f"Rollout #{rollout_id} (v{version}) is paused at {percentage}%. "
+                f"Rollout #{rollout_id} (v{version}) is paused at {percentage}% ({target_count} clocks). "
                 "Investigate any issues before resuming or expanding."
             )
         elif failed > 0 or rolled_back > 0:
             gate = "blocked_by_failure"
             next_action = (
-                f"Hold at {percentage}% — {failed} failed and {rolled_back} rolled back. "
+                f"Hold at {percentage}% ({target_count} clocks) — {failed} failed and {rolled_back} rolled back. "
                 "Inspect per-clock errors via fleet_list_rollouts(include_targets=true) before expanding or retrying."
             )
         elif percentage >= 100:
@@ -173,27 +210,29 @@ def build_stage_summary(
             gate = "waiting_for_validation"
             if days_remaining > 0:
                 next_action = (
-                    f"Hold at {percentage}% — wait {days_remaining} day(s) (until {next_step_date}) for targeted clocks "
-                    f"to pass nightly maintenance windows and report boot_validated (0/{target_count} validated so far), "
-                    f"then expand rollout #{rollout_id} to {next_pct}%."
+                    f"Hold at {percentage}% ({target_count} clocks) — wait {days_remaining} day(s) (until {next_step_date}) "
+                    f"for targeted clocks to pass nightly maintenance windows and report boot_validated "
+                    f"(0/{target_count} validated so far), then expand rollout #{rollout_id} to {next_target_desc}."
                 )
             else:
                 next_action = (
-                    f"Hold at {percentage}% — target date ({next_step_date}) passed, but 0/{target_count} targeted clocks "
-                    f"have reported boot_validated yet. Check deferrals/connectivity before expanding rollout #{rollout_id} to {next_pct}%."
+                    f"Hold at {percentage}% ({target_count} clocks) — target date ({next_step_date}) passed, but "
+                    f"0/{target_count} targeted clocks have reported boot_validated yet. Check deferrals/connectivity "
+                    f"before expanding rollout #{rollout_id} to {next_target_desc}."
                 )
         elif not soak_complete:
             gate = "soaking"
             next_action = (
                 f"{boot_validated}/{target_count} targeted clocks boot-validated with 0 failures/rollbacks. "
                 f"Wait {days_remaining} more day(s) (until {next_step_date}) to finish the {recommended_wait_days}-day soak window, "
-                f"then expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
+                f"then expand rollout #{rollout_id} from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
         else:
             gate = "ready_to_expand"
             next_action = (
                 f"Soak window complete (target date {next_step_date}) with {boot_validated}/{target_count} targeted clocks "
-                f"boot-validated and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
+                f"boot-validated and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} "
+                f"from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
 
     return {
@@ -201,12 +240,8 @@ def build_stage_summary(
         "stage_number": stage_number,
         "total_stages": 4,
         "stage_label": stage_label,
-        "recommended_ladder": [
-            "Candidate (dev clock)",
-            f"10% Stable Canary ({CANARY_SOAK_DAYS}d soak)",
-            f"50% Expanded Stable ({EXPANDED_SOAK_DAYS}d soak)",
-            f"100% Full Stable ({FULL_MONITOR_DAYS}d monitor)",
-        ],
+        "recommended_ladder": ladder,
+        "stage_device_counts": stage_device_counts,
         "percentage": percentage,
         "targeted": target_count,
         "cohort_count": cohort_count,
@@ -219,6 +254,8 @@ def build_stage_summary(
         "soak_complete": soak_complete,
         "recommended_next_step_date": next_step_date,
         "next_stage_percentage": next_pct,
+        "next_stage_target_count": next_stage_target_count,
+        "next_stage_additional_devices": next_stage_additional_devices,
         "next_action": next_action,
     }
 

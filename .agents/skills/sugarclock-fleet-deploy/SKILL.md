@@ -137,10 +137,10 @@ a different measure from historical successful rollout acknowledgments.
 Every deployment or rollout status reply MUST include a clear **Rollout Stage &
 Next Action** block (using `stage_summary` from the MCP tools when available):
 
-- **Current Stage:** e.g. `Stage 2/4 · Stable Canary (10% — 15 / 149 clocks targeted)`
-- **Rollout Ladder:** show completed, current, and remaining stages (`Candidate ✓ → 10% [current] → 50% → 100%`)
+- **Current Stage:** e.g. `Stage 2/4 · Stable Canary (10% — 15 of 149 clocks)`
+- **Rollout Ladder (with exact device counts at each stage):** show completed, current, and remaining stages with clock counts from `stage_summary.stage_device_counts` (`Candidate (1 dev clock) ✓ → 10% (15 clocks) [current] → 50% (75 clocks) → 100% (149 clocks)`)
 - **Health Gate:** `Ready to expand`, `Soaking`, `Hold — waiting for boot_validated`, `Blocked — investigate failures/rollbacks`, or `Paused`, with live counts (`boot_validated`, `installing`, `deferred`, `waiting_for_contact`, `failed`, `rolled_back`)
-- **Next Step & Target Date:** state **how many days to wait** and the **exact calendar date** to check back and advance (from `stage_summary.days_remaining` and `stage_summary.recommended_next_step_date`), plus the exact next prompt the user can give (for example: *"Wait **2 days** (check back on **2026-12-04**). If canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%`"*).
+- **Next Step & Target Date:** state **how many days to wait**, the **exact calendar date**, and **how many devices the next stage will cover** (from `stage_summary.days_remaining`, `stage_summary.recommended_next_step_date`, `stage_summary.next_stage_target_count`, and `stage_summary.next_stage_additional_devices`), plus the exact next prompt the user can give (for example: *"Wait **2 days** (check back on **2026-12-04**). If canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%` (75 clocks; +60 more)"*).
 
 Inspect Clock results or device detail when explaining deferrals; do not guess
 that all deferrals have the same cause. Auto-update preference is in device

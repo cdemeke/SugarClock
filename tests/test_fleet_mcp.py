@@ -287,7 +287,11 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(soaking_canary["days_remaining"], 1)
         self.assertFalse(soaking_canary["soak_complete"])
         self.assertEqual(soaking_canary["recommended_next_step_date"], "2026-12-04")
+        self.assertEqual(soaking_canary["stage_device_counts"], {"10%": 2, "50%": 10, "100%": 20})
+        self.assertEqual(soaking_canary["next_stage_target_count"], 10)
+        self.assertEqual(soaking_canary["next_stage_additional_devices"], 8)
         self.assertIn("2026-12-04", soaking_canary["next_action"])
+        self.assertIn("10 clocks; +8 more", soaking_canary["next_action"])
 
         ready_canary = build_stage_summary(
             {
