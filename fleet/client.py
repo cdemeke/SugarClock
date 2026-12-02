@@ -351,10 +351,11 @@ class FleetClient:
             raise FleetClientError("Provide percentage and/or paused to update a rollout")
         return self.request("PATCH", f"/admin/api/rollouts/{rollout_id}", body=payload)
 
-    def retry_rollout(self, rollout_id: int) -> dict:
+    def retry_rollout(self, rollout_id: int, *, candidate_only: bool = False) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
-        return self.request("POST", f"/admin/api/rollouts/{rollout_id}/retry", body={})
+        payload = {"candidate_only": True} if candidate_only else {}
+        return self.request("POST", f"/admin/api/rollouts/{rollout_id}/retry", body=payload)
 
     def finish_candidate(self, rollout_id: int) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:

@@ -349,8 +349,8 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(unvalidated_full["gate"], "waiting_for_validation")
         self.assertNotIn("Healthy", unvalidated_full["gate_label"])
 
-        # 100% rollout with all non-deferred clocks validated and soak complete reports healthy.
-        healthy_full = build_stage_summary(
+        # 100% rollout with deferred clocks asks for deferral review instead of claiming healthy.
+        deferred_full = build_stage_summary(
             {
                 "id": 11,
                 "kind": "stable",
@@ -366,8 +366,78 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
             },
             now_epoch=start_ts + 3 * 86400,
         )
+        self.assertEqual(deferred_full["gate"], "review_deferrals")
+        self.assertEqual(deferred_full["gate_label"], "⚠️ Review Deferrals on Full Rollout (100%)")
+
+        # Canary with 1/15 validated and 14 deferred asks for deferral review, not ready_to_expand.
+        deferred_canary = build_stage_summary(
+            {
+                "id": 12,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "stage_changed_at": start_ts,
+                "target_count": 15,
+                "cohort_count": 149,
+                "outcomes": {"targeted": 0, "installing": 0, "deferred": 14, "boot_validated": 1, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 2 * 86400,
+        )
+        self.assertEqual(deferred_canary["gate"], "review_deferrals")
+        self.assertEqual(deferred_canary["gate_label"], "⚠️ Review Deferrals on Canary")
+
+        # 100% rollout with all 20/20 validated, 0 deferred, and soak complete reports healthy.
+        healthy_full = build_stage_summary(
+            {
+                "id": 13,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 100,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "stage_changed_at": start_ts,
+                "target_count": 20,
+                "cohort_count": 20,
+                "outcomes": {"targeted": 0, "installing": 0, "deferred": 0, "boot_validated": 20, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 3 * 86400,
+        )
         self.assertEqual(healthy_full["gate"], "complete_at_100")
         self.assertEqual(healthy_full["gate_label"], "✅ Full Rollout (100%) Healthy")
+
+        # A candidate-only token (NO 'read' scope) can still deploy, retry, and finish candidates via default MCP.
+        from fleet.sugarfleet import tokens as fleet_tokens
+        with self.app.app_context():
+            _rec, cand_only_secret = fleet_tokens.create_token(
+                get_db(),
+                owner="local-demo",
+                label="cand-only-no-read",
+                scopes=["rollouts:candidate"],
+                candidate_devices=[self.desk_uuid],
+            )
+        cand_only_mcp = FleetMCPServer(
+            lambda: FleetClient(self.base_url, cand_only_secret),
+            enable_stable=False,
+        )
+        is_err, cand_dep = self._call(
+            cand_only_mcp,
+            "fleet_deploy_candidate",
+            {"release_id": 2, "installation_ids": [self.desk_uuid]},
+        )
+        self.assertFalse(is_err, cand_dep)
+        cand_rid = cand_dep["rollout"]["id"]
+        is_err, cand_retried = self._call(cand_only_mcp, "fleet_retry_rollout", {"rollout_id": cand_rid})
+        self.assertFalse(is_err, cand_retried)
+        is_err, cand_fin = self._call(cand_only_mcp, "fleet_finish_candidate", {"rollout_id": cand_rid})
+        self.assertFalse(is_err, cand_fin)
+        # Candidate-only token still cannot retry a stable rollout.
+        is_err, cand_stable_retry = self._call(cand_only_mcp, "fleet_retry_rollout", {"rollout_id": rid})
+        self.assertTrue(is_err)
+        self.assertEqual(cand_stable_retry["code"], "stable_tools_disabled")
 
         soaking_canary = build_stage_summary(
             {

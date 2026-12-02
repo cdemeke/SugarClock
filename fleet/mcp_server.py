@@ -219,11 +219,19 @@ def build_stage_summary(
                         f"{in_progress} still pending/installing{deferred_note}). Continue monitoring until remaining "
                         "clocks validate or inspect offline/deferred targets."
                     )
+            elif deferred > 0:
+                gate = "review_deferrals"
+                next_action = (
+                    f"Full 100% rollout monitoring window reached ({next_step_date}): {boot_validated}/{target_count} "
+                    f"boot-validated, {deferred} deferred, 0 failures/rollbacks. Inspect deferral reasons via "
+                    "fleet_list_rollouts(include_targets=true, target_status='deferred') to confirm deferrals are expected "
+                    "(e.g. automatic updates disabled)."
+                )
             else:
                 gate = "complete_at_100"
                 next_action = (
-                    f"Full 100% rollout healthy for v{version} ({boot_validated}/{target_count} boot-validated"
-                    f"{deferred_note}, 0 failures/rollbacks; {FULL_MONITOR_DAYS}-day monitoring window complete as of {next_step_date})."
+                    f"Full 100% rollout healthy for v{version} ({boot_validated}/{target_count} boot-validated, "
+                    f"0 deferred, 0 failures/rollbacks; {FULL_MONITOR_DAYS}-day monitoring window complete as of {next_step_date})."
                 )
         elif target_count == 0 or boot_validated == 0 or in_progress > 0:
             gate = "waiting_for_validation"
@@ -247,11 +255,19 @@ def build_stage_summary(
                 f"Wait {days_remaining} more day(s) (until {next_step_date}) to finish the {recommended_wait_days}-day soak window, "
                 f"then expand rollout #{rollout_id} from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
+        elif deferred > 0:
+            gate = "review_deferrals"
+            next_action = (
+                f"Soak window complete (target date {next_step_date}): {boot_validated}/{target_count} targeted clocks "
+                f"boot-validated, {deferred} deferred, 0 failures/rollbacks. Inspect deferral reasons via "
+                f"fleet_list_rollouts(include_targets=true, target_status='deferred') before expanding rollout #{rollout_id} "
+                f"from {percentage}% ({target_count} clocks) to {next_target_desc}."
+            )
         else:
             gate = "ready_to_expand"
             next_action = (
-                f"Soak window complete (target date {next_step_date}) with {boot_validated}/{target_count} targeted clocks "
-                f"boot-validated{deferred_note} and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} "
+                f"Soak window complete (target date {next_step_date}) with all {boot_validated}/{target_count} targeted clocks "
+                f"boot-validated and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} "
                 f"from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
 
@@ -265,7 +281,8 @@ def build_stage_summary(
         stage == "stable_full"
         and (days_remaining or 0) == 0
         and in_progress == 0
-        and (target_count == 0 or boot_validated > 0)
+        and deferred == 0
+        and (target_count == 0 or boot_validated == target_count)
     )
     gate_label_map = {
         "finished": "✅ Finished Dev Candidate",
@@ -273,6 +290,7 @@ def build_stage_summary(
         "blocked_by_failure": f"🔴 Blocked on {gate_stage_name}",
         "ready_to_promote": "🟢 Ready to promote Dev Candidate",
         "ready_to_expand": f"🟢 Ready to expand {gate_stage_name}",
+        "review_deferrals": f"⚠️ Review Deferrals on {gate_stage_name}",
         "soaking": f"⏳ Soaking {gate_stage_name}",
         "waiting_for_validation": f"⏳ Waiting on {gate_stage_name}",
         "complete_at_100": (
@@ -509,19 +527,7 @@ def _handle_retry_rollout(
     client: FleetClient, args: dict[str, Any], *, enable_stable: bool = False
 ) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
-    if not enable_stable:
-        existing = client.get_rollout(rollout_id).get("rollout")
-        if not isinstance(existing, dict):
-            raise FleetClientError(
-                f"Cannot retry rollout #{rollout_id}: unable to read rollout metadata.",
-                code="rollout_health_unavailable",
-            )
-        if existing.get("kind") != "candidate":
-            raise FleetClientError(
-                "Retrying a stable rollout requires starting the MCP server with --enable-stable.",
-                code="stable_tools_disabled",
-            )
-    data = client.retry_rollout(rollout_id)
+    data = client.retry_rollout(rollout_id, candidate_only=not enable_stable)
     return {"observed_at": _utc_now_iso(), **data}
 
 

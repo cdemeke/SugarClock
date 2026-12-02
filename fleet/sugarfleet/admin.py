@@ -635,8 +635,24 @@ def cleanup_devices():
 @admin_required
 @csrf_required
 def retry_rollout(rollout_id):
+    value = json_body() if request.get_data() else {}
+    candidate_only = bool(value.get("candidate_only"))
+    if "candidate_only" in value and type(value["candidate_only"]) is not bool:
+        raise ApiError("invalid_retry", "candidate_only must be boolean")
     connection = get_db()
-    _require_existing_rollout_permission(connection, rollout_id)
+    if candidate_only:
+        row = connection.execute(
+            "SELECT id, kind FROM rollouts WHERE id=?", (rollout_id,)
+        ).fetchone()
+        if row and row["kind"] != "candidate":
+            raise ApiError(
+                "stable_tools_disabled",
+                "Candidate-only retry cannot target a stable rollout",
+                403,
+            )
+    _require_existing_rollout_permission(
+        connection, rollout_id, candidate_only=candidate_only
+    )
     return rollouts.retry_failed(connection, rollout_id, current_admin_actor())
 
 
