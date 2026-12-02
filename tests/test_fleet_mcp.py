@@ -19,7 +19,7 @@ from fleet.client import (
     validate_token_format,
 )
 from fleet.demo import build_demo
-from fleet.mcp_server import FleetMCPServer
+from fleet.mcp_server import FleetMCPServer, main as mcp_main
 from fleet.sugarfleet.db import get_db
 
 
@@ -214,6 +214,18 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         is_err, expanded = self._call(mcp, "fleet_update_rollout", {"rollout_id": stable_id, "percentage": 50})
         self.assertFalse(is_err, expanded)
         self.assertEqual(expanded["rollout"]["percentage"], 50)
+
+    def test_cli_check_reports_live_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token_path = Path(directory) / "demo.token"
+            save_token(self.token, profile="demo", token_file=token_path)
+            buf = io.StringIO()
+            from contextlib import redirect_stdout
+            with redirect_stdout(buf):
+                rc = mcp_main(["check", "--url", self.base_url, "--token-file", str(token_path)])
+            self.assertEqual(rc, 0)
+            self.assertIn("total=24", buf.getvalue())
+            self.assertIn("online=9", buf.getvalue())
 
 
 if __name__ == "__main__":

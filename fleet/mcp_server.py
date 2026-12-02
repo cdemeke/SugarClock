@@ -564,8 +564,11 @@ def _cmd_login(args: argparse.Namespace) -> int:
     if not args.no_verify:
         client = FleetClient(base_url, token)
         overview = client.overview()
-        total = overview.get("totals", {}).get("registered")
-        print(f"Verified connection to {base_url} (registered clocks: {total}).")
+        counts = overview.get("counts", {})
+        print(
+            f"Verified connection to {base_url} "
+            f"(total={counts.get('total')}, online={counts.get('online')})."
+        )
     return 0
 
 
@@ -575,10 +578,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
     token = load_token(profile=profile, token_file=args.token_file)
     client = FleetClient(base_url, token)
     overview = client.overview()
-    totals = overview.get("totals", {})
+    counts = overview.get("counts", {})
     print(
         f"OK: connected to {base_url} using profile '{profile}' "
-        f"(registered={totals.get('registered')}, online={totals.get('online')})."
+        f"(total={counts.get('total')}, online={counts.get('online')})."
     )
     return 0
 
