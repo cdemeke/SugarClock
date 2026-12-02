@@ -6,7 +6,7 @@ import secrets
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import admin, auth, db, device, location_worker
+from . import admin, auth, db, device, location_worker, tokens
 
 
 def create_app(test_config=None):
@@ -60,6 +60,13 @@ def create_app(test_config=None):
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("FLEET_INSECURE_COOKIES", "") != "1",
         MAX_CONTENT_LENGTH=32 * 1024,
+        ADMIN_TOKENS_ENABLED=os.environ.get("FLEET_ADMIN_TOKENS_ENABLED", "") == "1",
+        ADMIN_TOKEN_MAX_FAILURES=int(
+            os.environ.get("FLEET_ADMIN_TOKEN_MAX_FAILURES", "10")
+        ),
+        ADMIN_TOKEN_RATE_WINDOW_SECONDS=int(
+            os.environ.get("FLEET_ADMIN_TOKEN_RATE_WINDOW_SECONDS", "300")
+        ),
     )
     if test_config:
         app.config.update(test_config)
@@ -76,6 +83,8 @@ def create_app(test_config=None):
         "ENROLLMENT_GLOBAL_RATE_LIMIT",
         "ENROLLMENT_RATE_LIMIT",
         "ENROLLMENT_RATE_WINDOW_SECONDS",
+        "ADMIN_TOKEN_MAX_FAILURES",
+        "ADMIN_TOKEN_RATE_WINDOW_SECONDS",
     ):
         if app.config[name] <= 0:
             raise ValueError(f"{name} must be positive")
@@ -104,6 +113,10 @@ def create_app(test_config=None):
         )
 
     os.makedirs(os.path.dirname(os.path.abspath(app.config["DATABASE"])), exist_ok=True)
+    app.extensions["admin_token_limiter"] = tokens.AuthRateLimiter(
+        max_failures=app.config["ADMIN_TOKEN_MAX_FAILURES"],
+        window_seconds=app.config["ADMIN_TOKEN_RATE_WINDOW_SECONDS"],
+    )
     db.init_app(app)
     auth.init_app(app)
     app.register_blueprint(device.bp)

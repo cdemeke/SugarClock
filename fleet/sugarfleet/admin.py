@@ -13,9 +13,17 @@ from flask import (
     url_for,
 )
 
-from .auth import admin_required, csrf_required
+from .auth import (
+    admin_required,
+    csrf_required,
+    current_admin_actor,
+    current_admin_token,
+    is_bearer_auth,
+    scope_required,
+    session_only,
+)
 from .db import get_db
-from . import telemetry, rollouts
+from . import telemetry, rollouts, tokens
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
 from .releases import import_manifest, synchronize
@@ -177,6 +185,7 @@ def releases_page():
 
 @bp.get("/api/devices")
 @admin_required
+@scope_required("read")
 def api_devices():
     state = request.args.get("state")
     channel = request.args.get("channel")
@@ -193,6 +202,7 @@ def api_devices():
 
 @bp.get("/api/devices/<int:device_id>")
 @admin_required
+@scope_required("read")
 def api_device(device_id):
     connection = get_db()
     row = connection.execute(
@@ -207,11 +217,13 @@ def api_device(device_id):
     return {
         "device": _device_json(row, detail=True),
         "commands": [_command_json(item) for item in commands],
+        "release_history": rollouts.for_device(connection, row["installation_id"]),
     }
 
 
 @bp.patch("/api/devices/<int:device_id>")
 @admin_required
+@session_only
 @csrf_required
 def update_device(device_id):
     value = json_body()
@@ -253,7 +265,7 @@ def update_device(device_id):
         "INSERT INTO audit_events (administrator, action, target_device_id, summary_json, created_at, result) "
         "VALUES (?, 'update_device_identity', ?, ?, ?, 'succeeded')",
         (
-            session["github_login"],
+            current_admin_actor(),
             device_id,
             json_text({"changes": changes}),
             now,
@@ -268,6 +280,7 @@ def update_device(device_id):
 
 @bp.post("/api/devices/<int:device_id>/commands")
 @admin_required
+@session_only
 @csrf_required
 def queue_command(device_id):
     value = json_body()
@@ -298,10 +311,11 @@ def queue_command(device_id):
         "type": command_type,
         "override_window": bool(payload.get("override_window")),
     }
+    actor = current_admin_actor()
     audit = connection.execute(
         "INSERT INTO audit_events (administrator, action, target_device_id, summary_json, created_at, result) "
         "VALUES (?, 'queue_command', ?, ?, ?, 'queued')",
-        (session["github_login"], device_id, json_text(summary), now),
+        (actor, device_id, json_text(summary), now),
     )
     connection.execute(
         "INSERT INTO commands (id, device_id, type, payload_json, created_at, expires_at, administrator, audit_event_id) "
@@ -313,7 +327,7 @@ def queue_command(device_id):
             json_text(payload),
             now,
             expires_at,
-            session["github_login"],
+            actor,
             audit.lastrowid,
         ),
     )
@@ -325,6 +339,7 @@ def queue_command(device_id):
 
 @bp.get("/api/releases")
 @admin_required
+@scope_required("read")
 def api_releases():
     rows = (
         get_db()
@@ -354,6 +369,7 @@ def api_releases():
 
 @bp.post("/api/releases/import")
 @admin_required
+@session_only
 @csrf_required
 def api_import_release():
     value = json_body()
@@ -366,7 +382,7 @@ def api_import_release():
         connection,
         value["manifest"],
         value["manifest_url"],
-        session["github_login"],
+        current_admin_actor(),
         current_app.config["OTA_PUBLIC_KEYS_DIR"],
     )
     connection.commit()
@@ -378,13 +394,14 @@ def api_import_release():
 
 @bp.post("/api/releases/sync")
 @admin_required
+@scope_required("releases:sync")
 @csrf_required
 def api_sync_releases():
     try:
         result = synchronize(
             get_db(),
             current_app.config["GITHUB_REPOSITORY"],
-            session["github_login"],
+            current_admin_actor(),
             current_app.config["OTA_PUBLIC_KEYS_DIR"],
             current_app.config.get("GITHUB_API_TOKEN"),
         )
@@ -403,12 +420,107 @@ def overview_page():
 
 @bp.get("/api/overview")
 @admin_required
+@scope_required("read")
 def api_overview():
     return telemetry.overview(get_db())
 
 
+def _require_create_rollout_permission(value):
+    if not is_bearer_auth():
+        return
+    token = current_admin_token()
+    kind = value.get("kind")
+    if kind == "candidate":
+        if "rollouts:candidate" not in token.scopes:
+            raise ApiError(
+                "insufficient_scope",
+                "Token lacks required scope: rollouts:candidate",
+                403,
+            )
+        ids = value.get("installation_ids")
+        if isinstance(ids, list) and ids and all(isinstance(item, str) for item in ids):
+            if any(item.lower() not in token.candidate_devices for item in ids):
+                raise ApiError(
+                    "candidate_device_not_allowed",
+                    "Token is not authorized to target one or more selected installations",
+                    403,
+                )
+    elif kind == "stable":
+        if "rollouts:stable" not in token.scopes:
+            raise ApiError(
+                "insufficient_scope",
+                "Token lacks required scope: rollouts:stable",
+                403,
+            )
+    elif (
+        "rollouts:candidate" not in token.scopes
+        and "rollouts:stable" not in token.scopes
+    ):
+        raise ApiError(
+            "insufficient_scope",
+            "Token lacks rollout write scope",
+            403,
+        )
+
+
+def _require_existing_rollout_permission(connection, rollout_id, *, candidate_only=False):
+    if not is_bearer_auth():
+        return
+    token = current_admin_token()
+    if candidate_only:
+        if "rollouts:candidate" not in token.scopes:
+            raise ApiError(
+                "insufficient_scope",
+                "Token lacks required scope: rollouts:candidate",
+                403,
+            )
+    elif (
+        "rollouts:candidate" not in token.scopes
+        and "rollouts:stable" not in token.scopes
+    ):
+        raise ApiError(
+            "insufficient_scope",
+            "Token lacks rollout write scope",
+            403,
+        )
+    row = connection.execute(
+        "SELECT id, kind FROM rollouts WHERE id=?", (rollout_id,)
+    ).fetchone()
+    if not row:
+        return
+    if row["kind"] == "candidate":
+        if "rollouts:candidate" not in token.scopes:
+            raise ApiError(
+                "insufficient_scope",
+                "Token lacks required scope: rollouts:candidate",
+                403,
+            )
+        target_ids = {
+            item["installation_id"].lower()
+            for item in connection.execute(
+                "SELECT installation_id FROM rollout_targets WHERE rollout_id=? "
+                "UNION SELECT installation_id FROM rollout_cohort WHERE rollout_id=?",
+                (rollout_id, rollout_id),
+            ).fetchall()
+        }
+        if not target_ids or not target_ids.issubset(token.candidate_devices):
+            raise ApiError(
+                "candidate_device_not_allowed",
+                "Token is not authorized to manage one or more installations in this candidate rollout",
+                403,
+            )
+    else:
+        if candidate_only or "rollouts:stable" not in token.scopes:
+            raise ApiError(
+                "insufficient_scope",
+                "Token lacks required scope: rollouts:stable",
+                403,
+            )
+
+
 @bp.get("/api/rollouts")
 @admin_required
+@scope_required("read")
 def api_rollouts():
     connection = get_db()
     rows = connection.execute(
@@ -421,8 +533,10 @@ def api_rollouts():
 @admin_required
 @csrf_required
 def create_rollout():
+    value = json_body()
+    _require_create_rollout_permission(value)
     return {
-        "rollout": rollouts.create(get_db(), json_body(), session["github_login"])
+        "rollout": rollouts.create(get_db(), value, current_admin_actor())
     }, 201
 
 
@@ -430,15 +544,18 @@ def create_rollout():
 @admin_required
 @csrf_required
 def update_rollout(rollout_id):
+    connection = get_db()
+    _require_existing_rollout_permission(connection, rollout_id)
     return {
         "rollout": rollouts.modify(
-            get_db(), rollout_id, json_body(), session["github_login"]
+            connection, rollout_id, json_body(), current_admin_actor()
         )
     }
 
 
 @bp.post("/api/devices/<int:device_id>/state")
 @admin_required
+@session_only
 @csrf_required
 def set_device_state(device_id):
     state = json_body().get("state")
@@ -476,7 +593,7 @@ def set_device_state(device_id):
         )
     rollouts.audit(
         connection,
-        session["github_login"],
+        current_admin_actor(),
         "set_device_state",
         {"installation_id": row["installation_id"], "state": state},
     )
@@ -486,13 +603,14 @@ def set_device_state(device_id):
 
 @bp.post("/api/cleanup")
 @admin_required
+@session_only
 @csrf_required
 def cleanup_devices():
     connection = get_db()
     count = telemetry.cleanup(connection, now_epoch())
     rollouts.audit(
         connection,
-        session["github_login"],
+        current_admin_actor(),
         "cleanup_registration_only",
         {"deleted": count},
     )
@@ -504,11 +622,68 @@ def cleanup_devices():
 @admin_required
 @csrf_required
 def retry_rollout(rollout_id):
-    return rollouts.retry_failed(get_db(), rollout_id, session["github_login"])
+    connection = get_db()
+    _require_existing_rollout_permission(connection, rollout_id)
+    return rollouts.retry_failed(connection, rollout_id, current_admin_actor())
 
 
 @bp.post("/api/rollouts/<int:rollout_id>/finish-candidate")
 @admin_required
 @csrf_required
 def finish_candidate_rollout(rollout_id):
-    return rollouts.finish_candidate(get_db(), rollout_id, session["github_login"])
+    connection = get_db()
+    _require_existing_rollout_permission(connection, rollout_id, candidate_only=True)
+    return rollouts.finish_candidate(connection, rollout_id, current_admin_actor())
+
+
+@bp.get("/tokens")
+@admin_required
+@session_only
+def tokens_page():
+    return render_template(
+        "tokens.html",
+        tokens_enabled=bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
+        valid_scopes=tokens.VALID_SCOPES,
+    )
+
+
+@bp.get("/api/tokens")
+@admin_required
+@session_only
+def api_list_tokens():
+    return {
+        "enabled": bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
+        "tokens": tokens.list_tokens(get_db()),
+    }
+
+
+@bp.post("/api/tokens")
+@admin_required
+@session_only
+@csrf_required
+def api_create_token():
+    if not current_app.config.get("ADMIN_TOKENS_ENABLED"):
+        raise ApiError(
+            "admin_tokens_disabled",
+            "API tokens are disabled; set FLEET_ADMIN_TOKENS_ENABLED=1 to enable",
+            403,
+        )
+    value = json_body()
+    record, plaintext = tokens.create_token(
+        get_db(),
+        owner=current_admin_actor(),
+        label=value.get("label"),
+        scopes=value.get("scopes"),
+        candidate_devices=value.get("candidate_devices"),
+        expires_in_days=value.get("expires_in_days"),
+    )
+    return {"token": record, "secret": plaintext}, 201
+
+
+@bp.post("/api/tokens/<token_id>/revoke")
+@admin_required
+@session_only
+@csrf_required
+def api_revoke_token(token_id):
+    record = tokens.revoke_token(get_db(), token_id, current_admin_actor())
+    return {"token": record}

@@ -1,0 +1,664 @@
+"""Local stdio MCP server for managing SugarClock Fleet releases and rollouts.
+
+Run as an MCP server (stdio):
+    python3 -m fleet.mcp_server --url https://fleet.sugarclock.com --profile prod
+
+Store a scoped bearer token locally (macOS Keychain, or 0600 file on Linux/Windows):
+    python3 -m fleet.mcp_server login --profile prod
+
+Verify local credentials and connectivity:
+    python3 -m fleet.mcp_server check --profile prod
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import datetime
+import getpass
+import json
+import os
+import sys
+from typing import Any, Callable, TextIO
+
+from .client import (
+    DEFAULT_BASE_URL,
+    DEFAULT_PROFILE,
+    FleetClient,
+    FleetClientError,
+    load_token,
+    save_token,
+    validate_base_url,
+    validate_profile,
+)
+
+SERVER_NAME = "sugarclock-fleet"
+SERVER_VERSION = "1.0.0"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+
+
+def _utc_now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _require_int(args: dict[str, Any], key: str, *, minimum: int | None = None, maximum: int | None = None) -> int:
+    value = args.get(key)
+    if type(value) is not int:
+        raise FleetClientError(f"'{key}' must be an integer")
+    if minimum is not None and value < minimum:
+        raise FleetClientError(f"'{key}' must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise FleetClientError(f"'{key}' must be <= {maximum}")
+    return value
+
+
+def _optional_int(args: dict[str, Any], key: str, *, default: int | None = None, minimum: int | None = None, maximum: int | None = None) -> int | None:
+    if key not in args or args[key] is None:
+        return default
+    return _require_int(args, key, minimum=minimum, maximum=maximum)
+
+
+def _optional_str(args: dict[str, Any], key: str) -> str | None:
+    value = args.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise FleetClientError(f"'{key}' must be a string")
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _optional_bool(args: dict[str, Any], key: str, *, default: bool | None = None) -> bool | None:
+    if key not in args or args[key] is None:
+        return default
+    value = args[key]
+    if type(value) is not bool:
+        raise FleetClientError(f"'{key}' must be a boolean")
+    return value
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    annotations: dict[str, Any]
+    handler: Callable[[FleetClient, dict[str, Any]], dict[str, Any]]
+
+    def to_mcp_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+            "annotations": self.annotations,
+        }
+
+
+def _summarize_device(device: dict[str, Any]) -> dict[str, Any]:
+    detected = device.get("detected_location")
+    return {
+        "id": device.get("id"),
+        "installation_id": device.get("installation_id"),
+        "friendly_name": device.get("friendly_name"),
+        "connectivity": device.get("connectivity"),
+        "firmware_version": device.get("firmware_version"),
+        "channel": device.get("channel"),
+        "hardware": device.get("hardware"),
+        "rollout_capable": device.get("rollout_capable"),
+        "last_checkin_at": device.get("last_checkin_at"),
+        "last_seen": device.get("last_seen"),
+        "last_ota_result": device.get("last_ota_result"),
+        "last_rollback_result": device.get("last_rollback_result"),
+        "detected_location": detected.get("summary") if isinstance(detected, dict) else None,
+    }
+
+
+def _handle_overview(client: FleetClient, _args: dict[str, Any]) -> dict[str, Any]:
+    data = client.overview()
+    return {"observed_at": _utc_now_iso(), "overview": data}
+
+
+def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    state = _optional_str(args, "state")
+    channel = _optional_str(args, "channel")
+    query = _optional_str(args, "query")
+    limit = _optional_int(args, "limit", default=50, minimum=1, maximum=200)
+    data = client.list_devices(state=state, channel=channel)
+    devices = data.get("devices", [])
+    if query:
+        needle = query.lower()
+        devices = [
+            item
+            for item in devices
+            if needle in (item.get("friendly_name") or "").lower()
+            or needle in (item.get("installation_id") or "").lower()
+            or needle in (item.get("firmware_version") or "").lower()
+        ]
+    return {
+        "observed_at": _utc_now_iso(),
+        "total_matching": len(devices),
+        "returned": min(len(devices), limit),
+        "devices": [_summarize_device(item) for item in devices[:limit]],
+    }
+
+
+def _handle_get_device(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    device_id = _optional_int(args, "device_id", minimum=1)
+    installation_id = _optional_str(args, "installation_id")
+    if device_id is None and installation_id is None:
+        raise FleetClientError("Provide either 'device_id' or 'installation_id'")
+    if device_id is None and installation_id is not None:
+        needle = installation_id.lower()
+        matches = [
+            item
+            for item in client.list_devices().get("devices", [])
+            if (item.get("installation_id") or "").lower() == needle
+        ]
+        if not matches:
+            raise FleetClientError(f"No device found with installation_id '{installation_id}'", status_code=404)
+        device_id = matches[0]["id"]
+    detail = client.get_device(device_id)
+    return {"observed_at": _utc_now_iso(), **detail}
+
+
+def _handle_list_releases(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    channel = _optional_str(args, "channel")
+    if channel is not None and channel not in {"preview", "stable"}:
+        raise FleetClientError("'channel' must be 'preview' or 'stable'")
+    limit = _optional_int(args, "limit", default=30, minimum=1, maximum=100)
+    releases = client.list_releases().get("releases", [])
+    if channel:
+        releases = [item for item in releases if item.get("channel") == channel]
+    return {
+        "observed_at": _utc_now_iso(),
+        "total_matching": len(releases),
+        "releases": releases[:limit],
+    }
+
+
+def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    kind = _optional_str(args, "kind")
+    if kind is not None and kind not in {"candidate", "stable"}:
+        raise FleetClientError("'kind' must be 'candidate' or 'stable'")
+    limit = _optional_int(args, "limit", default=10, minimum=1, maximum=100)
+    include_targets = bool(_optional_bool(args, "include_targets", default=False))
+    target_status = _optional_str(args, "target_status")
+    rollouts = client.list_rollouts().get("rollouts", [])
+    if kind:
+        rollouts = [item for item in rollouts if item.get("kind") == kind]
+    result = []
+    for item in rollouts[:limit]:
+        entry = {k: v for k, v in item.items() if k != "targets"}
+        if include_targets:
+            targets = item.get("targets", [])
+            if target_status:
+                targets = [t for t in targets if t.get("status") == target_status]
+            entry["targets"] = targets
+        result.append(entry)
+    return {
+        "observed_at": _utc_now_iso(),
+        "total_matching": len(rollouts),
+        "rollouts": result,
+    }
+
+
+def _handle_sync_releases(client: FleetClient, _args: dict[str, Any]) -> dict[str, Any]:
+    data = client.sync_releases()
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+def _handle_deploy_candidate(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    release_id = _require_int(args, "release_id", minimum=1)
+    installation_ids = args.get("installation_ids")
+    if (
+        not isinstance(installation_ids, list)
+        or not installation_ids
+        or any(not isinstance(item, str) or not item.strip() for item in installation_ids)
+    ):
+        raise FleetClientError("'installation_ids' must be a non-empty list of installation UUID strings")
+    cleaned = [item.strip() for item in installation_ids]
+    data = client.create_rollout(
+        release_id=release_id,
+        kind="candidate",
+        installation_ids=cleaned,
+    )
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+def _handle_finish_candidate(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    rollout_id = _require_int(args, "rollout_id", minimum=1)
+    data = client.finish_candidate(rollout_id)
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+def _handle_retry_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    rollout_id = _require_int(args, "rollout_id", minimum=1)
+    data = client.retry_rollout(rollout_id)
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+def _handle_create_stable_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    release_id = _require_int(args, "release_id", minimum=1)
+    percentage = _require_int(args, "percentage", minimum=1, maximum=100)
+    data = client.create_rollout(
+        release_id=release_id,
+        kind="stable",
+        percentage=percentage,
+    )
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    rollout_id = _require_int(args, "rollout_id", minimum=1)
+    percentage = _optional_int(args, "percentage", minimum=1, maximum=100)
+    paused = _optional_bool(args, "paused")
+    if percentage is None and paused is None:
+        raise FleetClientError("Provide 'percentage' and/or 'paused'")
+    data = client.update_rollout(rollout_id, percentage=percentage, paused=paused)
+    return {"observed_at": _utc_now_iso(), **data}
+
+
+READ_TOOLS: tuple[ToolDefinition, ...] = (
+    ToolDefinition(
+        name="fleet_overview",
+        description="Read live SugarClock Fleet overview metrics: registered/online/7d/30d clock counts, firmware version breakdown, enabled features, and approximate locations.",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_overview,
+    ),
+    ToolDefinition(
+        name="fleet_list_devices",
+        description="List SugarClock devices with optional filters by connectivity state, channel, or search query (nickname, installation UUID, or firmware version).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "state": {"type": "string", "description": "Filter by connectivity state (e.g. online, delayed, offline, dormant, retired, blocked)."},
+                "channel": {"type": "string", "description": "Filter by update channel (stable or preview)."},
+                "query": {"type": "string", "description": "Case-insensitive substring filter across nickname, installation_id, and firmware_version."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of devices to return (default 50)."},
+            },
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_list_devices,
+    ),
+    ToolDefinition(
+        name="fleet_get_device",
+        description="Get full telemetry and release history for one SugarClock by numeric device_id or installation_id UUID (includes maintenance_window.automatic_install, partitions, health_codes, last_ota_result, and rollout history).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "device_id": {"type": "integer", "minimum": 1, "description": "Numeric Fleet device ID."},
+                "installation_id": {"type": "string", "description": "Permanent installation UUID."},
+            },
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_get_device,
+    ),
+    ToolDefinition(
+        name="fleet_list_releases",
+        description="List signed SugarClock firmware releases imported into Fleet Manager (version, channel, SHA-256, size, minimum_ota_version, metadata_complete).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "enum": ["preview", "stable"], "description": "Optional release channel filter."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum number of releases to return (default 30)."},
+            },
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_list_releases,
+    ),
+    ToolDefinition(
+        name="fleet_list_rollouts",
+        description="List active and historical Fleet rollouts with live outcome counts (targeted, waiting_for_contact, deferred, installing, boot_validated, failed, rolled_back). Set include_targets=true to inspect per-clock deferral/failure reasons.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["candidate", "stable"], "description": "Filter by rollout kind."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum number of rollouts to return (default 10)."},
+                "include_targets": {"type": "boolean", "description": "Include per-clock target rows (default false)."},
+                "target_status": {"type": "string", "description": "When include_targets=true, filter targets to one status (e.g. deferred, failed, rolled_back, targeted, boot_validated)."},
+            },
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_list_rollouts,
+    ),
+)
+
+CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
+    ToolDefinition(
+        name="fleet_sync_releases",
+        description="Synchronize signed OTA manifests from GitHub Releases into Fleet Manager. Requires releases:sync token scope. Publishing/syncing never starts a rollout.",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        handler=_handle_sync_releases,
+    ),
+    ToolDefinition(
+        name="fleet_deploy_candidate",
+        description="Create a candidate deployment targeting specific allowlisted test clock installation UUIDs. Requires rollouts:candidate scope and server-side allowlist membership for every target clock.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "release_id": {"type": "integer", "minimum": 1, "description": "Signed imported release ID from fleet_list_releases."},
+                "installation_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "description": "Permanent installation UUIDs of allowlisted test clocks.",
+                },
+            },
+            "required": ["release_id", "installation_ids"],
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        handler=_handle_deploy_candidate,
+    ),
+    ToolDefinition(
+        name="fleet_finish_candidate",
+        description="End a candidate deployment and return its test clock(s) to the stable track without downgrading installed firmware. Requires rollouts:candidate scope.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "rollout_id": {"type": "integer", "minimum": 1, "description": "Candidate rollout ID to finish."},
+            },
+            "required": ["rollout_id"],
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        handler=_handle_finish_candidate,
+    ),
+    ToolDefinition(
+        name="fleet_retry_rollout",
+        description="Explicitly retry failed targets on an existing rollout. Boot rollbacks and succeeded installs are never reset.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "rollout_id": {"type": "integer", "minimum": 1, "description": "Rollout ID whose failed targets should be retried."},
+            },
+            "required": ["rollout_id"],
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        handler=_handle_retry_rollout,
+    ),
+)
+
+STABLE_TOOLS: tuple[ToolDefinition, ...] = (
+    ToolDefinition(
+        name="fleet_create_stable_rollout",
+        description="Start a fleet-wide stable rollout for a signed stable-channel release at an initial percentage (e.g. 10%). High impact; requires --enable-stable and rollouts:stable token scope.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "release_id": {"type": "integer", "minimum": 1, "description": "Signed stable-channel release ID from fleet_list_releases."},
+                "percentage": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Initial rollout percentage (1-100)."},
+            },
+            "required": ["release_id", "percentage"],
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+        handler=_handle_create_stable_rollout,
+    ),
+    ToolDefinition(
+        name="fleet_update_rollout",
+        description="Expand an existing rollout's percentage (monotonically increasing) or pause/resume delivery. Requires --enable-stable and matching rollout write token scope.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "rollout_id": {"type": "integer", "minimum": 1, "description": "Rollout ID to modify."},
+                "percentage": {"type": "integer", "minimum": 1, "maximum": 100, "description": "New higher rollout percentage (stable rollouts only)."},
+                "paused": {"type": "boolean", "description": "Set true to pause new authorizations or false to resume."},
+            },
+            "required": ["rollout_id"],
+            "additionalProperties": False,
+        },
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+        handler=_handle_update_rollout,
+    ),
+)
+
+
+class FleetMCPServer:
+    """Minimal, zero-dependency JSON-RPC 2.0 MCP server over stdio."""
+
+    def __init__(
+        self,
+        client_factory: Callable[[], FleetClient],
+        *,
+        read_only: bool = False,
+        enable_stable: bool = False,
+    ):
+        self._client_factory = client_factory
+        self._client: FleetClient | None = None
+        tools: list[ToolDefinition] = list(READ_TOOLS)
+        if not read_only:
+            tools.extend(CANDIDATE_TOOLS)
+            if enable_stable:
+                tools.extend(STABLE_TOOLS)
+        self._tools: dict[str, ToolDefinition] = {tool.name: tool for tool in tools}
+
+    @property
+    def tool_names(self) -> list[str]:
+        return list(self._tools)
+
+    def _get_client(self) -> FleetClient:
+        if self._client is None:
+            self._client = self._client_factory()
+        return self._client
+
+    def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(message, dict):
+            return self._error(None, -32600, "Invalid JSON-RPC request")
+        method = message.get("method")
+        msg_id = message.get("id")
+        params = message.get("params") or {}
+        if not isinstance(method, str):
+            return self._error(msg_id, -32600, "Request missing method")
+
+        # Notifications have no id and expect no reply.
+        if msg_id is None:
+            return None
+
+        if method == "initialize":
+            requested = params.get("protocolVersion") if isinstance(params, dict) else None
+            version = (
+                requested
+                if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS
+                else DEFAULT_PROTOCOL_VERSION
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+        if method == "tools/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {"tools": [tool.to_mcp_dict() for tool in self._tools.values()]},
+            }
+
+        if method == "tools/call":
+            if not isinstance(params, dict):
+                return self._error(msg_id, -32602, "Invalid params")
+            name = params.get("name")
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(name, str) or not isinstance(arguments, dict):
+                return self._error(msg_id, -32602, "Tool name and object arguments are required")
+            tool = self._tools.get(name)
+            if tool is None:
+                return self._error(msg_id, -32602, f"Unknown tool: {name}")
+            try:
+                client = self._get_client()
+                result = tool.handler(client, arguments)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(result, indent=2)}],
+                        "isError": False,
+                    },
+                }
+            except FleetClientError as error:
+                payload: dict[str, Any] = {"error": str(error)}
+                if error.status_code is not None:
+                    payload["status_code"] = error.status_code
+                if error.code is not None:
+                    payload["code"] = error.code
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                        "isError": True,
+                    },
+                }
+
+        return self._error(msg_id, -32601, f"Method not found: {method}")
+
+    @staticmethod
+    def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+    def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
+        reader = stdin or sys.stdin
+        writer = stdout or sys.stdout
+        for raw_line in reader:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                response = self._error(None, -32700, "Parse error")
+            else:
+                response = self.handle_message(message)
+            if response is not None:
+                writer.write(json.dumps(response, separators=(",", ":")) + "\n")
+                writer.flush()
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    profile = validate_profile(args.profile)
+    base_url = validate_base_url(args.url)
+    token = getpass.getpass(f"Paste SugarClock Fleet API token for profile '{profile}': ").strip()
+    if not token:
+        print("Aborted: no token entered.", file=sys.stderr)
+        return 1
+    location = save_token(token, profile=profile, token_file=args.token_file)
+    print(f"Saved token for profile '{profile}' to {location}.")
+    if not args.no_verify:
+        client = FleetClient(base_url, token)
+        overview = client.overview()
+        total = overview.get("totals", {}).get("registered")
+        print(f"Verified connection to {base_url} (registered clocks: {total}).")
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    profile = validate_profile(args.profile)
+    base_url = validate_base_url(args.url)
+    token = load_token(profile=profile, token_file=args.token_file)
+    client = FleetClient(base_url, token)
+    overview = client.overview()
+    totals = overview.get("totals", {})
+    print(
+        f"OK: connected to {base_url} using profile '{profile}' "
+        f"(registered={totals.get('registered')}, online={totals.get('online')})."
+    )
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m fleet.mcp_server",
+        description="Local stdio MCP server and credential helper for SugarClock Fleet.",
+    )
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("FLEET_BASE_URL", DEFAULT_BASE_URL),
+        help=f"Fleet Manager base URL (default: {DEFAULT_BASE_URL})",
+    )
+    parser.add_argument(
+        "--profile",
+        default=os.environ.get("FLEET_MCP_PROFILE", DEFAULT_PROFILE),
+        help=f"Local credential profile name (default: {DEFAULT_PROFILE})",
+    )
+    parser.add_argument(
+        "--token-file",
+        default=os.environ.get("FLEET_API_TOKEN_FILE"),
+        help="Optional mode-0600 file containing the bearer token (overrides Keychain)",
+    )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        default=os.environ.get("FLEET_MCP_READ_ONLY", "") == "1",
+        help="Expose only read-only Fleet inspection tools",
+    )
+    parser.add_argument(
+        "--enable-stable",
+        action="store_true",
+        default=os.environ.get("FLEET_MCP_ENABLE_STABLE", "") == "1",
+        help="Also expose fleet-wide stable rollout tools (still requires rollouts:stable token scope)",
+    )
+
+    sub = parser.add_subparsers(dest="command")
+    login_p = sub.add_parser("login", help="Save a Fleet API token into macOS Keychain (or 0600 file)")
+    login_p.add_argument("--url", default=os.environ.get("FLEET_BASE_URL", DEFAULT_BASE_URL))
+    login_p.add_argument("--profile", default=os.environ.get("FLEET_MCP_PROFILE", DEFAULT_PROFILE))
+    login_p.add_argument("--token-file", default=os.environ.get("FLEET_API_TOKEN_FILE"))
+    login_p.add_argument("--no-verify", action="store_true", help="Skip live connectivity check after saving")
+
+    check_p = sub.add_parser("check", help="Verify stored credentials against Fleet Manager")
+    check_p.add_argument("--url", default=os.environ.get("FLEET_BASE_URL", DEFAULT_BASE_URL))
+    check_p.add_argument("--profile", default=os.environ.get("FLEET_MCP_PROFILE", DEFAULT_PROFILE))
+    check_p.add_argument("--token-file", default=os.environ.get("FLEET_API_TOKEN_FILE"))
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "login":
+            return _cmd_login(args)
+        if args.command == "check":
+            return _cmd_check(args)
+        base_url = validate_base_url(args.url)
+        profile = validate_profile(args.profile)
+        token_file = args.token_file
+
+        def factory() -> FleetClient:
+            token = load_token(profile=profile, token_file=token_file)
+            return FleetClient(base_url, token)
+
+        server = FleetMCPServer(
+            factory,
+            read_only=bool(args.read_only),
+            enable_stable=bool(args.enable_stable),
+        )
+        server.serve()
+        return 0
+    except FleetClientError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

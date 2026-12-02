@@ -1,0 +1,220 @@
+"""Unit and end-to-end tests for the local SugarClock Fleet MCP server."""
+
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+
+from werkzeug.serving import make_server
+
+from fleet.client import (
+    FleetClient,
+    FleetClientError,
+    load_token,
+    save_token,
+    validate_base_url,
+    validate_token_format,
+)
+from fleet.demo import build_demo
+from fleet.mcp_server import FleetMCPServer
+from fleet.sugarfleet.db import get_db
+
+
+class FleetClientSecurityTests(unittest.TestCase):
+    def test_base_url_validation_enforces_https_except_loopback(self):
+        self.assertEqual(validate_base_url("https://fleet.sugarclock.com/"), "https://fleet.sugarclock.com")
+        self.assertEqual(validate_base_url("http://127.0.0.1:8081/"), "http://127.0.0.1:8081")
+        self.assertEqual(validate_base_url("http://localhost:8081"), "http://localhost:8081")
+        for bad in (
+            "http://fleet.sugarclock.com",
+            "https://user:pass@fleet.sugarclock.com",
+            "https://fleet.sugarclock.com?foo=bar",
+            "ftp://fleet.sugarclock.com",
+            "",
+        ):
+            with self.assertRaises(FleetClientError, msg=bad):
+                validate_base_url(bad)
+
+    def test_token_file_permissions_and_format_validation(self):
+        valid = "scfleet_0123456789ab_" + "A" * 43
+        self.assertEqual(validate_token_format(valid), valid)
+        with self.assertRaises(FleetClientError):
+            validate_token_format("not-a-valid-token")
+
+        with tempfile.TemporaryDirectory() as directory:
+            token_path = Path(directory) / "prod.token"
+            save_token(valid, profile="prod", token_file=token_path)
+            self.assertEqual(load_token(profile="prod", token_file=token_path), valid)
+            if os.name == "posix":
+                token_path.chmod(0o644)
+                with self.assertRaises(FleetClientError):
+                    load_token(profile="prod", token_file=token_path)
+
+    def test_client_scrubs_token_from_errors(self):
+        valid = "scfleet_0123456789ab_" + "Z" * 43
+        client = FleetClient("http://127.0.0.1:9", valid, timeout=0.2)
+        self.assertEqual(client._scrub(f"Bearer {valid} leaked"), "Bearer [REDACTED] leaked")
+        with self.assertRaises(FleetClientError) as ctx:
+            client.request("GET", "/not-an-api")
+        self.assertNotIn(valid, str(ctx.exception))
+
+
+class FleetMCPServerEndToEndTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.app = build_demo(Path(cls.directory.name) / "demo.db", 0, enable_tokens=True)
+        cls.server = make_server("127.0.0.1", 0, cls.app, threaded=True)
+        cls.port = cls.server.server_port
+        # Update the demo host guard to match the ephemeral port.
+        cls.app.before_request_funcs[None].clear()
+
+        @cls.app.before_request
+        def ephemeral_local_guard():
+            from flask import abort, request, session
+            if request.remote_addr not in {"127.0.0.1", "::1"} or request.host != f"127.0.0.1:{cls.port}":
+                abort(403)
+            if request.path.startswith("/device/") or request.path.startswith("/auth/"):
+                abort(403)
+            if "Authorization" not in request.headers:
+                session["github_login"] = "local-demo"
+
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.token = cls.app.config["DEMO_API_TOKEN"]
+        with cls.app.app_context():
+            conn = get_db()
+            cls.desk_uuid = conn.execute("SELECT installation_id FROM devices WHERE id=1").fetchone()[0]
+            cls.kitchen_uuid = conn.execute("SELECT installation_id FROM devices WHERE id=2").fetchone()[0]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.directory.cleanup()
+
+    def _make_mcp(self, *, read_only=False, enable_stable=False):
+        return FleetMCPServer(
+            lambda: FleetClient(self.base_url, self.token),
+            read_only=read_only,
+            enable_stable=enable_stable,
+        )
+
+    def _call(self, mcp, name, arguments=None):
+        resp = mcp.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+        )
+        result = resp["result"]
+        payload = json.loads(result["content"][0]["text"])
+        return result["isError"], payload
+
+    def test_tool_exposure_modes(self):
+        read_only = self._make_mcp(read_only=True)
+        self.assertEqual(
+            read_only.tool_names,
+            [
+                "fleet_overview",
+                "fleet_list_devices",
+                "fleet_get_device",
+                "fleet_list_releases",
+                "fleet_list_rollouts",
+            ],
+        )
+
+        default_mcp = self._make_mcp()
+        self.assertIn("fleet_deploy_candidate", default_mcp.tool_names)
+        self.assertIn("fleet_sync_releases", default_mcp.tool_names)
+        self.assertNotIn("fleet_create_stable_rollout", default_mcp.tool_names)
+        self.assertNotIn("fleet_update_rollout", default_mcp.tool_names)
+
+        stable_mcp = self._make_mcp(enable_stable=True)
+        self.assertIn("fleet_create_stable_rollout", stable_mcp.tool_names)
+        self.assertIn("fleet_update_rollout", stable_mcp.tool_names)
+
+    def test_stdio_jsonrpc_handshake_and_errors(self):
+        mcp = self._make_mcp(read_only=True)
+        stdin = io.StringIO(
+            "\n".join(
+                [
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 4, "method": "unknown/method"}),
+                    "{not valid json",
+                ]
+            )
+            + "\n"
+        )
+        stdout = io.StringIO()
+        mcp.serve(stdin=stdin, stdout=stdout)
+        lines = [json.loads(line) for line in stdout.getvalue().strip().splitlines()]
+        self.assertEqual(len(lines), 5)  # notification produced no response
+        self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(lines[1]["result"], {})
+        self.assertEqual(len(lines[2]["result"]["tools"]), 5)
+        self.assertEqual(lines[3]["error"]["code"], -32601)
+        self.assertEqual(lines[4]["error"]["code"], -32700)
+
+    def test_end_to_end_read_candidate_and_stable_flows(self):
+        mcp = self._make_mcp(enable_stable=True)
+
+        is_err, overview = self._call(mcp, "fleet_overview")
+        self.assertFalse(is_err, overview)
+        self.assertIn("overview", overview)
+        self.assertIn("observed_at", overview)
+
+        is_err, devices = self._call(mcp, "fleet_list_devices", {"query": "My desk"})
+        self.assertFalse(is_err, devices)
+        self.assertEqual(devices["total_matching"], 1)
+        self.assertEqual(devices["devices"][0]["installation_id"], self.desk_uuid)
+
+        is_err, detail = self._call(mcp, "fleet_get_device", {"installation_id": self.desk_uuid})
+        self.assertFalse(is_err, detail)
+        self.assertEqual(detail["device"]["friendly_name"], "My desk")
+        self.assertIn("release_history", detail)
+
+        is_err, releases = self._call(mcp, "fleet_list_releases", {"channel": "preview"})
+        self.assertFalse(is_err, releases)
+        self.assertEqual(len(releases["releases"]), 1)
+        preview_id = releases["releases"][0]["id"]
+
+        # Candidate deploy to non-allowlisted clock is blocked server-side.
+        is_err, denied = self._call(
+            mcp,
+            "fleet_deploy_candidate",
+            {"release_id": preview_id, "installation_ids": [self.kitchen_uuid]},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(denied["code"], "candidate_device_not_allowed")
+
+        # Candidate deploy to allowlisted dev clock succeeds, then finish-candidate succeeds.
+        is_err, deployed = self._call(
+            mcp,
+            "fleet_deploy_candidate",
+            {"release_id": preview_id, "installation_ids": [self.desk_uuid]},
+        )
+        self.assertFalse(is_err, deployed)
+        cand_id = deployed["rollout"]["id"]
+        self.assertEqual(deployed["rollout"]["administrator"], "local-demo:token:local-demo-mcp")
+
+        is_err, finished = self._call(mcp, "fleet_finish_candidate", {"rollout_id": cand_id})
+        self.assertFalse(is_err, finished)
+
+        # List rollouts and expand the initial demo stable rollout (id=1) from 10% to 50%.
+        is_err, rollouts_data = self._call(mcp, "fleet_list_rollouts", {"kind": "stable", "include_targets": True})
+        self.assertFalse(is_err, rollouts_data)
+        self.assertGreaterEqual(len(rollouts_data["rollouts"]), 1)
+        stable_id = rollouts_data["rollouts"][0]["id"]
+
+        is_err, expanded = self._call(mcp, "fleet_update_rollout", {"rollout_id": stable_id, "percentage": 50})
+        self.assertFalse(is_err, expanded)
+        self.assertEqual(expanded["rollout"]["percentage"], 50)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,10 +25,20 @@ rollout; this skill describes operational intent, not a frozen API contract:
 - `fleet/README.md`, `fleet/sugarfleet/admin.py`, and
   `fleet/sugarfleet/rollouts.py`: dashboard, APIs, eligibility, and rollout counts.
 
-Use Google Chrome and the existing signed-in profile for browser work, per the
-repo owner's preference. Use available supported browser tools; native Chrome
-accessibility control can be a fallback when the browser connection fails.
-Do not silently switch to an in-app browser. If neither Chrome path works,
+Use the local SugarClock Fleet MCP server (`fleet_*` tools: `fleet_overview`,
+`fleet_list_devices`, `fleet_get_device`, `fleet_list_releases`,
+`fleet_list_rollouts`, `fleet_sync_releases`, `fleet_deploy_candidate`,
+`fleet_finish_candidate`, `fleet_retry_rollout`, and opt-in stable tools) as the
+primary interface whenever it is configured and connected. It returns live
+structured JSON directly from `/admin/api/*` with server-enforced scopes and
+test-clock allowlists.
+
+When the Fleet MCP server is unavailable (or for session-only UI actions such as
+minting/revoking API tokens or editing device state/nicknames), fall back to
+Google Chrome with the existing signed-in profile, per the repo owner's
+preference. Use available supported browser tools; native Chrome accessibility
+control can be a fallback when the browser connection fails.
+Do not silently switch to an in-app browser. If neither MCP nor Chrome works,
 report the exact blocker and label any historical counts with their observation
 date. An unavailable preview alone does not establish that Chrome is unavailable.
 Never present cached counts as a live check. Do not copy cookies or credentials
