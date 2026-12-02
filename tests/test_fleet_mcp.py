@@ -283,6 +283,7 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
             now_epoch=start_ts + 86400,  # 1 day elapsed of 2-day canary soak
         )
         self.assertEqual(soaking_canary["gate"], "soaking")
+        self.assertEqual(soaking_canary["gate_label"], "⏳ Soaking Canary")
         self.assertEqual(soaking_canary["recommended_wait_days"], 2)
         self.assertEqual(soaking_canary["days_remaining"], 1)
         self.assertFalse(soaking_canary["soak_complete"])

@@ -235,6 +235,27 @@ def build_stage_summary(
                 f"from {percentage}% ({target_count} clocks) to {next_target_desc}."
             )
 
+    gate_stage_name = {
+        "candidate": "Dev Candidate",
+        "stable_canary": "Canary",
+        "stable_expanded": f"Expanded ({percentage}%)",
+        "stable_full": "Full Rollout (100%)",
+    }[stage]
+    gate_label_map = {
+        "finished": "✅ Finished Dev Candidate",
+        "paused": f"⏸️ Paused on {gate_stage_name}",
+        "blocked_by_failure": f"🔴 Blocked on {gate_stage_name}",
+        "ready_to_promote": "🟢 Ready to promote Dev Candidate",
+        "ready_to_expand": f"🟢 Ready to expand {gate_stage_name}",
+        "soaking": f"⏳ Soaking {gate_stage_name}",
+        "waiting_for_validation": f"⏳ Waiting on {gate_stage_name}",
+        "complete_at_100": (
+            "⏳ Monitoring Full Rollout (100%)"
+            if (days_remaining or 0) > 0
+            else "✅ Full Rollout (100%) Healthy"
+        ),
+    }
+
     return {
         "stage": stage,
         "stage_number": stage_number,
@@ -249,6 +270,7 @@ def build_stage_summary(
         "failed": failed,
         "rolled_back": rolled_back,
         "gate": gate,
+        "gate_label": gate_label_map[gate],
         "recommended_wait_days": recommended_wait_days,
         "days_remaining": days_remaining,
         "soak_complete": soak_complete,

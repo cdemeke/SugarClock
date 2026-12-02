@@ -147,7 +147,7 @@ Markdown format populated from `stage_summary` (avoid dense prose paragraphs):
 | 3. Expanded | ⏭️ Next / 🔵 Current / ✅ Done / ⬜ Pending | <n> clocks (+<delta>) | 50% | <wait & YYYY-MM-DD> |
 | 4. Full Rollout | ⬜ Pending / 🔵 Current / ✅ Done | <n> clocks (+<delta>) | 100% | Monitor 3 days |
 
-**Health Gate:** `<🟢 Ready / ⏳ Soaking / ⏳ Waiting / 🔴 Blocked / ⏸️ Paused>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
+**Health Gate:** `<stage_summary.gate_label, e.g. ⏳ Soaking Canary / 🟢 Ready to expand Canary / 🔴 Blocked on Canary>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
 **Next Action (<YYYY-MM-DD>):** <one crisp sentence + exact command to advance or pause>
 ```
 
