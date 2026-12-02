@@ -82,6 +82,7 @@ static void handle_status(AsyncWebServerRequest* request) {
     // Glucose color info
     ConfigGuard guard;
     AppConfig& cfg = config_get();
+    doc["device_name"] = cfg.device_name;
     doc["use_mmol"] = cfg.use_mmol;
     unsigned long age = http_time_since_last_reading();
     int failures = http_get_failure_count();
@@ -285,6 +286,7 @@ static void handle_get_config(AsyncWebServerRequest* request) {
     doc["auto_cycle_sec"] = cfg.auto_cycle_sec;
     doc["auto_update_enabled"] = cfg.auto_update_enabled;
     doc["auto_update_hour"] = cfg.auto_update_hour;
+    doc["device_name"] = cfg.device_name;
 
     String output;
     serializeJson(doc, output);

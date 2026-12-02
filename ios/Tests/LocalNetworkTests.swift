@@ -62,8 +62,10 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
             }
             switch (method, url.path) {
             case ("GET", "/api/status"):
-                return try reply(["firmware_version": clock.firmware, "hardware": "ulanzi-tc001-esp32-4mb", "glucose": 112, "valid": true,
-                                  "data_age_sec": 42, "failure_count": 0, "wifi_connected": true, "wifi_rssi": -50])
+                var payload: [String: Any] = ["firmware_version": clock.firmware, "hardware": "ulanzi-tc001-esp32-4mb", "glucose": 112, "valid": true,
+                                              "data_age_sec": 42, "failure_count": 0, "wifi_connected": true, "wifi_rssi": -50]
+                if let name = clock.config["device_name"] as? String { payload["device_name"] = name }
+                return try reply(payload)
             case ("GET", "/api/debug"): return try reply(["mac": clock.mac, "free_heap": 160_000])
             case ("GET", "/api/config"):
                 return clock.failConfigRead ? try reply(["error": "busy"], 503) : try reply(clock.config)
@@ -449,5 +451,54 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         _ = try await client.request("wifi.scan")
         let result = try await client.request("wifi.results")
         XCTAssertEqual((result["networks"] as? [[String: Any]])?.first?["ssid"] as? String, "Home")
+    }
+
+    func testDiscoveryShowsDeviceNameAndSyncsAcrossPhones() async throws {
+        XCTAssertNil(LocalClockIdentity.normalizedDeviceName("   \n"))
+        XCTAssertEqual(LocalClockIdentity.normalizedDeviceName("  Kitchen Clock  "), "Kitchen Clock")
+        let clipped = LocalClockIdentity.normalizedDeviceName(String(repeating: "a", count: 60))
+        XCTAssertEqual(clipped?.utf8.count, 47)
+
+        let legacy = LocalClockCandidate(host: "192.168.1.55", identity: "0C7917215788", firmware: "0.3.6")
+        XCTAssertEqual(legacy.displayRow().title, "SugarClock-0C7917")
+        XCTAssertEqual(legacy.displayRow().subtitle, "192.168.1.55 · Firmware 0.3.6")
+        XCTAssertEqual(legacy.displayRow(savedNickname: "Bedside Clock").title, "Bedside Clock")
+        XCTAssertEqual(legacy.displayRow(savedNickname: "Bedside Clock").subtitle, "SugarClock-0C7917 · 192.168.1.55 · Already in My Clocks")
+
+        let named = LocalClockCandidate(host: "192.168.1.55", identity: "0C7917215788", firmware: "0.3.7", deviceName: "Kitchen Clock")
+        XCTAssertEqual(named.displayRow().title, "Kitchen Clock")
+        XCTAssertEqual(named.displayRow().subtitle, "SugarClock-0C7917 · 192.168.1.55 · Firmware 0.3.7")
+        XCTAssertEqual(named.displayRow(savedNickname: "Old Name").title, "Kitchen Clock")
+        XCTAssertEqual(named.displayRow(savedNickname: "Old Name").subtitle, "SugarClock-0C7917 · 192.168.1.55 · Already in My Clocks")
+
+        let server = officeServer()
+        server.mutateClock(at: "192.168.1.81") {
+            $0.firmware = "0.3.7"
+            $0.config["configuration_saved"] = true
+            $0.config["device_name"] = "Kitchen Clock"
+        }
+        let network = LocalClockNetwork(http: server, probeHTTP: server, hosts: { ["192.168.1.81"] })
+        let discovered = await network.discover()
+        XCTAssertEqual(discovered.count, 1)
+        XCTAssertEqual(discovered[0].deviceName, "Kitchen Clock")
+        XCTAssertEqual(discovered[0].displayName, "Kitchen Clock")
+
+        let suite = "LocalNetworkDeviceNameTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ClockModel(enableBluetooth: false, loadSaved: false, preferences: defaults, localNetwork: network)
+        await model.addLocalClock(discovered[0])
+        XCTAssertTrue(model.sessionReady)
+        XCTAssertEqual(model.selected?.nickname, "Kitchen Clock")
+        XCTAssertEqual(model.clocks.first?.nickname, "Kitchen Clock")
+
+        model.renameSelected("Office Clock")
+        let synced = await model.syncSelectedDeviceName()
+        XCTAssertTrue(synced)
+        XCTAssertEqual(server.config("192.168.1.81")["device_name"] as? String, "Office Clock")
+
+        let rediscovered = await network.discover()
+        XCTAssertEqual(rediscovered.first?.deviceName, "Office Clock")
+        XCTAssertEqual(rediscovered.first?.displayRow().title, "Office Clock")
     }
 }

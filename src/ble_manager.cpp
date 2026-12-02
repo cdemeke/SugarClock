@@ -224,7 +224,9 @@ void execute(JsonDocument& in,JsonDocument& out) {
  const char* op=in["op"]|"";
  if(!in["v"].is<unsigned>() || !in["id"].is<unsigned>() || in["v"].as<int>()!=1 || in["id"].as<unsigned>()!=workID) { out["error"]="unsupported_protocol";return; }
  if(!strcmp(op,"hello")) {
+  ConfigGuard guard;
   out["device_id"]=identity;out["boot_id"]=bootID;out["name"]=name;
+  out["device_name"]=config_get().device_name;
   out["firmware"]=SUGARCLOCK_VERSION;out["hardware"]="ulanzi-tc001-esp32-4mb";
   out["ota_disconnect"]=true;out["max_message"]=scble::MaxMessage;out["max_packet"]=scble::MaxPacket;
   auto a=out["capabilities"].to<JsonArray>();

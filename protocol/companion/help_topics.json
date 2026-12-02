@@ -1,0 +1,76 @@
+{
+  "topics": [
+    {
+      "id": "not-found",
+      "icon": "powerplug",
+      "title": "Clock not found",
+      "subtitle": "Try these in order.",
+      "steps": [
+        "Check that the clock is plugged in and showing the time",
+        "Put your {phone} on the same Wi-Fi as the clock",
+        "Keep your {phone} within a few steps of the clock"
+      ],
+      "show_hardware_buttons": false
+    },
+    {
+      "id": "readings",
+      "icon": "drop",
+      "title": "Readings stopped",
+      "subtitle": "Check your connection and sign-in.",
+      "steps": [
+        "Open Check connection in Clock settings to see which step failed",
+        "Make sure your Dexcom, Libre, or Nightscout login is still active",
+        "Check that your Wi-Fi network has internet access"
+      ],
+      "show_hardware_buttons": false
+    },
+    {
+      "id": "wifi",
+      "icon": "wifi",
+      "title": "Wi-Fi won’t connect",
+      "subtitle": "SugarClock uses 2.4 GHz Wi-Fi.",
+      "steps": [
+        "Choose a 2.4 GHz network (5 GHz-only networks won’t appear)",
+        "Double-check the Wi-Fi password for typos",
+        "If a test fails, your clock automatically keeps its previous network"
+      ],
+      "show_hardware_buttons": false
+    },
+    {
+      "id": "pair",
+      "icon": "bluetooth",
+      "title": "Pair or replace a phone",
+      "subtitle": "Use the buttons on top of the clock.",
+      "steps": [
+        "Hold the middle button for 3 seconds, then let go when PAIR appears",
+        "Enter the 6-digit code shown on the display",
+        "If re-pairing the same phone, forget SugarClock in {phone} Bluetooth Settings first"
+      ],
+      "show_hardware_buttons": true
+    },
+    {
+      "id": "offline",
+      "icon": "edit",
+      "title": "Changing settings offline",
+      "subtitle": "Edit anytime, send when nearby.",
+      "steps": [
+        "Make changes across any screen — they wait safely on your {phone}",
+        "Tap the bottom bar to review or drop individual edits",
+        "Tap Send to clock when you’re back on the same Wi-Fi or near the clock"
+      ],
+      "show_hardware_buttons": false
+    },
+    {
+      "id": "about",
+      "icon": "book",
+      "title": "What SugarClock can do",
+      "subtitle": "Your glucose and more, at a glance.",
+      "steps": [
+        "Live blood sugar from Dexcom Share, FreeStyle Libre, or Nightscout",
+        "Audible low & high alarms with one-tap middle-button snooze",
+        "Time, Weather, Pixel Pets, Pomodoro, Countdown, and Stopwatch"
+      ],
+      "show_hardware_buttons": false
+    }
+  ]
+}

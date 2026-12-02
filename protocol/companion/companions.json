@@ -1,0 +1,78 @@
+{
+  "palette": {
+    "W": "0xd1fff1",
+    "M": "0x86dfd1",
+    "S": "0x4b9d9d",
+    "E": "0x0b1725",
+    "O": "0xff9d48",
+    "Y": "0xffd47c",
+    "R": "0xe57439",
+    "P": "0xffc8d9",
+    "G": "0xec779e",
+    "L": "0x94e6a1",
+    "D": "0x50ad7c",
+    "H": "0xff83ac",
+    "C": "0xfff1d7",
+    "V": "0xc997ff",
+    "T": "0x8f5c47",
+    "B": "0x74bfdc"
+  },
+  "pets": [
+    {
+      "id": 0,
+      "key": "fish",
+      "name": "Pip",
+      "species": "Goldfish",
+      "description": "A goldfish with a golden tail",
+      "sprite": [".....YY......", "....OOOOO..Y.", "..YOOOOOOOYY.", ".OOOEOOOOOYYY", "..OOOOOOOOYY.", "...RRRORR..Y.", "......Y......"]
+    },
+    {
+      "id": 1,
+      "key": "ghost",
+      "name": "Boo",
+      "species": "Ghost",
+      "description": "A floating mint-white ghost",
+      "sprite": ["...WWW...", "..WWWWW..", ".WWWWWWW.", ".WEWWEWW.", ".WWWWWWW.", ".MWWEWWM.", ".MM.M.MM."]
+    },
+    {
+      "id": 2,
+      "key": "axolotl",
+      "name": "Mochi",
+      "species": "Axolotl",
+      "description": "A pink axolotl with rosy gills",
+      "sprite": [".G.......G.", "..GPPPPPG..", "G.PPPPPPP.G", ".GPEPPPEPG.", "G.PGPEPGP.G", "...PPPPP...", "..P.....P.."]
+    },
+    {
+      "id": 3,
+      "key": "dinosaur",
+      "name": "Sprout",
+      "species": "Dinosaur",
+      "description": "A green dinosaur with tiny feet",
+      "sprite": ["............", "......LLLLL.", ".....LLLELLL", ".....LLLLLLL", "L...DLLLL...", "LL.DLLLLLL..", ".LLLLLYL....", "...LL.LL...."]
+    },
+    {
+      "id": 4,
+      "key": "turtle",
+      "name": "Pebble",
+      "species": "Turtle",
+      "description": "A gentle turtle with a patterned shell",
+      "sprite": ["..............", "....LLLL......", "...LDLLDL.....", "..LDDLDDDL.LL.", "..LDLLLDLL.LEL", ".LLLLLLLLLLLL.", "...L....L.....", "..LL...LL....."]
+    },
+    {
+      "id": 5,
+      "key": "octopus",
+      "name": "Inky",
+      "species": "Octopus",
+      "description": "A lavender octopus with waving arms",
+      "sprite": ["....VVVV......", "...VVVVVV.....", "..VVVVVVVV....", "..VCEVVCEV....", "..VVVVVVVV....", "...VVVVVV.....", "..VV.VV.VV....", ".VV..VV..VV..."]
+    },
+    {
+      "id": 6,
+      "key": "redPanda",
+      "name": "Maple",
+      "species": "Red panda",
+      "description": "A red panda with cream cheeks and a striped tail",
+      "sprite": [".O...O........", ".OCCCO........", "OOOOOOO.......", "OCECECO....OO.", "OCCYCCO...OYY.", ".OOOOO...YYOO.", ".TTTTT.OOYY...", ".TT.TT.OO....."]
+    }
+  ]
+}

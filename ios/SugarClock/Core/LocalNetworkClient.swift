@@ -44,7 +44,7 @@ public struct URLSessionLocalHTTP: LocalHTTP {
 /// The clock's eFuse identity, derived the same way the firmware's Bluetooth
 /// hello derives it, so one saved clock can be reached over either link.
 public enum LocalClockIdentity {
-    private static let localOnlyPrefix = "5C0C1000-0000-4000-8000-"
+    private static let localOnlyPrefix = CompanionSpec.ProtocolConstants.localOnlyUUIDPrefix
 
     /// `ESP.getEfuseMac()` holds the MAC little-endian; `%012llX` therefore
     /// prints its bytes in reverse order of the colon-separated station MAC.
@@ -54,6 +54,23 @@ public enum LocalClockIdentity {
         return parts.reversed().joined().uppercased()
     }
     public static func name(for identity: String) -> String { "SugarClock-" + identity.prefix(6) }
+    /// Trims whitespace and clips on a character boundary so UTF-8 length fits firmware NVS storage.
+    public static func normalizedDeviceName(_ raw: String?, maxBytes: Int = 47) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxBytes > 0 else { return nil }
+        if trimmed.utf8.count <= maxBytes { return trimmed }
+        var clipped = ""
+        var bytes = 0
+        for ch in trimmed {
+            let count = String(ch).utf8.count
+            if bytes + count > maxBytes { break }
+            clipped.append(ch)
+            bytes += count
+        }
+        let result = clipped.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? nil : result
+    }
     /// Clocks added over Wi-Fi have no Core Bluetooth identifier. A stable
     /// synthetic one keeps navigation and saved-clock storage unchanged.
     public static func peripheralID(for identity: String) -> UUID? {
@@ -76,59 +93,40 @@ public struct LocalClockCandidate: Identifiable, Equatable, Sendable {
     public let host: String
     public let identity: String
     public let firmware: String
+    public let deviceName: String?
+    public init(host: String, identity: String, firmware: String, deviceName: String? = nil) {
+        self.host = host
+        self.identity = identity
+        self.firmware = firmware
+        self.deviceName = LocalClockIdentity.normalizedDeviceName(deviceName)
+    }
     public var id: String { identity }
     public var name: String { LocalClockIdentity.name(for: identity) }
+    public var displayName: String { deviceName ?? name }
     public var peripheralID: UUID? { LocalClockIdentity.peripheralID(for: identity) }
+    public func displayRow(savedNickname: String? = nil) -> (title: String, subtitle: String) {
+        let localName = LocalClockIdentity.normalizedDeviceName(savedNickname)
+        let title = deviceName ?? localName ?? name
+        let detail = savedNickname != nil ? "Already in My Clocks" : "Firmware \(firmware)"
+        let subtitle = title != name ? "\(name) · \(host) · \(detail)" : "\(host) · \(detail)"
+        return (title, subtitle)
+    }
 }
 
 /// Settings metadata for clocks reached over the local network. Mainline
 /// firmware has no schema endpoint, so this mirrors the firmware's own field
 /// table (config_patch.cpp) and is filtered to keys the clock actually returns.
 public enum LocalClockSchema {
-    struct Field: Sendable {
-        let key: String, type: String
-        var min: Int? = nil, max: Int? = nil, maxLength: Int? = nil
-    }
-    private static func int(_ key: String, _ min: Int, _ max: Int) -> Field { Field(key: key, type: "int", min: min, max: max) }
-    private static func bool(_ key: String) -> Field { Field(key: key, type: "bool") }
-    private static func text(_ key: String, _ length: Int) -> Field { Field(key: key, type: "text", maxLength: length) }
-    private static func secret(_ key: String, _ length: Int) -> Field { Field(key: key, type: "secret", maxLength: length) }
-    private static let colors = ["color_urgent_low", "color_low", "color_in_range", "color_high", "color_urgent_high", "color_stale", "color_clock", "color_weather"]
+    typealias Field = CompanionSpec.FieldSpec
+    private static let colors = CompanionSpec.colorKeys
 
     // Wi-Fi uses its own trial flow and libre_patient_id requires the web
     // page's person picker, so neither is offered as an ordinary setting.
-    static let all: [Field] = [
-        bool("glucose_enabled"), int("data_source", 0, 3), secret("server_url", 255), secret("auth_token", 255),
-        text("dexcom_username", 63), secret("dexcom_password", 63), bool("dexcom_us"),
-        secret("libre_email", 63), secret("libre_password", 63),
-        int("ambient_style", 0, 2), bool("ambient_use_glucose_colors"), bool("glucose_only_when_low"),
-        int("poll_interval", 15, 3600), int("brightness", 1, 255), bool("auto_brightness"), bool("show_delta"), bool("use_mmol"),
-        int("thresh_urgent_low", 20, 600), int("thresh_low", 20, 600), int("thresh_high", 20, 600), int("thresh_urgent_high", 20, 600),
-        text("timezone", 63), bool("use_24h"), bool("time_display_enabled"), int("default_mode", 0, 3),
-        bool("ambient_enabled"), int("ambient_character", 0, 6), bool("ambient_seasonal"),
-        bool("alert_enabled"), int("alert_mode", 0, 2), int("alert_low", 20, 600), int("alert_high", 20, 600), int("alert_snooze_min", 1, 120),
-        int("alarm_hz", 200, 8000), int("alarm_style", 0, 4),
-    ] + colors.map { int($0, 0, 16_777_215) } + [
-        bool("night_mode_enabled"), int("night_start_hour", 0, 23), int("night_end_hour", 0, 23), int("night_brightness", 1, 255),
-        int("stale_timeout_min", 5, 60),
-        bool("weather_enabled"), secret("weather_api_key", 47), text("weather_city", 63), bool("weather_use_f"), int("weather_poll_min", 5, 60),
-        bool("date_on_time_screen"), int("date_format", 0, 2),
-        bool("timer_enabled"), int("timer_work_min", 1, 120), int("timer_break_min", 1, 60), int("timer_long_break_min", 1, 60),
-        int("timer_sessions", 1, 12), bool("timer_buzzer"), bool("stopwatch_enabled"),
-        bool("notify_enabled"), int("notify_default_duration", 5, 600), bool("notify_allow_buzzer"),
-        bool("sysmon_enabled"), text("sysmon_label", 7), int("sysmon_display_mode", 0, 1), int("sysmon_warn_pct", 0, 100), int("sysmon_crit_pct", 0, 100),
-        bool("auto_cycle_enabled"), int("auto_cycle_sec", 3, 300),
-        bool("auto_update_enabled"), int("auto_update_hour", 0, 23),
-        bool("countdown_enabled"), text("countdown_name", 15), int("countdown_target", 0, 2_147_483_647),
-    ]
+    static let all: [Field] = CompanionSpec.fields
     private static let byKey = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
     // The dedicated Wi-Fi trial editor needs these readback values, but they
     // must never enter the ordinary settings schema or settings.patch route.
-    private static let wifiMetadata: [Field] = [
-        text("wifi_ssid", 32), secret("wifi_password", 63), int("wifi_security", 0, 1),
-        int("wifi_eap_method", 0, 1), text("wifi_identity", 63), secret("wifi_eap_password", 63),
-        text("wifi_anon_identity", 63), bool("wifi_validate_ca"),
-    ]
+    private static let wifiMetadata: [Field] = CompanionSpec.wifiMetadata
 
     private static func supported(_ field: Field, by config: [String: Any]) -> Bool {
         config[field.key] != nil || config["has_" + field.key] != nil
@@ -298,9 +296,13 @@ public enum LocalClockSchema {
         let identity = try await verifyIdentity()
         let status = try await get("/api/status")
         guard let firmware = status["firmware_version"] as? String, !firmware.isEmpty else { throw ClockError.malformed }
-        return ["device_id": identity, "name": LocalClockIdentity.name(for: identity), "firmware": firmware,
-                "hardware": status["hardware"] as? String ?? "ulanzi-tc001-esp32-4mb",
-                "capabilities": Self.capabilities, "max_message": Frame.maximum, "transport": "wifi", "host": host]
+        var greeting: [String: Any] = ["device_id": identity, "name": LocalClockIdentity.name(for: identity), "firmware": firmware,
+                                       "hardware": status["hardware"] as? String ?? "ulanzi-tc001-esp32-4mb",
+                                       "capabilities": Self.capabilities, "max_message": Frame.maximum, "transport": "wifi", "host": host]
+        if let deviceName = LocalClockIdentity.normalizedDeviceName(status["device_name"] as? String) {
+            greeting["device_name"] = deviceName
+        }
+        return greeting
     }
     private func settings() async throws -> (values: [String: Any], saved: Bool, durabilityReported: Bool) {
         let config = try await get("/api/config")
@@ -511,7 +513,8 @@ public enum LocalClockSchema {
               status["glucose"] != nil || (status["hardware"] as? String)?.hasPrefix("ulanzi-tc001") == true,
               let debug = await get("/api/debug", timeout: 4), let mac = debug["mac"] as? String,
               let identity = LocalClockIdentity.identity(fromMAC: mac) else { return nil }
-        return LocalClockCandidate(host: host, identity: identity, firmware: firmware)
+        let deviceName = LocalClockIdentity.normalizedDeviceName(status["device_name"] as? String)
+        return LocalClockCandidate(host: host, identity: identity, firmware: firmware, deviceName: deviceName)
     }
 }
 

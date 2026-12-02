@@ -193,30 +193,7 @@ import SwiftUI
     }
 
     static func friendlyMode(_ raw: String) -> String {
-        let map: [String: String] = [
-            "GLUCOSE": "Blood Sugar",
-            "TREND": "Trend",
-            "TIME": "Clock",
-            "DATE": "Date",
-            "WEATHER": "Weather",
-            "AMBIENT_CREATURE": "Display Pet",
-            "AMBIENT_FISH": "Display Pet",
-            "TIMER": "Pomodoro",
-            "STOPWATCH": "Stopwatch",
-            "SYSMON": "System Monitor",
-            "COUNTDOWN": "Countdown",
-            "NOTIFY": "Notification",
-            "MESSAGE": "Message",
-            "CONNECTION_INFO": "Connection",
-            "STALE": "Stale Reading",
-            "NO_DATA": "Waiting for Data",
-            "NO_WIFI": "No Wi-Fi",
-            "NO_CFG": "Setup Needed",
-            "NET_LIMITED": "Limited Network",
-            "SETUP_AP": "Setup Mode",
-            "BOOT": "Starting Up",
-        ]
-        return map[raw] ?? raw.replacingOccurrences(of: "_", with: " ").capitalized
+        CompanionSpec.friendlyDisplayModes[raw] ?? raw.replacingOccurrences(of: "_", with: " ").capitalized
     }
 }
 

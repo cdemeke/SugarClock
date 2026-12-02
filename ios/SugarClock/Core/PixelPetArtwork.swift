@@ -6,33 +6,13 @@ import Foundation
 enum PixelPetArtwork:Int,CaseIterable,Identifiable {
     case fish=0,ghost=1,axolotl=2,dinosaur=3,turtle=4,octopus=5,redPanda=6
     var id:Int {rawValue}
-    var name:String {["Pip","Boo","Mochi","Sprout","Pebble","Inky","Maple"][rawValue]}
-    var species:String {["Goldfish","Ghost","Axolotl","Dinosaur","Turtle","Octopus","Red panda"][rawValue]}
-    var description:String {[
-        "A goldfish with a golden tail", "A floating mint-white ghost",
-        "A pink axolotl with rosy gills", "A green dinosaur with tiny feet",
-        "A gentle turtle with a patterned shell", "A lavender octopus with waving arms",
-        "A red panda with cream cheeks and a striped tail"
-    ][rawValue]}
+    private var spec:CompanionSpec.PetSpec {CompanionSpec.pets[rawValue]}
+    var name:String {spec.name}
+    var species:String {spec.species}
+    var description:String {spec.description}
+    private var sprite:[String] {spec.sprite}
 
-    private var sprite:[String] {
-        switch self {
-        case .fish:return [".....YY......","....OOOOO..Y.","..YOOOOOOOYY.",".OOOEOOOOOYYY","..OOOOOOOOYY.","...RRRORR..Y.","......Y......"]
-        case .ghost:return ["...WWW...","..WWWWW..",".WWWWWWW.",".WEWWEWW.",".WWWWWWW.",".MWWEWWM.",".MM.M.MM."]
-        case .axolotl:return [".G.......G.","..GPPPPPG..","G.PPPPPPP.G",".GPEPPPEPG.","G.PGPEPGP.G","...PPPPP...","..P.....P.."]
-        case .dinosaur:return ["............","......LLLLL.",".....LLLELLL",".....LLLLLLL","L...DLLLL...","LL.DLLLLLL..",".LLLLLYL....","...LL.LL...."]
-        case .turtle:return ["..............","....LLLL......","...LDLLDL.....","..LDDLDDDL.LL.","..LDLLLDLL.LEL",".LLLLLLLLLLLL.","...L....L.....","..LL...LL....."]
-        case .octopus:return ["....VVVV......","...VVVVVV.....","..VVVVVVVV....","..VCEVVCEV....","..VVVVVVVV....","...VVVVVV.....","..VV.VV.VV....",".VV..VV..VV..."]
-        case .redPanda:return [".O...O........",".OCCCO........","OOOOOOO.......","OCECECO....OO.","OCCYCCO...OYY.",".OOOOO...YYOO.",".TTTTT.OOYY...",".TT.TT.OO....."]
-        }
-    }
-
-    static let palette:[Character:UInt32] = [
-        "W":0xd1fff1,"M":0x86dfd1,"S":0x4b9d9d,"E":0x0b1725,
-        "O":0xff9d48,"Y":0xffd47c,"R":0xe57439,"P":0xffc8d9,
-        "G":0xec779e,"L":0x94e6a1,"D":0x50ad7c,"H":0xff83ac,
-        "C":0xfff1d7,"V":0xc997ff,"T":0x8f5c47,"B":0x74bfdc
-    ]
+    static let palette:[Character:UInt32] = CompanionSpec.petPalette
 
     /// A nil frame gives the calm static pose for Reduce Motion. Animated frames
     /// advance at the clock's 100 ms frame cadence, including short happy bursts.

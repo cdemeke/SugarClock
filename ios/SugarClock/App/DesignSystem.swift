@@ -14,27 +14,30 @@ enum SugarTheme {
         })
     }
 
-    // Core canvas & surface palette (matches onboarding-redesign-v2)
-    static let background = adaptive(0xFFFFFF, 0x0F1117)
-    static let surface = adaptive(0xF2F6F3, 0x1A211D)
-    static let card = adaptive(0xFFFFFF, 0x222B26)
-    static let input = adaptive(0xF2F6F3, 0x1A211D)
-    static let border = adaptive(0xDCE5DF, 0x2B3530)
-    static let accent = adaptive(0x188A4A, 0x39D97A)
-    static let accentTint = adaptive(0xE4F4EA, 0x163222)
-    static let text = adaptive(0x101814, 0xEFF4F1)
-    static let secondary = adaptive(0x5B6B62, 0x99ABA0)
-    static let buttonText = adaptive(0xFFFFFF, 0x0B1E13)
+    // Core canvas & surface palette (generated from protocol/companion/design_tokens.json)
+    static let background = adaptive(CompanionSpec.DesignTokens.background.light, CompanionSpec.DesignTokens.background.dark)
+    static let surface = adaptive(CompanionSpec.DesignTokens.surface.light, CompanionSpec.DesignTokens.surface.dark)
+    static let card = adaptive(CompanionSpec.DesignTokens.card.light, CompanionSpec.DesignTokens.card.dark)
+    static let input = adaptive(CompanionSpec.DesignTokens.input.light, CompanionSpec.DesignTokens.input.dark)
+    static let border = adaptive(CompanionSpec.DesignTokens.border.light, CompanionSpec.DesignTokens.border.dark)
+    static let accent = adaptive(CompanionSpec.DesignTokens.accent.light, CompanionSpec.DesignTokens.accent.dark)
+    static let accentTint = adaptive(CompanionSpec.DesignTokens.accentTint.light, CompanionSpec.DesignTokens.accentTint.dark)
+    static let text = adaptive(CompanionSpec.DesignTokens.text.light, CompanionSpec.DesignTokens.text.dark)
+    static let secondary = adaptive(CompanionSpec.DesignTokens.secondary.light, CompanionSpec.DesignTokens.secondary.dark)
+    static let buttonText = adaptive(CompanionSpec.DesignTokens.buttonText.light, CompanionSpec.DesignTokens.buttonText.dark)
 
     // Hero & hardware accent colors
-    static let heroGreen = Color(red: 0.133, green: 0.643, blue: 0.365)      // #22A45D
-    static let heroGreenSoft = Color(red: 0.239, green: 0.718, blue: 0.443)  // #3DB771
-    static let heroNight = Color(red: 0.055, green: 0.153, blue: 0.106)      // #0E271B
-    static let heroNightSoft = Color(red: 0.086, green: 0.227, blue: 0.157)  // #163A28
-    static let ledBody = Color(red: 0.067, green: 0.082, blue: 0.075)        // #111513
-    static let ledMint = Color(red: 0.424, green: 0.969, blue: 0.627)        // #6CF7A0
-    static let dangerTint = adaptive(0xFDECEC, 0x361B1B)
-    static let warningTint = adaptive(0xFEF4E5, 0x332714)
+    static func fixed(_ hex: UInt32) -> Color {
+        Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+    static let heroGreen = fixed(CompanionSpec.DesignTokens.heroGreen)
+    static let heroGreenSoft = fixed(CompanionSpec.DesignTokens.heroGreenSoft)
+    static let heroNight = fixed(CompanionSpec.DesignTokens.heroNight)
+    static let heroNightSoft = fixed(CompanionSpec.DesignTokens.heroNightSoft)
+    static let ledBody = fixed(CompanionSpec.DesignTokens.ledBody)
+    static let ledMint = fixed(CompanionSpec.DesignTokens.ledMint)
+    static let dangerTint = adaptive(CompanionSpec.DesignTokens.dangerTint.light, CompanionSpec.DesignTokens.dangerTint.dark)
+    static let warningTint = adaptive(CompanionSpec.DesignTokens.warningTint.light, CompanionSpec.DesignTokens.warningTint.dark)
 }
 
 /// Shared curved bottom arc matching the v2 onboarding hero headers.

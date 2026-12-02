@@ -7,29 +7,9 @@ struct ClockTimeZone:Identifiable {
     let posix:String
     let observesDaylightSaving:Bool
     var id:String {posix}
-    static let choices:[ClockTimeZone]=[
-        .init(name:"Eastern · New York",posix:"EST5EDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Central · Chicago",posix:"CST6CDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Mountain · Denver",posix:"MST7MDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Pacific · Los Angeles",posix:"PST8PDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Alaska · Anchorage",posix:"AKST9AKDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Hawaii · Honolulu",posix:"HST10",observesDaylightSaving:false),
-        .init(name:"Arizona · Phoenix",posix:"MST7",observesDaylightSaving:false),
-        .init(name:"Atlantic · Halifax",posix:"AST4ADT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Brazil · São Paulo",posix:"<-03>3",observesDaylightSaving:false),
-        .init(name:"Greenwich Mean Time · GMT",posix:"GMT0",observesDaylightSaving:false),
-        .init(name:"Coordinated Universal Time · UTC",posix:"UTC0",observesDaylightSaving:false),
-        .init(name:"United Kingdom · London",posix:"GMT0BST,M3.5.0/1,M10.5.0",observesDaylightSaving:true),
-        .init(name:"Central Europe · Paris",posix:"CET-1CEST,M3.5.0,M10.5.0/3",observesDaylightSaving:true),
-        .init(name:"Eastern Europe · Athens",posix:"EET-2EEST,M3.5.0/3,M10.5.0/4",observesDaylightSaving:true),
-        .init(name:"East Africa · Addis Ababa",posix:"EAT-3",observesDaylightSaving:false),
-        .init(name:"Gulf · Dubai",posix:"<+04>-4",observesDaylightSaving:false),
-        .init(name:"India · Kolkata",posix:"IST-5:30",observesDaylightSaving:false),
-        .init(name:"China · Shanghai",posix:"CST-8",observesDaylightSaving:false),
-        .init(name:"Japan · Tokyo",posix:"JST-9",observesDaylightSaving:false),
-        .init(name:"Australia · Sydney",posix:"AEST-10AEDT,M10.1.0,M4.1.0/3",observesDaylightSaving:true),
-        .init(name:"New Zealand · Auckland",posix:"NZST-12NZDT,M9.5.0,M4.1.0/3",observesDaylightSaving:true)
-    ]
+    static let choices:[ClockTimeZone]=CompanionSpec.timeZones.map {
+        .init(name:$0.name,posix:$0.posix,observesDaylightSaving:$0.observesDaylightSaving)
+    }
     static func matching(_ value:String)->ClockTimeZone? {
         if let exact=choices.first(where:{$0.posix==value}) {return exact}
         // Explicit 02:00 transition times and an optional positive offset sign
@@ -45,36 +25,7 @@ struct ClockTimeZone:Identifiable {
     /// bogus DST rules), and returns `nil` for unknown DST-observing zones so
     /// callers can preserve the clock's existing setting instead of guessing.
     static func forPhoneTimeZone(_ timeZone:TimeZone = .current)->ClockTimeZone? {
-        let ianaToPosix:[String:String]=[
-            "America/New_York":"EST5EDT,M3.2.0,M11.1.0","America/Detroit":"EST5EDT,M3.2.0,M11.1.0",
-            "America/Toronto":"EST5EDT,M3.2.0,M11.1.0","America/Indiana/Indianapolis":"EST5EDT,M3.2.0,M11.1.0",
-            "America/Chicago":"CST6CDT,M3.2.0,M11.1.0","America/Winnipeg":"CST6CDT,M3.2.0,M11.1.0",
-            "America/Denver":"MST7MDT,M3.2.0,M11.1.0","America/Edmonton":"MST7MDT,M3.2.0,M11.1.0",
-            "America/Phoenix":"MST7",
-            "America/Los_Angeles":"PST8PDT,M3.2.0,M11.1.0","America/Vancouver":"PST8PDT,M3.2.0,M11.1.0",
-            "America/Anchorage":"AKST9AKDT,M3.2.0,M11.1.0",
-            "America/Halifax":"AST4ADT,M3.2.0,M11.1.0",
-            "America/Sao_Paulo":"<-03>3","America/Argentina/Buenos_Aires":"<-03>3",
-            "Pacific/Honolulu":"HST10",
-            "Europe/London":"GMT0BST,M3.5.0/1,M10.5.0","Europe/Dublin":"GMT0BST,M3.5.0/1,M10.5.0",
-            "Europe/Paris":"CET-1CEST,M3.5.0,M10.5.0/3","Europe/Berlin":"CET-1CEST,M3.5.0,M10.5.0/3",
-            "Europe/Madrid":"CET-1CEST,M3.5.0,M10.5.0/3","Europe/Rome":"CET-1CEST,M3.5.0,M10.5.0/3",
-            "Europe/Amsterdam":"CET-1CEST,M3.5.0,M10.5.0/3","Europe/Zurich":"CET-1CEST,M3.5.0,M10.5.0/3",
-            "Europe/Brussels":"CET-1CEST,M3.5.0,M10.5.0/3","Europe/Vienna":"CET-1CEST,M3.5.0,M10.5.0/3",
-            "Europe/Stockholm":"CET-1CEST,M3.5.0,M10.5.0/3","Europe/Warsaw":"CET-1CEST,M3.5.0,M10.5.0/3",
-            "Europe/Athens":"EET-2EEST,M3.5.0/3,M10.5.0/4","Europe/Helsinki":"EET-2EEST,M3.5.0/3,M10.5.0/4",
-            "Europe/Bucharest":"EET-2EEST,M3.5.0/3,M10.5.0/4","Europe/Sofia":"EET-2EEST,M3.5.0/3,M10.5.0/4",
-            "Africa/Addis_Ababa":"EAT-3","Africa/Nairobi":"EAT-3",
-            "Asia/Dubai":"<+04>-4","Asia/Muscat":"<+04>-4",
-            "Asia/Kolkata":"IST-5:30","Asia/Calcutta":"IST-5:30",
-            "Asia/Shanghai":"CST-8","Asia/Hong_Kong":"CST-8","Asia/Singapore":"CST-8","Asia/Taipei":"CST-8","Australia/Perth":"CST-8",
-            "Asia/Tokyo":"JST-9","Asia/Seoul":"JST-9",
-            "Australia/Sydney":"AEST-10AEDT,M10.1.0,M4.1.0/3","Australia/Melbourne":"AEST-10AEDT,M10.1.0,M4.1.0/3",
-            "Australia/Hobart":"AEST-10AEDT,M10.1.0,M4.1.0/3","Australia/Canberra":"AEST-10AEDT,M10.1.0,M4.1.0/3",
-            "Pacific/Auckland":"NZST-12NZDT,M9.5.0,M4.1.0/3",
-            "UTC":"UTC0","GMT":"GMT0","Etc/UTC":"UTC0","Etc/GMT":"GMT0"
-        ]
-        if let posix=ianaToPosix[timeZone.identifier],let match=choices.first(where:{$0.posix==posix}) {
+        if let posix=CompanionSpec.ianaToPosix[timeZone.identifier],let match=choices.first(where:{$0.posix==posix}) {
             return match
         }
         // Determine standard (non-DST) UTC offset reliably across both hemispheres.
@@ -87,11 +38,7 @@ struct ClockTimeZone:Identifiable {
         let hasDST=timeZone.nextDaylightSavingTimeTransition != nil
         if !hasDST {
             // Prefer a named non-DST choice when the offset matches exactly.
-            let fixedByOffset:[Int:String]=[
-                -36000:"HST10",-25200:"MST7",-10800:"<-03>3",0:"UTC0",
-                10800:"EAT-3",14400:"<+04>-4",19800:"IST-5:30",28800:"CST-8",32400:"JST-9"
-            ]
-            if let posix=fixedByOffset[standardOffset],let match=choices.first(where:{$0.posix==posix}) {
+            if let posix=CompanionSpec.fixedOffsetToPosix[standardOffset],let match=choices.first(where:{$0.posix==posix}) {
                 return match
             }
             return fixedOffsetRule(secondsFromGMT:standardOffset,identifier:timeZone.identifier)

@@ -510,6 +510,7 @@ struct ClockDetailsView: View {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             model.renameSelected(trimmed)
+            Task { await model.syncSelectedDeviceName() }
         }
         renaming = false
         renameFocused = false
@@ -1363,66 +1364,7 @@ struct DiagnosticsView: View {
 // MARK: - Generic SettingsPage & DraftField (for SettingEditor from All Settings)
 
 func label(_ key: String) -> String {
-    [
-        "weather_enabled": "Enabled",
-        "weather_city": "Location",
-        "weather_api_key": "OpenWeather API key",
-        "weather_use_f": "Use Fahrenheit",
-        "weather_poll_min": "Refresh interval (minutes)",
-        "timer_enabled": "Enabled",
-        "timer_work_min": "Focus (minutes)",
-        "timer_break_min": "Short break (minutes)",
-        "timer_long_break_min": "Long break (minutes)",
-        "timer_sessions": "Sessions before a long break",
-        "timer_buzzer": "Sound",
-        "stopwatch_enabled": "Enabled",
-        "countdown_enabled": "Enabled",
-        "countdown_name": "Event name",
-        "countdown_target": "Event date and time",
-        "sysmon_enabled": "Enabled",
-        "sysmon_label": "Label",
-        "sysmon_display_mode": "Display style",
-        "sysmon_warn_pct": "Warning (%)",
-        "sysmon_crit_pct": "Critical (%)",
-        "glucose_enabled": "Blood sugar readings",
-        "timezone": "Time zone",
-        "use_24h": "24-hour time",
-        "date_on_time_screen": "Show date",
-        "date_format": "Date format",
-        "ambient_enabled": "Enabled",
-        "ambient_seasonal": "Holiday outfits",
-        "alert_enabled": "Enabled",
-        "alert_mode": "Alarm for",
-        "alarm_style": "Alarm sound",
-        "alarm_hz": "Alarm pitch",
-        "time_display_enabled": "Enabled",
-        "auto_cycle_enabled": "Rotate between screens",
-        "auto_cycle_sec": "Seconds per screen",
-        "alert_low": "Low below",
-        "alert_high": "High above",
-        "alert_snooze_min": "Snooze (minutes)",
-        "use_mmol": "Use mmol/L",
-        "data_source": "Source",
-        "auto_update_hour": "Install time",
-        "auto_update_enabled": "Update automatically",
-        "dexcom_us": "Dexcom US server",
-        "libre_email": "LibreLinkUp email",
-        "libre_password": "LibreLinkUp password",
-        "server_url": "Nightscout address",
-        "auth_token": "Nightscout token",
-        "ambient_creature": "Pixel Pet",
-        "ambient_character": "Pixel Pet",
-        "default_mode": "Default view",
-        "wifi_security": "Wi-Fi security",
-        "poll_interval": "Check every (seconds)",
-        "stale_timeout_min": "Stale timeout (minutes)",
-        "show_delta": "Show change (delta)",
-        "auto_brightness": "Auto brightness",
-        "thresh_urgent_low": "Urgent low",
-        "thresh_low": "Low",
-        "thresh_high": "High",
-        "thresh_urgent_high": "Urgent high"
-    ][key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
+    CompanionSpec.fieldLabels[key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
 }
 
 struct SettingsPage: View {
