@@ -1,8 +1,10 @@
 package com.sugarclock.companion.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -15,7 +17,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 private class StubLocalHTTP(
-    private val handler: (LocalHttpRequest) -> LocalHttpResponse,
+    private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
 ) : LocalHTTP {
     val requests = ArrayList<LocalHttpRequest>()
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
@@ -377,5 +379,90 @@ class LocalNetworkAndCoordinatorTests {
             val encoded = com.sugarclock.companion.ui.AppRoute.encode(route)
             assertEquals(route, com.sugarclock.companion.ui.AppRoute.decode(encoded))
         }
+    }
+
+    @Test
+    fun completingEarlierDeviceNameSavePreservesNewerQueuedRename() = runTest {
+        var clockDeviceName = "Kitchen"
+        val saveStarted = CompletableDeferred<Unit>()
+        val releaseSave = CompletableDeferred<Unit>()
+        val http = StubLocalHTTP { req ->
+            val path = req.url.substringAfter("192.168.1.82")
+            when {
+                req.method == "POST" && path == "/api/config" -> {
+                    val body = JsonCodec.decodeObject(req.body!!.toString(Charsets.UTF_8))
+                    saveStarted.complete(Unit)
+                    releaseSave.await()
+                    (body["device_name"] as? String)?.let { clockDeviceName = it }
+                    LocalHttpResponse(200, """{"ok":true}""".toByteArray())
+                }
+                path == "/api/debug" -> LocalHttpResponse(200, """{"mac":"0c:79:17:21:57:88"}""".toByteArray())
+                path == "/api/status" -> LocalHttpResponse(
+                    200,
+                    JsonCodec.encodeSorted(
+                        mapOf(
+                            "firmware_version" to "0.3.7",
+                            "device_name" to clockDeviceName,
+                            "wifi_connected" to true,
+                            "glucose" to 118,
+                            "valid" to true,
+                        )
+                    ).toByteArray(),
+                )
+                path == "/api/config" -> LocalHttpResponse(
+                    200,
+                    JsonCodec.encodeSorted(
+                        mapOf(
+                            "brightness" to 77,
+                            "device_name" to clockDeviceName,
+                            "glucose_enabled" to true,
+                            "data_source" to 2,
+                            "wifi_ssid" to "Home",
+                            "configuration_saved" to true,
+                        )
+                    ).toByteArray(),
+                )
+                path == "/api/wifi/status" -> LocalHttpResponse(
+                    200,
+                    """{"state":"connected","ssid":"Home","trial":"idle","checks":{"dns":"ok","data":"ok"}}""".toByteArray(),
+                )
+                path == "/api/ota/status" -> LocalHttpResponse(
+                    200,
+                    """{"state":"idle","progress":0,"current_version":"0.3.7","request_pending":false,"request_failed":false}""".toByteArray(),
+                )
+                else -> LocalHttpResponse(200, "{}".toByteArray())
+            }
+        }
+        val testScope = TestScope(StandardTestDispatcher(testScheduler))
+        val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf("192.168.1.82") })
+        val coordinator = ClockCoordinator(
+            transport = StubConnectionTransport(powered = false),
+            localNetwork = network,
+            preferences = MemoryPreferencesStore(),
+            localSettingsStore = MemoryLocalSettingsStore(),
+            loadSaved = false,
+            retryDelayMs = 10L,
+            scope = testScope,
+        )
+        coordinator.addLocalClock(network.discover().first())
+        assertEquals("Kitchen", coordinator.state.value.selected?.nickname)
+
+        coordinator.renameSelected("Office")
+        val firstSave = launch { coordinator.syncSelectedDeviceName() }
+        saveStarted.await()
+
+        // While "Office" is still saving, user renames again to "Bedroom"
+        coordinator.renameSelected("Bedroom")
+        assertFalse(coordinator.syncSelectedDeviceName())
+        assertEquals("Bedroom", coordinator.state.value.settingsDraft.text["device_name"])
+        assertTrue("device_name" in coordinator.state.value.settingsDraft.changed)
+
+        // First save ("Office") finishes — must NOT erase the newer queued "Bedroom" draft or nickname
+        releaseSave.complete(Unit)
+        firstSave.join()
+        assertEquals("Office", clockDeviceName)
+        assertEquals("Bedroom", coordinator.state.value.selected?.nickname)
+        assertTrue("device_name" in coordinator.state.value.settingsDraft.changed)
+        assertEquals("Bedroom", coordinator.state.value.settingsDraft.text["device_name"])
     }
 }

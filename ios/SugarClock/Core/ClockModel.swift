@@ -1158,8 +1158,14 @@ private struct EstablishedRoute:@unchecked Sendable {
             return true
         }
         if canSend {
+            let draftBeforeSave=settingsDraft.text["device_name"]
             let saved=await save(["device_name":name])
+            let currentNickname=LocalClockIdentity.normalizedDeviceName(selected?.nickname)
+            let currentDraft=settingsDraft.text["device_name"]
+            let draftStillCovered=currentDraft==draftBeforeSave ||
+                LocalClockIdentity.normalizedDeviceName(currentDraft)==name
             if saved,selected?.id==clock.id,draftClockID==clock.id,
+               currentNickname==name,draftStillCovered,
                settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
                 var next=settingsDraft
                 next.discardChange("device_name",settings:settings,fields:fields)

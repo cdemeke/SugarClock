@@ -188,6 +188,31 @@ fun SugarClockRoot(
         while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
     }
 
+    // After process death, rememberSaveable may restore a Device route (or one of
+    // its child screens) while a fresh ClockCoordinator has selected == null (when
+    // 2+ clocks are saved). Reconnect the clock named by the restored route, or
+    // return to My Clocks if that clock is no longer saved.
+    LaunchedEffect(Unit) {
+        if (isPreview || inInitialOnboarding) return@LaunchedEffect
+        val restoredDeviceId = backStack.filterIsInstance<AppRoute.Device>().lastOrNull()?.peripheralId
+        val current = coordinator.state.value
+        if (restoredDeviceId != null) {
+            if (current.selected?.peripheral != restoredDeviceId) {
+                if (current.clocks.any { it.peripheral == restoredDeviceId }) {
+                    coordinator.connect(restoredDeviceId)
+                } else {
+                    popToRoot()
+                }
+            }
+        } else {
+            val top = backStack.last()
+            val needsSelectedClock = top !is AppRoute.MyClocks && top !is AppRoute.Onboarding && top !is AppRoute.Help
+            if (needsSelectedClock && current.selected == null) {
+                popToRoot()
+            }
+        }
+    }
+
     BackHandler(enabled = backStack.size > 1) { pop() }
 
     if (inInitialOnboarding && !isPreview) {

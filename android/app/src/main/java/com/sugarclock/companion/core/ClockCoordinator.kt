@@ -1747,9 +1747,15 @@ class ClockCoordinator(
             return true
         }
         if (cur.canSend) {
+            val draftBeforeSave = cur.settingsDraft.text["device_name"]
             val saved = save(mapOf("device_name" to name))
             val latest = _state.value
+            val currentNickname = LocalClockIdentity.normalizedDeviceName(latest.selected?.nickname)
+            val currentDraft = latest.settingsDraft.text["device_name"]
+            val draftStillCovered = currentDraft == draftBeforeSave ||
+                LocalClockIdentity.normalizedDeviceName(currentDraft) == name
             if (saved && latest.selected?.id == clock.id && draftClockId == clock.id &&
+                currentNickname == name && draftStillCovered &&
                 "device_name" in latest.settingsDraft.changed && latest.canEditSettingsDraft
             ) {
                 setDraft(latest.settingsDraft.discardChange("device_name", latest.settings, latest.fields))
