@@ -500,5 +500,20 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         let rediscovered = await network.discover()
         XCTAssertEqual(rediscovered.first?.deviceName, "Office Clock")
         XCTAssertEqual(rediscovered.first?.displayRow().title, "Office Clock")
+
+        // Offline rename followed by undo must not leave the undone rename queued in settingsDraft.
+        model.stopReconnecting()
+        XCTAssertFalse(model.canSend)
+        model.renameSelected("Bedroom Clock")
+        let queuedOffline = await model.syncSelectedDeviceName()
+        XCTAssertFalse(queuedOffline)
+        XCTAssertTrue(model.settingsDraft.changed.contains("device_name"))
+        XCTAssertEqual(model.settingsDraft.text["device_name"], "Bedroom Clock")
+
+        model.renameSelected("Office Clock")
+        let undoneOffline = await model.syncSelectedDeviceName()
+        XCTAssertTrue(undoneOffline)
+        XCTAssertFalse(model.settingsDraft.changed.contains("device_name"))
+        XCTAssertEqual(model.settingsDraft.text["device_name"], "Office Clock")
     }
 }

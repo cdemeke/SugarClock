@@ -365,6 +365,9 @@ static void handle_display_frame(AsyncWebServerRequest* request) {
     }
     response->addHeader("Cache-Control", "no-store");
     response->addHeader("X-Display-Mode", engine_state_name(engine_get_state()));
+    char device_id[13];
+    snprintf(device_id, sizeof(device_id), "%012llX", ESP.getEfuseMac());
+    response->addHeader("X-Device-Id", device_id);
     request->send(response);
 }
 

@@ -1,5 +1,6 @@
 package com.sugarclock.companion
 
+import android.app.Application
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.sugarclock.companion.core.AndroidBluetoothTransport
 import com.sugarclock.companion.core.AndroidKeystoreLocalSettingsStore
 import com.sugarclock.companion.core.AndroidPreferencesStore
@@ -18,8 +21,29 @@ import com.sugarclock.companion.ui.PreviewFixture
 import com.sugarclock.companion.ui.SugarClockRoot
 import com.sugarclock.companion.ui.components.SugarClockTheme
 
+/**
+ * Retains the live [ClockCoordinator] and Bluetooth transport across Activity
+ * configuration changes (e.g., screen rotation) so active pairing, onboarding,
+ * and Wi-Fi sessions continue uninterrupted.
+ */
+class MainSessionViewModel(application: Application) : AndroidViewModel(application) {
+    val bluetoothTransport: AndroidBluetoothTransport =
+        AndroidBluetoothTransport(application, enableRadio = true)
+    val coordinator: ClockCoordinator = ClockCoordinator(
+        transport = bluetoothTransport,
+        localNetwork = LocalClockNetwork(),
+        preferences = AndroidPreferencesStore(application),
+        localSettingsStore = AndroidKeystoreLocalSettingsStore(application),
+        loadSaved = true,
+    )
+
+    override fun onCleared() {
+        coordinator.suspend()
+        bluetoothTransport.release()
+    }
+}
+
 class MainActivity : ComponentActivity() {
-    private var bluetoothTransport: AndroidBluetoothTransport? = null
     private lateinit var coordinator: ClockCoordinator
     private var previewRoute: AppRoute? = null
     private var forcedDarkMode: Boolean? = null
@@ -41,15 +65,8 @@ class MainActivity : ComponentActivity() {
             coordinator = preview.first
             previewRoute = preview.second
         } else {
-            val bt = AndroidBluetoothTransport(applicationContext, enableRadio = true)
-            bluetoothTransport = bt
-            coordinator = ClockCoordinator(
-                transport = bt,
-                localNetwork = LocalClockNetwork(),
-                preferences = AndroidPreferencesStore(applicationContext),
-                localSettingsStore = AndroidKeystoreLocalSettingsStore(applicationContext),
-                loadSaved = true,
-            )
+            val session = ViewModelProvider(this)[MainSessionViewModel::class.java]
+            coordinator = session.coordinator
         }
 
         setContent {
@@ -73,14 +90,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // Matches ForegroundSessionPhase: only disconnect on background/stop,
-        // NOT on onPause (which fires when Android shows its Bluetooth pairing dialog!).
-        if (previewRoute == null) {
+        // NOT on onPause (which fires when Android shows its Bluetooth pairing dialog)
+        // and NOT across configuration changes like screen rotation.
+        if (previewRoute == null && !isChangingConfigurations) {
             coordinator.suspend()
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        bluetoothTransport?.release()
     }
 }

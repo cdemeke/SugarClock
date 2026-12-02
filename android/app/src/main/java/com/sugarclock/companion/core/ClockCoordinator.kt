@@ -1741,10 +1741,20 @@ class ClockCoordinator(
         val name = LocalClockIdentity.normalizedDeviceName(clock.nickname) ?: return false
         if (!cur.hasField("device_name")) return false
         if (LocalClockIdentity.normalizedDeviceName(cur.settings["device_name"] as? String) == name) {
+            if (draftClockId == clock.id && "device_name" in cur.settingsDraft.changed && cur.canEditSettingsDraft) {
+                setDraft(cur.settingsDraft.discardChange("device_name", cur.settings, cur.fields))
+            }
             return true
         }
         if (cur.canSend) {
-            return save(mapOf("device_name" to name))
+            val saved = save(mapOf("device_name" to name))
+            val latest = _state.value
+            if (saved && latest.selected?.id == clock.id && draftClockId == clock.id &&
+                "device_name" in latest.settingsDraft.changed && latest.canEditSettingsDraft
+            ) {
+                setDraft(latest.settingsDraft.discardChange("device_name", latest.settings, latest.fields))
+            }
+            return saved
         }
         if (cur.canEditSettingsDraft) {
             updateDraftText(name, "device_name")

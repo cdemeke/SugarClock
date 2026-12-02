@@ -285,5 +285,97 @@ class LocalNetworkAndCoordinatorTests {
         val rediscovered = network.discover()
         assertEquals("Office Clock", rediscovered.first().normalizedDeviceName)
         assertEquals("Office Clock", rediscovered.first().displayRow().first)
+
+        // Offline rename followed by undo must not leave the undone rename queued in settingsDraft.
+        coordinator.stopReconnecting()
+        assertFalse(coordinator.state.value.canSend)
+        coordinator.renameSelected("Bedroom Clock")
+        assertFalse(coordinator.syncSelectedDeviceName())
+        assertTrue("device_name" in coordinator.state.value.settingsDraft.changed)
+        assertEquals("Bedroom Clock", coordinator.state.value.settingsDraft.text["device_name"])
+
+        coordinator.renameSelected("Office Clock")
+        assertTrue(coordinator.syncSelectedDeviceName())
+        assertFalse("device_name" in coordinator.state.value.settingsDraft.changed)
+        assertEquals("Office Clock", coordinator.state.value.settingsDraft.text["device_name"])
+    }
+
+    @Test
+    fun liveDisplayPollerVerifiesIdentityPerFrameAndRejectsAddressReassignment() = runTest {
+        val expectedId = "88572117790C"
+        val expectedFrame = ByteArray(LiveDisplayPoller.BYTE_COUNT) { 0x2A }
+        val imposterFrame = ByteArray(LiveDisplayPoller.BYTE_COUNT) { 0x7F }
+        var activeMac = "0c:79:17:21:57:88"
+        var frameHeaderId: String? = expectedId
+        var currentFrame = expectedFrame
+
+        val http = StubLocalHTTP { req ->
+            when {
+                req.url.endsWith("/api/debug") -> LocalHttpResponse(
+                    200,
+                    """{"mac":"$activeMac"}""".toByteArray(),
+                )
+                req.url.endsWith("/api/display/frame") -> {
+                    val headers = LinkedHashMap<String, String>()
+                    headers["x-display-mode"] = "GLUCOSE"
+                    headers["etag"] = "\"frame-1\""
+                    frameHeaderId?.let { headers["x-device-id"] = it }
+                    LocalHttpResponse(200, currentFrame, headers)
+                }
+                else -> LocalHttpResponse(404, ByteArray(0))
+            }
+        }
+
+        val poller = LiveDisplayPoller(scope = this, http = http)
+
+        // 1. Header-bound frame matches without needing /api/debug
+        poller.fetchOnce("192.168.1.82", expectedId)
+        assertTrue(poller.state.value.live)
+        assertTrue(poller.state.value.hasFrame)
+        assertTrue(poller.state.value.rgb.contentEquals(expectedFrame))
+        assertTrue(http.requests.none { it.url.endsWith("/api/debug") })
+
+        // 2. Different clock takes IP and returns mismatched X-Device-Id -> immediately rejected
+        frameHeaderId = "FFEEDDCCBBAA"
+        currentFrame = imposterFrame
+        poller.fetchOnce("192.168.1.82", expectedId)
+        assertFalse(poller.state.value.live)
+        assertFalse(poller.state.value.hasFrame)
+        assertFalse(poller.state.value.rgb.contentEquals(imposterFrame))
+
+        // 3. Legacy firmware (no X-Device-Id): verifies /api/debug before publishing every frame
+        frameHeaderId = null
+        activeMac = "0c:79:17:21:57:88"
+        currentFrame = expectedFrame
+        poller.fetchOnce("192.168.1.82", expectedId)
+        assertTrue(poller.state.value.live)
+        assertTrue(poller.state.value.hasFrame)
+        assertTrue(poller.state.value.rgb.contentEquals(expectedFrame))
+
+        // Immediately reassign IP on next poll (no 30s stale trust window): imposter frame must NEVER publish
+        activeMac = "aa:bb:cc:dd:ee:ff"
+        currentFrame = imposterFrame
+        poller.fetchOnce("192.168.1.82", expectedId)
+        assertFalse(poller.state.value.live)
+        assertFalse(poller.state.value.hasFrame)
+        assertFalse(poller.state.value.rgb.contentEquals(imposterFrame))
+    }
+
+    @Test
+    fun appRouteEncodingRoundTripsForConfigurationChanges() {
+        val routes = listOf(
+            com.sugarclock.companion.ui.AppRoute.MyClocks,
+            com.sugarclock.companion.ui.AppRoute.Onboarding(
+                entry = com.sugarclock.companion.ui.screens.OnboardingEntry.WELCOME,
+                embeddedWelcome = true,
+            ),
+            com.sugarclock.companion.ui.AppRoute.Device("5C0C1000-0000-4000-8000-88572117790C"),
+            com.sugarclock.companion.ui.AppRoute.BloodSugar,
+            com.sugarclock.companion.ui.AppRoute.SettingEditor("device_name"),
+        )
+        for (route in routes) {
+            val encoded = com.sugarclock.companion.ui.AppRoute.encode(route)
+            assertEquals(route, com.sugarclock.companion.ui.AppRoute.decode(encoded))
+        }
     }
 }

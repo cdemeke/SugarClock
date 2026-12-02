@@ -17,9 +17,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +84,68 @@ sealed interface AppRoute {
     data object Help : AppRoute
     data object AllSettings : AppRoute
     data class SettingEditor(val fieldKey: String) : AppRoute
+
+    companion object {
+        fun encode(route: AppRoute): String = when (route) {
+            MyClocks -> "MyClocks"
+            is Onboarding -> "Onboarding:${route.entry.name}:${route.embeddedWelcome}"
+            is Device -> "Device:${route.peripheralId}"
+            BloodSugar -> "BloodSugar"
+            Alarms -> "Alarms"
+            Time -> "Time"
+            PixelPets -> "PixelPets"
+            Weather -> "Weather"
+            Pomodoro -> "Pomodoro"
+            Stopwatch -> "Stopwatch"
+            Countdown -> "Countdown"
+            Display -> "Display"
+            ClockDetails -> "ClockDetails"
+            WiFi -> "WiFi"
+            Firmware -> "Firmware"
+            Diagnostics -> "Diagnostics"
+            Help -> "Help"
+            AllSettings -> "AllSettings"
+            is SettingEditor -> "SettingEditor:${route.fieldKey}"
+        }
+
+        fun decode(raw: String): AppRoute? = when {
+            raw == "MyClocks" -> MyClocks
+            raw.startsWith("Onboarding:") -> {
+                val parts = raw.split(':')
+                val entry = parts.getOrNull(1)?.let { runCatching { OnboardingEntry.valueOf(it) }.getOrNull() }
+                    ?: return null
+                val embedded = parts.getOrNull(2)?.toBooleanStrictOrNull() ?: false
+                Onboarding(entry = entry, embeddedWelcome = embedded)
+            }
+            raw.startsWith("Device:") -> Device(raw.removePrefix("Device:"))
+            raw == "BloodSugar" -> BloodSugar
+            raw == "Alarms" -> Alarms
+            raw == "Time" -> Time
+            raw == "PixelPets" -> PixelPets
+            raw == "Weather" -> Weather
+            raw == "Pomodoro" -> Pomodoro
+            raw == "Stopwatch" -> Stopwatch
+            raw == "Countdown" -> Countdown
+            raw == "Display" -> Display
+            raw == "ClockDetails" -> ClockDetails
+            raw == "WiFi" -> WiFi
+            raw == "Firmware" -> Firmware
+            raw == "Diagnostics" -> Diagnostics
+            raw == "Help" -> Help
+            raw == "AllSettings" -> AllSettings
+            raw.startsWith("SettingEditor:") -> SettingEditor(raw.removePrefix("SettingEditor:"))
+            else -> null
+        }
+    }
 }
+
+private val AppRouteBackStackSaver = listSaver<SnapshotStateList<AppRoute>, String>(
+    save = { list -> list.map(AppRoute::encode) },
+    restore = { saved ->
+        val restored = saved.mapNotNull(AppRoute::decode)
+        (if (restored.isEmpty()) listOf(AppRoute.MyClocks) else restored).toMutableStateList()
+    },
+)
 
 @Composable
 fun SugarClockRoot(
@@ -90,7 +154,7 @@ fun SugarClockRoot(
 ) {
     val state by coordinator.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val backStack = remember {
+    val backStack = rememberSaveable(saver = AppRouteBackStackSaver) {
         mutableStateListOf<AppRoute>().apply {
             if (initialPreviewRoute != null) {
                 add(initialPreviewRoute)
@@ -99,7 +163,7 @@ fun SugarClockRoot(
             }
         }
     }
-    var inInitialOnboarding by remember {
+    var inInitialOnboarding by rememberSaveable {
         mutableStateOf(initialPreviewRoute == null && state.clocks.isEmpty())
     }
     val isPreview = initialPreviewRoute != null

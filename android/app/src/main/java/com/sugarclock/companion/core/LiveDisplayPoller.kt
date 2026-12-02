@@ -36,8 +36,9 @@ data class LiveDisplayState(
 
 /**
  * Fetches live 32x8 RGB pixel frames from a SugarClock on the local Wi-Fi
- * (`GET /api/display/frame` with ETag caching) and periodically pins MAC identity
- * via `/api/debug` so a DHCP reassignment cannot display another clock's readings.
+ * (`GET /api/display/frame` with ETag caching) and verifies the clock's eFuse
+ * identity on every frame (`X-Device-Id` header, or `/api/debug` MAC check on
+ * older firmware) so a DHCP reassignment cannot display another clock's readings.
  */
 class LiveDisplayPoller(
     private val scope: CoroutineScope,
@@ -50,7 +51,6 @@ class LiveDisplayPoller(
     private var pollJob: Job? = null
     private var activeHost: String? = null
     private var activeIdentity: String? = null
-    private var verifiedIdentityAtMs: Long? = null
     private var consecutiveFailures = 0
     private var etag: String? = null
 
@@ -77,7 +77,6 @@ class LiveDisplayPoller(
         pollJob = null
         activeHost = null
         activeIdentity = null
-        verifiedIdentityAtMs = null
         consecutiveFailures = 0
         etag = null
         _state.value = if (clearFrame) {
@@ -137,21 +136,27 @@ class LiveDisplayPoller(
         if (resp.statusCode !in 200..299) return false
         val json = JsonCodec.decodeObjectOrNull(resp.body.toString(Charsets.UTF_8)) ?: return false
         val mac = json["mac"] as? String ?: return false
-        if (LocalClockIdentity.identityFromMAC(mac) != expectedIdentity) return false
-        verifiedIdentityAtMs = nowMs()
-        return true
+        return LocalClockIdentity.identityFromMAC(mac) == expectedIdentity.uppercase(Locale.US)
     }
 
-    private suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
-        val lastVerified = verifiedIdentityAtMs
-        if (lastVerified == null || nowMs() - lastVerified >= 30_000L) {
-            if (!verifyIdentity(host, expectedIdentity)) {
-                verifiedIdentityAtMs = null
-                etag = null
-                _state.value = _state.value.copy(live = false, hasFrame = false)
-                return 2_000L
-            }
+    /**
+     * Verifies that [resp] belongs to [expectedIdentity]. Newer firmware binds
+     * the eFuse identity directly via `X-Device-Id`; older firmware falls back
+     * to checking `/api/debug` before publishing any fetched frame or live state.
+     */
+    private suspend fun verifyFrameIdentity(
+        host: String,
+        expectedIdentity: String,
+        resp: LocalHttpResponse,
+    ): Boolean {
+        val headerId = resp.headers["x-device-id"]?.trim()?.uppercase(Locale.US)
+        if (!headerId.isNullOrEmpty()) {
+            return headerId == expectedIdentity.uppercase(Locale.US)
         }
+        return verifyIdentity(host, expectedIdentity)
+    }
+
+    internal suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
         val headers = etag?.let { mapOf("If-None-Match" to it) } ?: emptyMap()
         val resp = runCatching {
             http.send(LocalHttpRequest("GET", "http://$host/api/display/frame", headers = headers, timeoutMs = 3_000))
@@ -160,20 +165,32 @@ class LiveDisplayPoller(
             recordFailure()
             return 1_500L
         }
+        val validStatus = resp.statusCode == 204 || resp.statusCode == 304 ||
+            (resp.statusCode == 200 && resp.body.size == BYTE_COUNT)
+        if (!validStatus) {
+            recordFailure()
+            return 1_500L
+        }
+        if (!verifyFrameIdentity(host, expectedIdentity, resp)) {
+            etag = null
+            consecutiveFailures = 0
+            _state.value = _state.value.copy(live = false, hasFrame = false)
+            return 2_000L
+        }
         val modeHeader = resp.headers["x-display-mode"]
         val nextMode = if (!modeHeader.isNullOrEmpty()) friendlyMode(modeHeader) else _state.value.modeName
-        return when {
-            resp.statusCode == 204 -> {
+        return when (resp.statusCode) {
+            204 -> {
                 consecutiveFailures = 0
                 _state.value = _state.value.copy(modeName = nextMode)
                 250L
             }
-            resp.statusCode == 304 -> {
+            304 -> {
                 consecutiveFailures = 0
                 _state.value = _state.value.copy(modeName = nextMode, live = true)
                 350L
             }
-            resp.statusCode == 200 && resp.body.size == BYTE_COUNT -> {
+            else -> {
                 consecutiveFailures = 0
                 etag = resp.headers["etag"]
                 _state.value = _state.value.copy(
@@ -184,15 +201,10 @@ class LiveDisplayPoller(
                 )
                 350L
             }
-            else -> {
-                recordFailure()
-                1_500L
-            }
         }
     }
 
     private fun recordFailure() {
-        verifiedIdentityAtMs = null
         consecutiveFailures += 1
         if (consecutiveFailures >= 2) {
             etag = null

@@ -77,7 +77,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -142,6 +146,13 @@ enum class OnboardingStep {
     SAY_HI, ROOM, WIFI, SOURCE, SIGN_IN, ALARMS, DONE,
 }
 
+private val OnboardingHistorySaver = listSaver<SnapshotStateList<OnboardingStep>, String>(
+    save = { list -> list.map { it.name } },
+    restore = { names ->
+        names.mapNotNull { runCatching { OnboardingStep.valueOf(it) }.getOrNull() }.toMutableStateList()
+    },
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
@@ -162,60 +173,61 @@ fun OnboardingScreen(
     val bleStateText by coordinator.transport.stateFlow.collectAsState()
 
     val isPreview = previewStep != null
-    var screen by remember { mutableStateOf(previewStep ?: OnboardingStep.WELCOME) }
-    val history = remember { mutableStateListOf<OnboardingStep>() }
-    var showPlugHelp by remember { mutableStateOf(previewPlugHelp) }
-    var showWiFiPasswordSheet by remember { mutableStateOf(false) }
-    var showManualIPSheet by remember { mutableStateOf(false) }
+    var initializedEntry by rememberSaveable { mutableStateOf(false) }
+    var screen by rememberSaveable { mutableStateOf(previewStep ?: OnboardingStep.WELCOME) }
+    val history = rememberSaveable(saver = OnboardingHistorySaver) { mutableStateListOf<OnboardingStep>() }
+    var showPlugHelp by rememberSaveable { mutableStateOf(previewPlugHelp) }
+    var showWiFiPasswordSheet by rememberSaveable { mutableStateOf(false) }
+    var showManualIPSheet by rememberSaveable { mutableStateOf(false) }
 
-    // Discovery & pairing
-    var selectedPeripheralId by remember { mutableStateOf<String?>(null) }
-    var selectedPeripheralName by remember { mutableStateOf("SugarClock") }
+    // Discovery & pairing (non-secret state survives configuration changes)
+    var selectedPeripheralId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPeripheralName by rememberSaveable { mutableStateOf("SugarClock") }
     var localCandidates by remember { mutableStateOf<List<LocalClockCandidate>>(emptyList()) }
-    var selectedLocalId by remember { mutableStateOf<String?>(null) }
+    var selectedLocalId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchingWiFiClocks by remember { mutableStateOf(false) }
-    var manualHost by remember { mutableStateOf("") }
+    var manualHost by rememberSaveable { mutableStateOf("") }
     var manualHostError by remember { mutableStateOf("") }
     var checkingManualHost by remember { mutableStateOf(false) }
     var addingExistingClock by remember { mutableStateOf(false) }
-    var existingClockAdded by remember { mutableStateOf(false) }
-    var pairError by remember { mutableStateOf("") }
-    var pairAttempt by remember { mutableIntStateOf(0) }
+    var existingClockAdded by rememberSaveable { mutableStateOf(false) }
+    var pairError by rememberSaveable { mutableStateOf("") }
+    var pairAttempt by rememberSaveable { mutableIntStateOf(0) }
     var flashToken by remember { mutableIntStateOf(0) }
 
     // Room / naming
-    var selectedRoom by remember { mutableStateOf("Bedroom") }
-    var customRoom by remember { mutableStateOf("") }
+    var selectedRoom by rememberSaveable { mutableStateOf("Bedroom") }
+    var customRoom by rememberSaveable { mutableStateOf("") }
 
-    // Wi-Fi
+    // Wi-Fi (password stays in-memory only, never serialized into saved instance state)
     var wifiNetworks by remember { mutableStateOf<List<NearbyNetwork>>(emptyList()) }
-    var selectedSSID by remember { mutableStateOf("") }
-    var selectedNetworkOpen by remember { mutableStateOf(false) }
-    var chooseOtherNetwork by remember { mutableStateOf(false) }
-    var manualSSID by remember { mutableStateOf("") }
+    var selectedSSID by rememberSaveable { mutableStateOf("") }
+    var selectedNetworkOpen by rememberSaveable { mutableStateOf(false) }
+    var chooseOtherNetwork by rememberSaveable { mutableStateOf(false) }
+    var manualSSID by rememberSaveable { mutableStateOf("") }
     var wifiPassword by remember { mutableStateOf("") }
-    var wifiIdentity by remember { mutableStateOf("") }
-    var wifiEnterprise by remember { mutableStateOf(false) }
+    var wifiIdentity by rememberSaveable { mutableStateOf("") }
+    var wifiEnterprise by rememberSaveable { mutableStateOf(false) }
     var joiningWiFi by remember { mutableStateOf(false) }
-    var wifiError by remember { mutableStateOf("") }
+    var wifiError by rememberSaveable { mutableStateOf("") }
 
-    // Blood sugar
-    var selectedSource by remember { mutableIntStateOf(1) }
-    var dexcomUser by remember { mutableStateOf("") }
+    // Blood sugar (passwords/tokens stay in-memory only, never serialized into saved instance state)
+    var selectedSource by rememberSaveable { mutableIntStateOf(1) }
+    var dexcomUser by rememberSaveable { mutableStateOf("") }
     var dexcomPass by remember { mutableStateOf("") }
-    var dexcomUS by remember { mutableStateOf(true) }
-    var libreEmail by remember { mutableStateOf("") }
+    var dexcomUS by rememberSaveable { mutableStateOf(true) }
+    var libreEmail by rememberSaveable { mutableStateOf("") }
     var librePass by remember { mutableStateOf("") }
-    var nightscoutURL by remember { mutableStateOf("") }
+    var nightscoutURL by rememberSaveable { mutableStateOf("") }
     var nightscoutToken by remember { mutableStateOf("") }
     var connectingSource by remember { mutableStateOf(false) }
-    var sourceError by remember { mutableStateOf("") }
-    var sourceSavedPendingReading by remember { mutableStateOf(false) }
+    var sourceError by rememberSaveable { mutableStateOf("") }
+    var sourceSavedPendingReading by rememberSaveable { mutableStateOf(false) }
 
     // Alarms
-    var selectedAlarm by remember { mutableStateOf("both") }
+    var selectedAlarm by rememberSaveable { mutableStateOf("both") }
     var savingAlarms by remember { mutableStateOf(false) }
-    var alarmError by remember { mutableStateOf("") }
+    var alarmError by rememberSaveable { mutableStateOf("") }
     var playingAlarmSound by remember { mutableStateOf(false) }
     var alarmPreviewJob by remember { mutableStateOf<Job?>(null) }
     var toastText by remember { mutableStateOf<String?>(null) }
@@ -336,6 +348,22 @@ fun OnboardingScreen(
             selectedLocalId = localCandidates.first().identity
             return@LaunchedEffect
         }
+        if (initializedEntry) {
+            // Restored after a configuration change (e.g., rotation): stay on the
+            // active step and repopulate transient scan results if needed.
+            when (screen) {
+                OnboardingStep.FOUND_WIFI -> if (localCandidates.isEmpty()) searchLocalClocks()
+                OnboardingStep.WIFI -> if (wifiNetworks.isEmpty()) loadWiFiNetworks()
+                OnboardingStep.PLUG_IN, OnboardingStep.FOUND_BLUETOOTH -> {
+                    if (!coordinator.transport.needsPermissions && coordinator.transport.isPoweredOn) {
+                        coordinator.transport.scan()
+                    }
+                }
+                else -> {}
+            }
+            return@LaunchedEffect
+        }
+        initializedEntry = true
         when (entry) {
             OnboardingEntry.WELCOME -> screen = OnboardingStep.WELCOME
             OnboardingEntry.PLUG_IN -> {
@@ -374,8 +402,11 @@ fun OnboardingScreen(
     LaunchedEffect(pairAttempt) {
         if (isPreview || screen != OnboardingStep.ENTER_CODE) return@LaunchedEffect
         val id = selectedPeripheralId ?: return@LaunchedEffect
-        delay(450)
-        coordinator.connect(id)
+        val alreadyReady = coordinator.state.value.let { it.sessionReady && it.selected?.peripheral == id }
+        if (!alreadyReady) {
+            delay(450)
+            coordinator.connect(id)
+        }
         val cur = coordinator.state.value
         if (cur.sessionReady && cur.selected?.peripheral == id) {
             preloadFromClock()

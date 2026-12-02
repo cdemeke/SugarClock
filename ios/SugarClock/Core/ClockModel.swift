@@ -1150,10 +1150,22 @@ private struct EstablishedRoute:@unchecked Sendable {
               let name=LocalClockIdentity.normalizedDeviceName(clock.nickname),
               fields.contains(where:{$0["key"] as? String=="device_name"}) else {return false}
         if LocalClockIdentity.normalizedDeviceName(settings["device_name"] as? String)==name {
+            if draftClockID==clock.id,settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
             return true
         }
         if canSend {
-            return await save(["device_name":name])
+            let saved=await save(["device_name":name])
+            if saved,selected?.id==clock.id,draftClockID==clock.id,
+               settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
+            return saved
         }
         if canEditSettingsDraft {
             var next=settingsDraft

@@ -17,7 +17,6 @@ import SwiftUI
     private var pollTask: Task<Void, Never>?
     private var activeHost: String?
     private var activeIdentity: String?
-    private var verifiedIdentityAt: Date?
     private var consecutiveFailures = 0
     private var etag: String?
 
@@ -61,7 +60,6 @@ import SwiftUI
         pollTask = nil
         activeHost = nil
         activeIdentity = nil
-        verifiedIdentityAt = nil
         consecutiveFailures = 0
         etag = nil
         live = false
@@ -116,9 +114,8 @@ import SwiftUI
         _ = await fetchOnce(host: host, expectedIdentity: expectedIdentity)
     }
 
-    /// Pin the clock's eFuse identity via `/api/debug` before displaying frames
-    /// from an address, and re-verify periodically or after any fetch failure
-    /// so a DHCP reassignment cannot display another SugarClock's readings.
+    /// Pin the clock's eFuse identity via `/api/debug` for legacy firmware that
+    /// does not include `X-Device-Id` on `/api/display/frame`.
     private func verifyIdentity(host: String, expectedIdentity: String) async -> Bool {
         guard let url = URL(string: "http://\(host)/api/debug") else { return false }
         var req = URLRequest(url: url)
@@ -129,24 +126,22 @@ import SwiftUI
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let mac = json["mac"] as? String,
-              LocalClockIdentity.identity(fromMAC: mac) == expectedIdentity else {
+              LocalClockIdentity.identity(fromMAC: mac) == expectedIdentity.uppercased() else {
             return false
         }
-        verifiedIdentityAt = Date()
         return true
     }
 
-    private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
-        let needsIdentityCheck = verifiedIdentityAt.map { Date().timeIntervalSince($0) >= 30 } ?? true
-        if needsIdentityCheck {
-            guard await verifyIdentity(host: host, expectedIdentity: expectedIdentity) else {
-                verifiedIdentityAt = nil
-                live = false
-                hasFrame = false
-                etag = nil
-                return 2000
-            }
+    private func verifyFrameIdentity(host: String, expectedIdentity: String, response: HTTPURLResponse) async -> Bool {
+        if let headerID = response.value(forHTTPHeaderField: "X-Device-Id")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased(), !headerID.isEmpty {
+            return headerID == expectedIdentity.uppercased()
         }
+        return await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
+    }
+
+    private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
         guard let url = URL(string: "http://\(host)/api/display/frame") else { return 1500 }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -154,6 +149,19 @@ import SwiftUI
         do {
             let (data, response) = try await session.data(for: req)
             guard !Task.isCancelled, let http = response as? HTTPURLResponse else { return 500 }
+            let validStatus = http.statusCode == 204 || http.statusCode == 304 ||
+                (http.statusCode == 200 && data.count == Self.byteCount)
+            guard validStatus else {
+                recordFailure()
+                return 1500
+            }
+            guard await verifyFrameIdentity(host: host, expectedIdentity: expectedIdentity, response: http) else {
+                live = false
+                hasFrame = false
+                etag = nil
+                consecutiveFailures = 0
+                return 2000
+            }
             if let mode = http.value(forHTTPHeaderField: "X-Display-Mode"), !mode.isEmpty {
                 modeName = Self.friendlyMode(mode)
             }
@@ -165,16 +173,13 @@ import SwiftUI
                 consecutiveFailures = 0
                 live = true
                 return 350
-            case 200 where data.count == Self.byteCount:
+            default:
                 consecutiveFailures = 0
                 rgb = [UInt8](data)
                 etag = http.value(forHTTPHeaderField: "ETag")
                 hasFrame = true
                 live = true
                 return 350
-            default:
-                recordFailure()
-                return 1500
             }
         } catch {
             recordFailure()
@@ -184,7 +189,6 @@ import SwiftUI
 
     private func recordFailure() {
         live = false
-        verifiedIdentityAt = nil
         consecutiveFailures += 1
         if consecutiveFailures >= 2 {
             hasFrame = false
