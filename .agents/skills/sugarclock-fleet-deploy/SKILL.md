@@ -142,12 +142,12 @@ Markdown format populated from `stage_summary` (avoid dense prose paragraphs):
 
 | Stage | Status | Devices | % of Fleet | Wait / Target Date |
 | --- | --- | --- | --- | --- |
-| 1. Dev Candidate | Done / Current | 1 clock | Dev only | — |
-| 2. Canary | Current / Done / Next | <n> clocks | 10% | <wait & YYYY-MM-DD> |
-| 3. Expanded | Next / Current / Done / Pending | <n> clocks (+<delta>) | 50% | <wait & YYYY-MM-DD> |
-| 4. Full Rollout | Pending / Current | <n> clocks (+<delta>) | 100% | Monitor 3 days |
+| 1. Dev Candidate | ✅ Done / 🔵 Current | 1 clock | Dev only | — |
+| 2. Canary | 🔵 Current / ✅ Done / ⏭️ Next | <n> clocks | 10% | <wait & YYYY-MM-DD> |
+| 3. Expanded | ⏭️ Next / 🔵 Current / ✅ Done / ⬜ Pending | <n> clocks (+<delta>) | 50% | <wait & YYYY-MM-DD> |
+| 4. Full Rollout | ⬜ Pending / 🔵 Current / ✅ Done | <n> clocks (+<delta>) | 100% | Monitor 3 days |
 
-**Health Gate:** `<Gate>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
+**Health Gate:** `<🟢 Ready / ⏳ Soaking / ⏳ Waiting / 🔴 Blocked / ⏸️ Paused>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
 **Next Action (<YYYY-MM-DD>):** <one crisp sentence + exact command to advance or pause>
 ```
 
