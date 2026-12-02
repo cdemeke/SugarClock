@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SugarClock Privacy Policy</title>
+  <meta name="description"
+    content="Privacy policy for the SugarClock companion apps for Android and iOS, and compatible SugarClock LED display firmware.">
+  <link rel="canonical" href="https://sugarclock.com/privacy/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SugarClock">
+  <meta property="og:title" content="SugarClock Privacy Policy">
+  <meta property="og:description" content="How the SugarClock Android and iOS companion apps handle your settings, Bluetooth, local Wi-Fi, and clock data.">
+  <meta property="og:url" content="https://sugarclock.com/privacy/">
+  <link rel="icon" type="image/png" sizes="192x192" href="../android-chrome-192x192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Lilita+One&amp;family=Source+Sans+3:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    .privacy-wrap { width: min(848px, calc(100% - 32px)); margin: 0 auto; }
+    .privacy-nav { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; border-bottom: var(--border-thin); }
+    .privacy-brand { display: flex; align-items: center; gap: 12px; font-family: var(--font-display); font-size: 26px; text-decoration: none; color: inherit; }
+    .privacy-brand img { width: 42px; height: 42px; border-radius: 10px; }
+    .privacy-article { max-width: 760px; padding: 44px 0 80px; }
+    .privacy-eyebrow { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; }
+    .privacy-article h1 { font-family: var(--font-display); font-size: clamp(38px, 6.5vw, 60px); line-height: 1.06; color: var(--accent); text-shadow: -1px -1px 0 var(--ink), 1px -1px 0 var(--ink), -1px 1px 0 var(--ink), 1px 1px 0 var(--ink); margin: 0 0 22px; }
+    .privacy-article h2 { font-size: 26px; margin: 34px 0 12px; line-height: 1.2; }
+    .privacy-article p, .privacy-article li { color: var(--muted); line-height: 1.65; }
+    .privacy-article ul { padding-left: 22px; margin: 12px 0; }
+    .privacy-article a { text-decoration: underline; text-underline-offset: 3px; }
+    .privacy-summary { background: var(--panel); border: var(--border-thin); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px 22px; margin: 20px 0 28px; }
+    .privacy-summary p { margin: 0; color: var(--ink); }
+  </style>
+</head>
+
+<body>
+  <div class="privacy-wrap">
+    <nav class="privacy-nav">
+      <a class="privacy-brand" href="../">
+        <img src="../android-chrome-192x192.png" alt="SugarClock icon">
+        <span>SugarClock</span>
+      </a>
+      <a href="../app.html">Back to SugarClock App</a>
+    </nav>
+
+    <main class="privacy-article">
+      <p class="privacy-eyebrow">Privacy Policy · Effective December 2, 2026</p>
+      <h1>Your phone.<br>Your clock.<br>Your information.</h1>
+
+      <div class="privacy-summary">
+        <p><strong>Short version:</strong> The SugarClock companion apps for Android (<code>com.sugarclock.companion</code>) and iOS do not require an account, contain no ads or analytics SDKs, and do not collect or share personal user data with SugarClock servers. Your settings stay encrypted on your phone and are sent directly to your own SugarClock hardware over Bluetooth or local Wi-Fi.</p>
+      </div>
+
+      <h2>1. Data Stored on Your Phone</h2>
+      <p>SugarClock stores saved clock identifiers, nicknames, and configuration snapshots locally on your device so you can reconnect and edit settings easily:</p>
+      <ul>
+        <li><strong>Android:</strong> Saved settings and pending edits are encrypted on-device using Android Keystore (AES-256-GCM) with cloud backup disabled (<code>allowBackup="false"</code>).</li>
+        <li><strong>iOS:</strong> Saved settings and pending edits use device-only Keychain storage available when the phone is unlocked, without iCloud Keychain synchronization.</li>
+        <li><strong>Secrets:</strong> If you type a replacement Wi-Fi password or provider credential, it is held in encrypted local storage only until the update is sent to your clock or discarded. Normal clock status responses report whether a secret is set without returning its value.</li>
+      </ul>
+      <p>The companion apps include <strong>no advertising SDKs, no third-party analytics SDKs, and no SugarClock user accounts or sign-in</strong>. They do not read Apple HealthKit or Android Health Connect, and they do not collect, store, or transmit your GPS location.</p>
+
+      <h2>2. Permissions Used by the App</h2>
+      <ul>
+        <li><strong>Bluetooth (Nearby Devices):</strong> Used solely to discover, pair with, and transfer configuration settings to nearby SugarClock hardware. On Android 12 and newer, Bluetooth scanning declares <code>neverForLocation</code>. On Android 8–11, Android requires Location permission to scan for Bluetooth LE peripherals; SugarClock never reads, stores, or transmits location data.</li>
+        <li><strong>Local Network / Wi-Fi:</strong> Used solely to communicate directly with your SugarClock hardware on your local Wi-Fi network (for live display mirroring, settings sync, diagnostics, and firmware updates).</li>
+      </ul>
+
+      <h2>3. Between the App and Your Clock Hardware</h2>
+      <p>Bluetooth LE and local LAN Wi-Fi transfer your settings directly from your phone to your selected SugarClock device. Pairing uses an on-clock passkey and OS-managed Bluetooth bonding. Your clock stores its configuration locally so it can operate independently when the app is closed.</p>
+
+      <h2>4. From the Clock Hardware to Online Services</h2>
+      <p>Once configured, your SugarClock hardware uses its own Wi-Fi connection to connect to the services you enable, such as your chosen reading provider (Dexcom Share, FreeStyle Libre / LibreLinkUp, or Nightscout), optional weather service, signed firmware downloads, and SugarClock's firmware fleet health service.</p>
+      <p>Your provider credentials are sent directly from your clock to the provider you choose and are governed by that provider's own privacy policy. Optional hardware fleet telemetry reports a pseudonymous installation identifier, firmware version, operational state, and enabled-feature categories, and explicitly omits glucose readings, personal identifiers, provider credentials, Wi-Fi names, and custom URLs.</p>
+
+      <h2>5. Your Choices &amp; Data Deletion</h2>
+      <ul>
+        <li><strong>Discard pending edits:</strong> Remove individual or all pending edits directly inside the app's Review sheet at any time.</li>
+        <li><strong>Remove saved clocks:</strong> Deleting a clock inside the app immediately erases its locally stored encrypted settings and metadata.</li>
+        <li><strong>Uninstall or factory reset:</strong> Uninstalling the app removes local Android app data; factory-resetting your SugarClock hardware erases all stored Wi-Fi, provider credentials, and Bluetooth bonds from the clock itself.</li>
+      </ul>
+
+      <h2>6. Medical Disclaimer</h2>
+      <p>SugarClock is a companion display configuration utility. It does not measure glucose, diagnose or treat any condition, calculate insulin doses, or replace your primary glucose monitoring device, its alarms, or professional medical advice.</p>
+
+      <h2>7. Contact</h2>
+      <p>Questions or privacy requests regarding the SugarClock companion apps (<code>com.sugarclock.companion</code>) can be submitted via the <a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener">SugarClock GitHub repository</a> or the developer support contact listed on the Google Play / App Store listing for SugarClock.</p>
+    </main>
+  </div>
+</body>
+
+</html>
