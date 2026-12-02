@@ -38,10 +38,22 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 MAX_CANARY_PERCENTAGE = 25
 GRADUAL_STABLE_STAGES = (10, 50, 100)
+CANARY_SOAK_DAYS = 2
+EXPANDED_SOAK_DAYS = 2
+FULL_MONITOR_DAYS = 3
 
 
-def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
-    """Compute human-clear gradual rollout stage, health gate, and next action."""
+def _epoch_to_iso_date(epoch: int) -> str:
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).date().isoformat()
+
+
+def build_stage_summary(
+    rollout: dict[str, Any],
+    *,
+    now_epoch: int | None = None,
+    stage_started_at: int | None = None,
+) -> dict[str, Any]:
+    """Compute human-clear gradual rollout stage, soak schedule, health gate, and next action."""
     kind = rollout.get("kind")
     rollout_id = rollout.get("id")
     version = rollout.get("version") or rollout.get("release_version") or ""
@@ -54,12 +66,25 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
     boot_validated = int(outcomes.get("boot_validated") or 0)
     failed = int(outcomes.get("failed") or 0)
     rolled_back = int(outcomes.get("rolled_back") or 0)
+    current = (
+        int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        if now_epoch is None
+        else int(now_epoch)
+    )
+    created_at = int(rollout.get("created_at") or current)
+
+    recommended_wait_days: int | None = None
+    next_step_at: int | None = None
+    next_step_date: str | None = None
+    days_remaining: int | None = None
+    soak_complete: bool | None = None
 
     if kind == "candidate":
         stage = "candidate"
         stage_number = 1
         stage_label = f"Stage 1/4 · Candidate Test Clock ({target_count} targeted)"
         next_pct = None
+        recommended_wait_days = 0
         if ended:
             gate = "finished"
             next_action = "Candidate assignment ended; test clock(s) returned to the stable track."
@@ -76,14 +101,14 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
             gate = "ready_to_promote"
             next_action = (
                 f"Test clock boot validation passed ({boot_validated}/{target_count}). "
-                "Confirm on physical hardware, promote this exact candidate via release.yml, sync releases, "
-                "then start Stage 2/4 (Stable Canary at 10%)."
+                "No multi-day wait required: confirm on physical hardware, promote this exact candidate via release.yml, "
+                "sync releases, then start Stage 2/4 (Stable Canary at 10%)."
             )
         else:
             gate = "waiting_for_validation"
             next_action = (
                 f"Wait for test clock(s) to install v{version} and report boot_validated "
-                f"({boot_validated}/{target_count} validated so far)."
+                f"({boot_validated}/{target_count} validated so far; typically 5–10 minutes on check-in or immediate manual install)."
             )
     else:
         if percentage <= MAX_CANARY_PERCENTAGE:
@@ -91,16 +116,34 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
             stage_number = 2
             stage_label = f"Stage 2/4 · Stable Canary ({percentage}%)"
             next_pct = 50
+            recommended_wait_days = CANARY_SOAK_DAYS
+            anchor = stage_started_at if stage_started_at is not None else created_at
+            next_step_at = anchor + CANARY_SOAK_DAYS * 86400
         elif percentage < 100:
             stage = "stable_expanded"
             stage_number = 3
             stage_label = f"Stage 3/4 · Expanded Stable ({percentage}%)"
             next_pct = 100
+            recommended_wait_days = EXPANDED_SOAK_DAYS
+            if stage_started_at is not None:
+                next_step_at = stage_started_at + EXPANDED_SOAK_DAYS * 86400
+            else:
+                next_step_at = created_at + (CANARY_SOAK_DAYS + EXPANDED_SOAK_DAYS) * 86400
         else:
             stage = "stable_full"
             stage_number = 4
             stage_label = "Stage 4/4 · Full Stable (100%)"
             next_pct = None
+            recommended_wait_days = FULL_MONITOR_DAYS
+            if stage_started_at is not None:
+                next_step_at = stage_started_at + FULL_MONITOR_DAYS * 86400
+            else:
+                next_step_at = created_at + (CANARY_SOAK_DAYS + EXPANDED_SOAK_DAYS + FULL_MONITOR_DAYS) * 86400
+
+        next_step_date = _epoch_to_iso_date(next_step_at)
+        remaining_seconds = next_step_at - current
+        days_remaining = 0 if remaining_seconds <= 0 else (remaining_seconds + 86399) // 86400
+        soak_complete = days_remaining == 0
 
         if paused:
             gate = "paused"
@@ -116,21 +159,41 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
             )
         elif percentage >= 100:
             gate = "complete_at_100"
-            next_action = (
-                f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated; "
-                "remaining clocks update on check-in/maintenance window). Continue monitoring health."
-            )
+            if days_remaining > 0:
+                next_action = (
+                    f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated). "
+                    f"Monitor for {days_remaining} more day(s) (final health check on {next_step_date})."
+                )
+            else:
+                next_action = (
+                    f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated; "
+                    f"initial {FULL_MONITOR_DAYS}-day monitoring window complete as of {next_step_date})."
+                )
         elif boot_validated == 0:
             gate = "waiting_for_validation"
+            if days_remaining > 0:
+                next_action = (
+                    f"Hold at {percentage}% — wait {days_remaining} day(s) (until {next_step_date}) for targeted clocks "
+                    f"to pass nightly maintenance windows and report boot_validated (0/{target_count} validated so far), "
+                    f"then expand rollout #{rollout_id} to {next_pct}%."
+                )
+            else:
+                next_action = (
+                    f"Hold at {percentage}% — target date ({next_step_date}) passed, but 0/{target_count} targeted clocks "
+                    f"have reported boot_validated yet. Check deferrals/connectivity before expanding rollout #{rollout_id} to {next_pct}%."
+                )
+        elif not soak_complete:
+            gate = "soaking"
             next_action = (
-                f"Hold at {percentage}% — wait for targeted clocks to report boot_validated "
-                f"(0/{target_count} validated so far) before expanding to {next_pct}%."
+                f"{boot_validated}/{target_count} targeted clocks boot-validated with 0 failures/rollbacks. "
+                f"Wait {days_remaining} more day(s) (until {next_step_date}) to finish the {recommended_wait_days}-day soak window, "
+                f"then expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
             )
         else:
             gate = "ready_to_expand"
             next_action = (
-                f"{boot_validated}/{target_count} targeted clocks boot-validated with 0 failures/rollbacks. "
-                f"After your observation window, expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
+                f"Soak window complete (target date {next_step_date}) with {boot_validated}/{target_count} targeted clocks "
+                f"boot-validated and 0 failures/rollbacks. Ready to expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
             )
 
     return {
@@ -138,7 +201,12 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
         "stage_number": stage_number,
         "total_stages": 4,
         "stage_label": stage_label,
-        "recommended_ladder": ["Candidate (dev clock)", "10% Stable Canary", "50% Expanded Stable", "100% Full Stable"],
+        "recommended_ladder": [
+            "Candidate (dev clock)",
+            f"10% Stable Canary ({CANARY_SOAK_DAYS}d soak)",
+            f"50% Expanded Stable ({EXPANDED_SOAK_DAYS}d soak)",
+            f"100% Full Stable ({FULL_MONITOR_DAYS}d monitor)",
+        ],
         "percentage": percentage,
         "targeted": target_count,
         "cohort_count": cohort_count,
@@ -146,6 +214,10 @@ def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
         "failed": failed,
         "rolled_back": rolled_back,
         "gate": gate,
+        "recommended_wait_days": recommended_wait_days,
+        "days_remaining": days_remaining,
+        "soak_complete": soak_complete,
+        "recommended_next_step_date": next_step_date,
         "next_stage_percentage": next_pct,
         "next_action": next_action,
     }
@@ -397,7 +469,16 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
                     code="expansion_blocked_by_failures",
                 )
     data = client.update_rollout(rollout_id, percentage=percentage, paused=paused)
-    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
+    stage_started = (
+        int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        if percentage is not None
+        else None
+    )
+    summary = (
+        build_stage_summary(data["rollout"], stage_started_at=stage_started)
+        if isinstance(data.get("rollout"), dict)
+        else None
+    )
     return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 

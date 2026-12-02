@@ -265,7 +265,30 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertFalse(is_err, paused)
         self.assertEqual(paused["stage_summary"]["gate"], "paused")
 
-        # Verify stage_summary transitions across healthy states.
+        # Verify stage_summary soak schedule & date calculations across healthy states.
+        start_ts = 1_796_169_600  # 2026-12-02T00:00:00Z
+        soaking_canary = build_stage_summary(
+            {
+                "id": 9,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "target_count": 2,
+                "cohort_count": 20,
+                "outcomes": {"boot_validated": 2, "failed": 0, "rolled_back": 0},
+            },
+            now_epoch=start_ts + 86400,  # 1 day elapsed of 2-day canary soak
+        )
+        self.assertEqual(soaking_canary["gate"], "soaking")
+        self.assertEqual(soaking_canary["recommended_wait_days"], 2)
+        self.assertEqual(soaking_canary["days_remaining"], 1)
+        self.assertFalse(soaking_canary["soak_complete"])
+        self.assertEqual(soaking_canary["recommended_next_step_date"], "2026-12-04")
+        self.assertIn("2026-12-04", soaking_canary["next_action"])
+
         ready_canary = build_stage_summary(
             {
                 "id": 9,
@@ -274,14 +297,19 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
                 "percentage": 10,
                 "paused": False,
                 "ended_at": None,
+                "created_at": start_ts,
                 "target_count": 2,
                 "cohort_count": 20,
                 "outcomes": {"boot_validated": 2, "failed": 0, "rolled_back": 0},
-            }
+            },
+            now_epoch=start_ts + 2 * 86400,  # 2 days elapsed -> soak complete
         )
         self.assertEqual(ready_canary["gate"], "ready_to_expand")
+        self.assertEqual(ready_canary["days_remaining"], 0)
+        self.assertTrue(ready_canary["soak_complete"])
         self.assertEqual(ready_canary["next_stage_percentage"], 50)
         self.assertIn("50%", ready_canary["next_action"])
+        self.assertIn("2026-12-04", ready_canary["next_action"])
 
         ready_cand = build_stage_summary(
             {
@@ -291,12 +319,15 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
                 "percentage": 100,
                 "paused": False,
                 "ended_at": None,
+                "created_at": start_ts,
                 "target_count": 1,
                 "cohort_count": 1,
                 "outcomes": {"boot_validated": 1, "failed": 0, "rolled_back": 0},
-            }
+            },
+            now_epoch=start_ts + 600,
         )
         self.assertEqual(ready_cand["gate"], "ready_to_promote")
+        self.assertEqual(ready_cand["recommended_wait_days"], 0)
         self.assertIn("Stage 2/4", ready_cand["next_action"])
 
     def test_cli_check_reports_live_counts(self):

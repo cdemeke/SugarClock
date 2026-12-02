@@ -100,14 +100,17 @@ In Fleet, follow the **4-stage gradual rollout ladder** unless the user
 explicitly authorizes skipping a stage:
 
 1. **Stage 1/4 · Candidate (Dev test clock):** Target the allowlisted dev clock
-   only and require `boot_validated` + physical check before promotion.
+   only and require `boot_validated` + physical check before promotion (no
+   multi-day soak needed).
 2. **Stage 2/4 · Stable Canary (10%):** Start new stable rollouts at `10%` (the
    MCP server blocks starting above `25%` unless `allow_skip_canary=true` is
-   explicitly authorized).
+   explicitly authorized). **Soak 2 days** so canary clocks pass through
+   nightly maintenance windows.
 3. **Stage 3/4 · Expanded Stable (50%):** Expand only after targeted canary
    clocks report `boot_validated` with zero uninvestigated failures/rollbacks.
+   **Soak 2 days** before full rollout.
 4. **Stage 4/4 · Full Stable (100%):** Expand to `100%` after a healthy
-   observation window.
+   observation window and **monitor for 3 days**.
 
 Check current failures, rollbacks, deferred devices, and contact status before
 expanding. The MCP server blocks percentage expansion whenever `failed > 0` or
@@ -136,8 +139,8 @@ Next Action** block (using `stage_summary` from the MCP tools when available):
 
 - **Current Stage:** e.g. `Stage 2/4 · Stable Canary (10% — 15 / 149 clocks targeted)`
 - **Rollout Ladder:** show completed, current, and remaining stages (`Candidate ✓ → 10% [current] → 50% → 100%`)
-- **Health Gate:** `Ready to expand`, `Hold — waiting for boot_validated`, `Blocked — investigate failures/rollbacks`, or `Paused`, with live counts (`boot_validated`, `installing`, `deferred`, `waiting_for_contact`, `failed`, `rolled_back`)
-- **Next Action:** one concrete instruction naming what to wait for or check, and the exact next stage prompt the user can give when ready (for example: *"Once canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%`"*).
+- **Health Gate:** `Ready to expand`, `Soaking`, `Hold — waiting for boot_validated`, `Blocked — investigate failures/rollbacks`, or `Paused`, with live counts (`boot_validated`, `installing`, `deferred`, `waiting_for_contact`, `failed`, `rolled_back`)
+- **Next Step & Target Date:** state **how many days to wait** and the **exact calendar date** to check back and advance (from `stage_summary.days_remaining` and `stage_summary.recommended_next_step_date`), plus the exact next prompt the user can give (for example: *"Wait **2 days** (check back on **2026-12-04**). If canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%`"*).
 
 Inspect Clock results or device detail when explaining deferrals; do not guess
 that all deferrals have the same cause. Auto-update preference is in device
