@@ -1873,10 +1873,11 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         let before=server.requests.count
         await model.refreshAvailability()
         func status(_ name:String)->String? {model.listStatus(for:model.clocks.first {$0.nickname==name}!)?.text}
-        XCTAssertEqual(status("Office"),"Connected via Wi-Fi")
+        XCTAssertEqual(status("Office"),"Connected")
+        XCTAssertEqual(model.connectionSummary,"Connected via Wi-Fi")
         XCTAssertEqual(model.listStatus(for:model.clocks[0])?.level,.connected)
-        XCTAssertEqual(status("Kitchen"),"Available on Wi-Fi")
-        XCTAssertEqual(status("Bedroom"),"Available on Wi-Fi","The search found it at its new address")
+        XCTAssertEqual(status("Kitchen"),"Connected")
+        XCTAssertEqual(status("Bedroom"),"Connected","The search found it at its new address")
         XCTAssertEqual(model.clocks.first {$0.nickname=="Bedroom"}?.host,"192.168.1.60")
         XCTAssertEqual(status("Garage"),"Not connected")
         XCTAssertEqual(model.listStatus(for:model.clocks.first {$0.nickname=="Garage"}!)?.level,.idle)

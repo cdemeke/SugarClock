@@ -133,10 +133,13 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// The clock list's status line: the open clock's session, or whether any
     /// other clock answers on Wi-Fi. Nil before the first check.
     func listStatus(for clock:SavedClock)->(level:ConnectionStatus.Level,text:String)? {
-        if clock.id==selected?.id {return (connectionStatus.level,connectionSummary)}
+        if clock.id==selected?.id {
+            let text=(sessionReady && !updatingClock && !syncingSettings) ? "Connected" : connectionSummary
+            return (connectionStatus.level, text)
+        }
         switch availability[clock.id] {
         case .checking?:return (.connecting,"Searching…")
-        case .onWiFi?:return (.connected,"Available on Wi-Fi")
+        case .onWiFi?:return (.connected,"Connected")
         case .notFound?:return (.idle,"Not connected")
         case nil:return nil
         }
@@ -704,7 +707,8 @@ private struct EstablishedRoute:@unchecked Sendable {
         let greetedIdentity=SchemaIdentity(greeting)
         let needsStatus=status.isEmpty || greetedIdentity==nil || SchemaIdentity(hello) != greetedIdentity
         if selected?.id != identity {settings=[:];status=[:];fields=[];schemaIdentity=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil}
-        let saved=clocks.first(where:{$0.id==identity}) ?? SavedClock(id:identity,peripheral:id,nickname:greeting["name"] as? String ?? "SugarClock")
+        let clockDeviceName=LocalClockIdentity.normalizedDeviceName(greeting["device_name"] as? String)
+        let saved=clocks.first(where:{$0.id==identity}) ?? SavedClock(id:identity,peripheral:id,nickname:clockDeviceName ?? (greeting["name"] as? String) ?? "SugarClock")
         let host=link.host ?? saved.host
         selected=SavedClock(id:identity,peripheral:id,nickname:saved.nickname,host:host)
         // A saved clock found under a new peripheral ID keeps its workspace.
@@ -725,8 +729,12 @@ private struct EstablishedRoute:@unchecked Sendable {
         // A local rename can replace selected with the older library record
         // while reads await. Commit the identity/peripheral verified by this
         // attempt, retaining the latest user-chosen name without that old ID.
-        let nickname=clocks.first(where:{$0.id==identity})?.nickname
+        let existingNickname=clocks.first(where:{$0.id==identity})?.nickname
             ?? (selected?.id==identity ? selected?.nickname:nil) ?? saved.nickname
+        let reportedName=LocalClockIdentity.normalizedDeviceName(settings["device_name"] as? String) ?? clockDeviceName
+        let hasPendingRename=draftClockID==identity && settingsDraft.changed.contains("device_name")
+        let renamedDuringAdopt=existingNickname != saved.nickname
+        let nickname=(!hasPendingRename && !renamedDuringAdopt ? reportedName:nil) ?? existingNickname
         let confirmed=SavedClock(id:identity,peripheral:id,nickname:nickname,host:host)
         selected=confirmed
         if let index=clocks.firstIndex(where:{$0.id==identity}) {clocks[index]=confirmed}
@@ -735,13 +743,20 @@ private struct EstablishedRoute:@unchecked Sendable {
         remember()
         refreshLocalDraft()
     }
-    /// Keep saved clocks' Wi-Fi addresses current whenever a search sees them.
+    /// Keep saved clocks' Wi-Fi addresses (and default nicknames) current whenever a search sees them.
     func rememberLocalHosts(_ found:[LocalClockCandidate]) {
         var changed=false
         for candidate in found {
-            guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}),clocks[index].host != candidate.host else {continue}
-            clocks[index].host=candidate.host;changed=true
-            if selected?.id==candidate.identity {selected?.host=candidate.host}
+            guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}) else {continue}
+            if clocks[index].host != candidate.host {
+                clocks[index].host=candidate.host;changed=true
+                if selected?.id==candidate.identity {selected?.host=candidate.host}
+            }
+            if let deviceName=candidate.deviceName,
+               clocks[index].nickname==candidate.name || clocks[index].nickname=="SugarClock" {
+                clocks[index].nickname=deviceName;changed=true
+                if selected?.id==candidate.identity {selected?.nickname=deviceName}
+            }
         }
         if changed {remember()}
     }
@@ -831,7 +846,15 @@ private struct EstablishedRoute:@unchecked Sendable {
         settings=loaded;lastSettingsRefresh=Date();settingsDurable=response["saved"] as? Bool == true
         settingsDurabilityReported=response["durability_reported"] as? Bool ?? true
         verifyPendingSave(loaded,durable:settingsDurable,durabilityReported:settingsDurabilityReported)
-        if !reconnecting {refreshLocalDraft()}
+        if !reconnecting {
+            refreshLocalDraft()
+            if let clockID=selected?.id,
+               let reportedName=LocalClockIdentity.normalizedDeviceName(loaded["device_name"] as? String),
+               !(draftClockID==clockID && settingsDraft.changed.contains("device_name")),
+               let index=clocks.firstIndex(where:{$0.id==clockID}),clocks[index].nickname != reportedName {
+                clocks[index].nickname=reportedName;selected=clocks[index];remember()
+            }
+        }
     }
     func refresh() async throws {
         try await refreshSettings()
@@ -1116,9 +1139,46 @@ private struct EstablishedRoute:@unchecked Sendable {
         return Array(bySSID.values)
     }
     func renameSelected(_ rawName:String) {
-        let name=rawName.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !name.isEmpty,let index=clocks.firstIndex(where:{$0.id==selected?.id}) else {return}
+        guard let name=LocalClockIdentity.normalizedDeviceName(rawName),
+              let index=clocks.firstIndex(where:{$0.id==selected?.id}) else {return}
         clocks[index].nickname=name;selected=clocks[index];remember()
+    }
+    /// Persists the selected clock's nickname onto the clock when supported by firmware
+    /// so other devices discovering it over Wi-Fi display the same label.
+    @discardableResult func syncSelectedDeviceName() async -> Bool {
+        guard let clock=selected,
+              let name=LocalClockIdentity.normalizedDeviceName(clock.nickname),
+              fields.contains(where:{$0["key"] as? String=="device_name"}) else {return false}
+        if LocalClockIdentity.normalizedDeviceName(settings["device_name"] as? String)==name {
+            if draftClockID==clock.id,settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
+            return true
+        }
+        if canSend {
+            let draftBeforeSave=settingsDraft.text["device_name"]
+            let saved=await save(["device_name":name])
+            let currentNickname=LocalClockIdentity.normalizedDeviceName(selected?.nickname)
+            let currentDraft=settingsDraft.text["device_name"]
+            let draftStillCovered=currentDraft==draftBeforeSave ||
+                LocalClockIdentity.normalizedDeviceName(currentDraft)==name
+            if saved,selected?.id==clock.id,draftClockID==clock.id,
+               currentNickname==name,draftStillCovered,
+               settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
+            return saved
+        }
+        if canEditSettingsDraft {
+            var next=settingsDraft
+            next.setText(name,key:"device_name")
+            setDraft(next)
+        }
+        return false
     }
     @discardableResult func identifyClock() async -> Bool {
         guard canSend,let client else {return false}

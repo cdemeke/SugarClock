@@ -285,8 +285,9 @@ struct LocalDiscoveryView: View {
             Text("Clocks on the same Wi-Fi as this iPhone connect instantly, without pairing.")
                 .font(.subheadline).foregroundStyle(SugarTheme.secondary)
             ForEach(newClocks) { candidate in
+                let row = candidate.displayRow()
                 Button { Task { await add(candidate) } } label: {
-                    DestinationRow(title: candidate.name, subtitle: "\(candidate.host) · Firmware \(candidate.firmware)", symbol: "wifi")
+                    DestinationRow(title: row.title, subtitle: row.subtitle, symbol: "wifi")
                 }.buttonStyle(.plain).disabled(model.busy || model.updatingClock)
             }
             if network.searching {
@@ -453,7 +454,7 @@ struct TroubleshootingView: View {
             steps: [
                 "Live blood sugar from Dexcom Share, FreeStyle Libre, or Nightscout",
                 "Audible low & high alarms with one-tap middle-button snooze",
-                "Time, Weather, Pixel Pets, Pomodoro, Countdown, Stopwatch, and System Monitor"
+                "Time, Weather, Pixel Pets, Pomodoro, Countdown, and Stopwatch"
             ],
             showHardwareButtons: false
         ),

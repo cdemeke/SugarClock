@@ -352,6 +352,7 @@ struct SetupWizardView:View {
             Button("Continue") {
                 if !nickname.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                     model.renameSelected(nickname)
+                    Task { await model.syncSelectedDeviceName() }
                 }
                 step = .wifi
             }.buttonStyle(SugarButtonStyle())

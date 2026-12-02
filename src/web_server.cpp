@@ -82,6 +82,7 @@ static void handle_status(AsyncWebServerRequest* request) {
     // Glucose color info
     ConfigGuard guard;
     AppConfig& cfg = config_get();
+    doc["device_name"] = cfg.device_name;
     doc["use_mmol"] = cfg.use_mmol;
     unsigned long age = http_time_since_last_reading();
     int failures = http_get_failure_count();
@@ -285,6 +286,7 @@ static void handle_get_config(AsyncWebServerRequest* request) {
     doc["auto_cycle_sec"] = cfg.auto_cycle_sec;
     doc["auto_update_enabled"] = cfg.auto_update_enabled;
     doc["auto_update_hour"] = cfg.auto_update_hour;
+    doc["device_name"] = cfg.device_name;
 
     String output;
     serializeJson(doc, output);
@@ -363,6 +365,9 @@ static void handle_display_frame(AsyncWebServerRequest* request) {
     }
     response->addHeader("Cache-Control", "no-store");
     response->addHeader("X-Display-Mode", engine_state_name(engine_get_state()));
+    char device_id[13];
+    snprintf(device_id, sizeof(device_id), "%012llX", ESP.getEfuseMac());
+    response->addHeader("X-Device-Id", device_id);
     request->send(response);
 }
 

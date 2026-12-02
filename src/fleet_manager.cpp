@@ -3,6 +3,7 @@
 
 #include "config_manager.h"
 #include "config_patch.h"
+#include "display.h"
 #include "sensitive_memory.h"
 #include <memory>
 #include <new>
@@ -249,6 +250,7 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     pending_manual_install = false;
     pending_is_target = true;
     pending_from_boot = false;
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
     prefs.remove("ota_outcome");
@@ -265,6 +267,7 @@ static void clear_pending_ota() {
     pending_manual_install = false;
     pending_ota_command[0] = '\0';
     pending_ota_version[0] = '\0';
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (prefs.begin(FLEET_NAMESPACE, false)) {
         prefs.remove("ota_cmd");
@@ -296,6 +299,7 @@ static bool report_pending_ota() {
         status = pending_is_target ? "boot_validated" : "succeeded";
         if (strcmp(pending_ota_channel, "stable") == 0 || strcmp(pending_ota_channel, "preview") == 0) {
             copy_text(channel, sizeof(channel), pending_ota_channel);
+            DisplayFlashGuard display_guard;
             Preferences prefs;
             if (prefs.begin(FLEET_NAMESPACE, false)) {
                 prefs.putString("channel", channel);
@@ -346,10 +350,13 @@ static bool register_device(uint32_t& next_seconds) {
     if (deserializeJson(result, response) || !result["status"].is<const char*>()) return false;
     next_seconds = result["next_checkin_seconds"] | 300;
     registered = true;
-    Preferences prefs;
-    if (prefs.begin(FLEET_NAMESPACE, false)) {
-        prefs.putBool("registered", true);
-        prefs.end();
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (prefs.begin(FLEET_NAMESPACE, false)) {
+            prefs.putBool("registered", true);
+            prefs.end();
+        }
     }
     Serial.printf("[FLEET] Registered installation %s\n", installation_id);
     return true;
@@ -424,6 +431,7 @@ static bool save_maintenance(JsonObjectConst payload) {
     setenv("TZ", cfg.timezone, 1);
     tzset();
     config_save();
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (prefs.begin(FLEET_NAMESPACE, false)) {
         prefs.putUChar("window_days", maintenance_days);
@@ -499,10 +507,13 @@ static bool handle_command(JsonObjectConst command) {
         if (strcmp(value, "stable") != 0 && strcmp(value, "preview") != 0)
             return post_result(id, "failed", "invalid_channel");
         copy_text(channel, sizeof(channel), value);
-        Preferences prefs;
-        if (prefs.begin(FLEET_NAMESPACE, false)) {
-            prefs.putString("channel", channel);
-            prefs.end();
+        {
+            DisplayFlashGuard display_guard;
+            Preferences prefs;
+            if (prefs.begin(FLEET_NAMESPACE, false)) {
+                prefs.putString("channel", channel);
+                prefs.end();
+            }
         }
         return post_result(id, "succeeded");
     }
@@ -589,10 +600,14 @@ bool fleet_authorize_update(const char* manifest_url, const char* version,
         strcmp(offer["version"] | "", version) ||
         strcmp(offer["channel"] | "", release_channel) ||
         strcmp(offer["sha256"] | "", sha256)) return false;
-    Preferences prefs;
-    if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
-    bool saved = prefs.putBool("ota_started", true);
-    prefs.end();
+    bool saved = false;
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+        saved = prefs.putBool("ota_started", true);
+        prefs.end();
+    }
     if (!saved) return false;
     pending_install_authorized = true;
     authorization_expires_at = result["expires_at"] | 0L;
@@ -663,6 +678,7 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     int code = post_json("/device/v1/check-in", payload, response);
     if (code == 401 || code == 404) {
         registered = false;
+        DisplayFlashGuard display_guard;
         Preferences prefs;
         if (prefs.begin(FLEET_NAMESPACE, false)) {
             prefs.putBool("registered", false);
@@ -808,11 +824,14 @@ bool fleet_record_update_outcome(bool deferred, const char* error) {
     copy_text(pending_outcome_reason, sizeof(pending_outcome_reason),
               transient ? "transient_update_error" : deferred ? "local_safety" : "update_failed");
     copy_text(pending_outcome, sizeof(pending_outcome), deferred ? "deferred" : "failed");
-    Preferences prefs;
-    if (prefs.begin(FLEET_NAMESPACE, false)) {
-        prefs.putString("ota_outcome", pending_outcome);
-        prefs.putString("ota_reason", pending_outcome_reason);
-        prefs.end();
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (prefs.begin(FLEET_NAMESPACE, false)) {
+            prefs.putString("ota_outcome", pending_outcome);
+            prefs.putString("ota_reason", pending_outcome_reason);
+            prefs.end();
+        }
     }
     next_attempt_ms = millis();
     return deferred;

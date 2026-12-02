@@ -118,6 +118,7 @@ final class SettingsPresentationTests:XCTestCase {
         XCTAssertNil(glucose.enabled(in:[:]))
         XCTAssertEqual(glucose.enabled(in:["glucose_enabled":false,"data_source":1]),false)
         XCTAssertFalse(SettingsCategory.all.contains {$0.id=="alerts"})
+        XCTAssertFalse(SettingsCategory.all.contains {$0.id=="system"})
         let alerts=try XCTUnwrap(glucose.sections.last)
         XCTAssertEqual(alerts.0,"Glucose alerts")
         XCTAssertEqual(alerts.1,["alert_enabled","alert_mode","alert_low","alert_high","alert_snooze_min","alarm_style","alarm_hz"])

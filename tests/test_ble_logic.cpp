@@ -89,6 +89,10 @@ int main() {
  deserializeJson(patch,"{\"alert_mode\":2,\"alert_high\":60}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && config.alert_mode==2 && config.alert_high==60);
  deserializeJson(patch,"{\"alert_mode\":3}");assert(!strcmp(config_patch(config,patch.as<JsonObjectConst>()),"alert_mode"));
  deserializeJson(patch,"{\"alert_mode\":0,\"alert_low\":70,\"alert_high\":250}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && config.alert_mode==0);
+ deserializeJson(patch,"{\"device_name\":\"Kitchen Clock\"}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && !strcmp(config.device_name,"Kitchen Clock"));
+ deserializeJson(patch,"{\"device_name\":\"123456789012345678901234567890123456789012345678\"}");assert(!strcmp(config_patch(config,patch.as<JsonObjectConst>()),"device_name"));
+ deserializeJson(patch,"{\"device_name\":\"\"}");assert(!config_patch(config,patch.as<JsonObjectConst>()) && !config.device_name[0]);
+ strcpy(config.device_name,"Bedroom Clock");
 
  config.alert_enabled=true;strcpy(config.dexcom_password,"saved-password");
  AppConfig enabled=config;
@@ -102,7 +106,7 @@ int main() {
  deserializeJson(patch,"{\"glucose_enabled\":true}");
  assert(!config_patch(config,patch.as<JsonObjectConst>()));
  assert(config.glucose_enabled && !config.alert_enabled);
- JsonDocument output;config_public(output.to<JsonObject>(),config);assert(output["wifi_eap_password"].isNull());assert(output["wifi_eap_password_configured"].as<bool>());
+ JsonDocument output;config_public(output.to<JsonObject>(),config);assert(output["wifi_eap_password"].isNull());assert(output["wifi_eap_password_configured"].as<bool>());assert(!strcmp(output["device_name"]|"","Bedroom Clock"));
  strcpy(config.libre_email,"test@example.invalid");strcpy(config.libre_password,"private");
  strcpy(config.libre_region,"us");strcpy(config.libre_patient_id,"patient");
  config.ambient_style=2;config.glucose_only_when_low=true;

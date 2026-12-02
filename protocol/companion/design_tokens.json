@@ -1,0 +1,32 @@
+{
+  "adaptive": {
+    "background": {"light": "0xFFFFFF", "dark": "0x0F1117"},
+    "surface": {"light": "0xF2F6F3", "dark": "0x1A211D"},
+    "card": {"light": "0xFFFFFF", "dark": "0x222B26"},
+    "input": {"light": "0xF2F6F3", "dark": "0x1A211D"},
+    "border": {"light": "0xDCE5DF", "dark": "0x2B3530"},
+    "accent": {"light": "0x188A4A", "dark": "0x39D97A"},
+    "accent_tint": {"light": "0xE4F4EA", "dark": "0x163222"},
+    "text": {"light": "0x101814", "dark": "0xEFF4F1"},
+    "secondary": {"light": "0x5B6B62", "dark": "0x99ABA0"},
+    "button_text": {"light": "0xFFFFFF", "dark": "0x0B1E13"},
+    "danger_tint": {"light": "0xFDECEC", "dark": "0x361B1B"},
+    "warning_tint": {"light": "0xFEF4E5", "dark": "0x332714"},
+    "segmented_track": {"light": "0xE6ECE8", "dark": "0x222A25"}
+  },
+  "fixed": {
+    "hero_green": "0x22A45D",
+    "hero_green_soft": "0x3DB771",
+    "hero_night": "0x0E271B",
+    "hero_night_soft": "0x163A28",
+    "led_body": "0x111513",
+    "led_off": "0x1F2823",
+    "led_mint": "0x6CF7A0",
+    "led_low": "0xFF7A5C",
+    "led_amber": "0xFFB23F",
+    "led_sun": "0xFFC857",
+    "dock_background": "0x0F1A14",
+    "amber_text": "0xC9761B",
+    "danger_red": "0xD0453B"
+  }
+}

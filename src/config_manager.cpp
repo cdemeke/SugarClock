@@ -2,6 +2,7 @@
 #include "alarm_pattern.h"
 #include "config_transaction.h"
 #include "companion.h"
+#include "display.h"
 #include <Preferences.h>
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -159,6 +160,8 @@ static void config_set_defaults() {
     config.auto_update_enabled = true;
     config.auto_update_hour = 3;
 
+    config.device_name[0] = '\0';
+
     config.magic = CONFIG_MAGIC;
 }
 
@@ -239,6 +242,7 @@ static void config_check_littlefs_overlay() {
     }
     if (doc["alert_low"].is<int>())              config.alert_low = doc["alert_low"];
     if (doc["alert_high"].is<int>())             config.alert_high = doc["alert_high"];
+    if (doc["device_name"].is<const char*>())    { strncpy(config.device_name, doc["device_name"], sizeof(config.device_name) - 1); config.device_name[sizeof(config.device_name) - 1] = '\0'; }
     config_save();
     Serial.println("[CONFIG] Applied config.json overlay from LittleFS");
 
@@ -403,6 +407,8 @@ void config_init() {
             config.auto_update_hour = 3;
         }
 
+        prefs.getString("dev_name", config.device_name, sizeof(config.device_name));
+
         config.magic = CONFIG_MAGIC;
 
         // Enforce minimum poll interval
@@ -418,7 +424,8 @@ void config_init() {
     static_assert(alignof(AppConfig)==4,"Legacy journal migration requires the ESP32 layout");
     const size_t legacy_size=offsetof(AppConfig,glucose_enabled);
     if(journal_size==sizeof(AppConfig) || journal_size==legacy_size ||
-       journal_size==offsetof(AppConfig,ambient_style) || journal_size==offsetof(AppConfig,alert_mode)) {
+       journal_size==offsetof(AppConfig,ambient_style) || journal_size==offsetof(AppConfig,alert_mode) ||
+       journal_size==offsetof(AppConfig,device_name)) {
         AppConfig recovered=config;
         recovered.glucose_enabled=true;
         if(prefs.getBytes(journal_key, &recovered,journal_size)==journal_size && recovered.magic==CONFIG_MAGIC) {
@@ -439,6 +446,7 @@ void config_init() {
 
 bool config_save() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     auto result=config_transaction(
       [] {return prefs.putBytes("pending_v2",&config,sizeof(config))==sizeof(config);},
       [] {
@@ -579,6 +587,8 @@ bool config_save() {
     ok = (prefs.putInt("acyc_sec", config.auto_cycle_sec) > 0) && ok;
     ok = (prefs.putBool("ota_auto", config.auto_update_enabled) > 0) && ok;
     ok = (prefs.putInt("ota_hour", config.auto_update_hour) > 0) && ok;
+    ok = (prefs.putString("dev_name", config.device_name) == strlen(config.device_name)) && ok;
+    ok = (prefs.getString("dev_name", "__missing__") == config.device_name) && ok;
 
     // Journal is retained on failure for recovery; do not report a saved value.
     return ok;
@@ -601,10 +611,11 @@ bool config_save() {
 }
 
 bool config_bond_reset_pending() {ConfigGuard guard;return prefs.getBool("ble_reset",false);}
-void config_bond_reset_finished() {ConfigGuard guard;prefs.remove("ble_reset");}
+void config_bond_reset_finished() {ConfigGuard guard;DisplayFlashGuard display_guard;prefs.remove("ble_reset");}
 
 void config_reset() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     Serial.println("[CONFIG] Factory reset");
     prefs.clear();
     prefs.putBool("ble_reset",true); // Consumed by BLE on the post-reset boot.
@@ -685,6 +696,7 @@ size_t config_ca_read(char* out, size_t out_size) {
 
 bool config_ca_write(const char* pem, size_t len) {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!pem || len == 0) return false;
     if (!ca_mount()) return false;
     File f = LittleFS.open(CA_PATH, "w");
@@ -696,6 +708,7 @@ bool config_ca_write(const char* pem, size_t len) {
 
 bool config_ca_delete() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!ca_mount()) return false;
     if (!LittleFS.exists(CA_PATH)) return true;
     return LittleFS.remove(CA_PATH);

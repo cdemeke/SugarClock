@@ -844,7 +844,15 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_DATA: {
             display_clear();
+            // Keep showing "Loading..." during the fade-out after the first reading
+            // arrives so the display never flashes red "NO" / "DATA" before showing it.
+            static bool no_data_loading = false;
             if (!http_has_ever_received() && http_get_failure_count() < 2) {
+                no_data_loading = true;
+            } else if (transition_phase != TRANSITION_FADE_OUT) {
+                no_data_loading = false;
+            }
+            if (no_data_loading) {
                 display_scroll_text("Loading...", 0, display_color(60, 220, 140), 70);
             } else if ((millis() / 2000) % 2 == 0) {
                 display_draw_text("NO", 10, 0, display_color(255, 0, 0));

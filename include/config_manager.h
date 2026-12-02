@@ -153,6 +153,7 @@ struct AppConfig {
     char libre_patient_id[64]; // stable LibreLinkUp patientId, never an array index
     char libre_patient_name[128];
     int alert_mode;            // 0 = low & high (default), 1 = low only, 2 = high only
+    char device_name[48];      // user-assigned clock label (e.g. "Kitchen Clock"), default ""
 
 
 };

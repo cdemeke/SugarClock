@@ -95,6 +95,7 @@ const Field fields[] = {
     {"countdown_enabled",offsetof(AppConfig,countdown_enabled),sizeof(((AppConfig*)0)->countdown_enabled),Kind::Bool,0,2147483647,false},
     {"countdown_name",offsetof(AppConfig,countdown_name),sizeof(((AppConfig*)0)->countdown_name),Kind::Text,0,2147483647,false},
     {"countdown_target",offsetof(AppConfig,countdown_target),sizeof(((AppConfig*)0)->countdown_target),Kind::ULong,0,2147483647,false},
+    {"device_name",offsetof(AppConfig,device_name),sizeof(((AppConfig*)0)->device_name),Kind::Text,0,2147483647,false},
 };
 }
 void config_schema(JsonArray a) {

@@ -35,3 +35,9 @@ __pycache__/
 
 # Browser test dependencies
 node_modules/
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

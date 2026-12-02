@@ -17,14 +17,18 @@ struct DeviceView: View {
         let conn = model.connectionStatus
         switch conn.level {
         case .connected:
+            let via = conn.link.map { $0.hasPrefix("Wi-Fi") ? "Wi-Fi" : "Bluetooth" }
             if let age = model.status["data_age_ms"] as? Double, age >= 0, age < 4_000_000_000 {
                 let mins = max(1, Int((age / 60000.0).rounded()))
+                if let via {
+                    return ("Connected via \(via) · \(mins) min ago", .green)
+                }
                 return ("Live · updated \(mins) min ago", .green)
             }
-            if let link = conn.link {
-                return ("Live · \(link)", .green)
+            if let via {
+                return ("Connected via \(via)", .green)
             }
-            return ("Live · connected", .green)
+            return ("Connected", .green)
         case .connecting:
             return ("Syncing with clock…", .amber)
         case .failed, .idle:
@@ -93,12 +97,6 @@ struct DeviceView: View {
 
     private var stopwatchTileValue: String {
         draftBool("stopwatch_enabled", fallback: false) ? "Ready" : "Off"
-    }
-
-    private var sysmonTileValue: String {
-        guard draftBool("sysmon_enabled", fallback: false) else { return "Off" }
-        let lbl = model.settingsDraft.text["sysmon_label"] ?? (model.settings["sysmon_label"] as? String ?? "CPU")
-        return lbl.isEmpty ? "On" : lbl
     }
 
     var body: some View {
@@ -199,13 +197,6 @@ struct DeviceView: View {
                             value: stopwatchTileValue,
                             on: draftBool("stopwatch_enabled", fallback: false)
                         ) { StopwatchSettingsView() }
-
-                        serviceTile(
-                            symbol: "cpu",
-                            title: "System monitor",
-                            value: sysmonTileValue,
-                            on: draftBool("sysmon_enabled", fallback: false)
-                        ) { SystemMonitorSettingsView() }
                     }
                 }
             }
@@ -519,6 +510,7 @@ struct ClockDetailsView: View {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             model.renameSelected(trimmed)
+            Task { await model.syncSelectedDeviceName() }
         }
         renaming = false
         renameFocused = false
@@ -539,7 +531,6 @@ struct ConfigurationView: View {
         case "pomodoro":   PomodoroSettingsView()
         case "stopwatch":  StopwatchSettingsView()
         case "countdown":  CountdownSettingsView()
-        case "system":     SystemMonitorSettingsView()
         case "display":    DisplaySettingsView()
         default:
             SettingsPage(
@@ -575,7 +566,7 @@ struct AllSettingsView: View {
     private var allFields: [[String: Any]] {
         SettingsCategory.preferredFields(model.fields).filter {
             let key = $0["key"] as? String ?? ""
-            return !key.hasPrefix("night_") && !key.hasPrefix("notify_")
+            return !key.hasPrefix("night_") && !key.hasPrefix("notify_") && !key.hasPrefix("sysmon_")
         }
     }
 
@@ -1373,66 +1364,7 @@ struct DiagnosticsView: View {
 // MARK: - Generic SettingsPage & DraftField (for SettingEditor from All Settings)
 
 func label(_ key: String) -> String {
-    [
-        "weather_enabled": "Enabled",
-        "weather_city": "Location",
-        "weather_api_key": "OpenWeather API key",
-        "weather_use_f": "Use Fahrenheit",
-        "weather_poll_min": "Refresh interval (minutes)",
-        "timer_enabled": "Enabled",
-        "timer_work_min": "Focus (minutes)",
-        "timer_break_min": "Short break (minutes)",
-        "timer_long_break_min": "Long break (minutes)",
-        "timer_sessions": "Sessions before a long break",
-        "timer_buzzer": "Sound",
-        "stopwatch_enabled": "Enabled",
-        "countdown_enabled": "Enabled",
-        "countdown_name": "Event name",
-        "countdown_target": "Event date and time",
-        "sysmon_enabled": "Enabled",
-        "sysmon_label": "Label",
-        "sysmon_display_mode": "Display style",
-        "sysmon_warn_pct": "Warning (%)",
-        "sysmon_crit_pct": "Critical (%)",
-        "glucose_enabled": "Blood sugar readings",
-        "timezone": "Time zone",
-        "use_24h": "24-hour time",
-        "date_on_time_screen": "Show date",
-        "date_format": "Date format",
-        "ambient_enabled": "Enabled",
-        "ambient_seasonal": "Holiday outfits",
-        "alert_enabled": "Enabled",
-        "alert_mode": "Alarm for",
-        "alarm_style": "Alarm sound",
-        "alarm_hz": "Alarm pitch",
-        "time_display_enabled": "Enabled",
-        "auto_cycle_enabled": "Rotate between screens",
-        "auto_cycle_sec": "Seconds per screen",
-        "alert_low": "Low below",
-        "alert_high": "High above",
-        "alert_snooze_min": "Snooze (minutes)",
-        "use_mmol": "Use mmol/L",
-        "data_source": "Source",
-        "auto_update_hour": "Install time",
-        "auto_update_enabled": "Update automatically",
-        "dexcom_us": "Dexcom US server",
-        "libre_email": "LibreLinkUp email",
-        "libre_password": "LibreLinkUp password",
-        "server_url": "Nightscout address",
-        "auth_token": "Nightscout token",
-        "ambient_creature": "Pixel Pet",
-        "ambient_character": "Pixel Pet",
-        "default_mode": "Default view",
-        "wifi_security": "Wi-Fi security",
-        "poll_interval": "Check every (seconds)",
-        "stale_timeout_min": "Stale timeout (minutes)",
-        "show_delta": "Show change (delta)",
-        "auto_brightness": "Auto brightness",
-        "thresh_urgent_low": "Urgent low",
-        "thresh_low": "Low",
-        "thresh_high": "High",
-        "thresh_urgent_high": "Urgent high"
-    ][key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
+    CompanionSpec.fieldLabels[key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
 }
 
 struct SettingsPage: View {

@@ -596,9 +596,11 @@ struct OnboardingFlowView: View {
             } else {
                 VStack(spacing: 10) {
                     ForEach(localCandidates) { candidate in
+                        let saved = model.clocks.first(where: { $0.id == candidate.identity })
+                        let row = candidate.displayRow(savedNickname: saved?.nickname)
                         OnboardingOptionRow(
-                            title: candidate.name,
-                            subtitle: "\(candidate.host) · Firmware \(candidate.firmware)",
+                            title: row.title,
+                            subtitle: row.subtitle,
                             selected: selectedLocalID == candidate.identity,
                             leading: .symbol("wifi")
                         ) {
@@ -981,7 +983,10 @@ struct OnboardingFlowView: View {
                 Button("Name it \(computedClockName)") {
                     model.renameSelected(computedClockName)
                     go(to: .wifi)
-                    Task { await loadWiFiNetworks() }
+                    Task {
+                        await model.syncSelectedDeviceName()
+                        await loadWiFiNetworks()
+                    }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
 
@@ -1928,24 +1933,7 @@ struct PixelClockArt: View {
 
     @State private var litOpacity: Double = 1.0
 
-    private static let glyphs: [Character: [String]] = [
-        "0": [".##.", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."],
-        "1": ["..#.", ".##.", "..#.", "..#.", "..#.", "..#.", ".###"],
-        "2": [".##.", "#..#", "...#", "..#.", ".#..", "#...", "####"],
-        "4": ["..#.", ".##.", "#.#.", "####", "..#.", "..#.", "..#."],
-        "5": ["####", "#...", "###.", "...#", "...#", "#..#", ".##."],
-        "8": [".##.", "#..#", "#..#", ".##.", "#..#", "#..#", ".##."],
-        "9": [".##.", "#..#", "#..#", ".###", "...#", "#..#", ".##."],
-        "P": ["###.", "#..#", "#..#", "###.", "#...", "#...", "#..."],
-        "A": [".##.", "#..#", "#..#", "####", "#..#", "#..#", "#..#"],
-        "I": ["###", ".#.", ".#.", ".#.", ".#.", ".#.", "###"],
-        "R": ["###.", "#..#", "#..#", "###.", "#.#.", "#..#", "#..#"],
-        "H": ["#..#", "#..#", "#..#", "####", "#..#", "#..#", "#..#"],
-        "!": ["#", "#", "#", "#", "#", ".", "#"],
-        ">": [".....", "..#..", "...#.", "#####", "...#.", "..#..", "....."],
-        "v": ["..#..", "..#..", "..#..", "#.#.#", ".###.", "..#..", "....."],
-        " ": ["..", "..", "..", "..", "..", "..", ".."],
-    ]
+    private static var glyphs: [Character: [String]] { CompanionSpec.ledGlyphs }
 
     private var litPixels: Set<Int> {
         var cols: [[Bool]] = []
