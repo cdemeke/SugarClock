@@ -134,13 +134,26 @@ from the dev candidate; include both only when clearly labeled and unique.
 Use the device inventory for the number currently reporting a version; that is
 a different measure from historical successful rollout acknowledgments.
 
-Every deployment or rollout status reply MUST include a clear **Rollout Stage &
-Next Action** block (using `stage_summary` from the MCP tools when available):
+Every deployment or rollout status reply MUST use a concise, glanceable
+Markdown format populated from `stage_summary` (avoid dense prose paragraphs):
 
-- **Current Stage:** e.g. `Stage 2/4 · Stable Canary (10% — 15 of 149 clocks)`
-- **Rollout Ladder (with exact device counts at each stage):** show completed, current, and remaining stages with clock counts from `stage_summary.stage_device_counts` (`Candidate (1 dev clock) ✓ → 10% (15 clocks) [current] → 50% (75 clocks) → 100% (149 clocks)`)
-- **Health Gate:** `Ready to expand`, `Soaking`, `Hold — waiting for boot_validated`, `Blocked — investigate failures/rollbacks`, or `Paused`, with live counts (`boot_validated`, `installing`, `deferred`, `waiting_for_contact`, `failed`, `rolled_back`)
-- **Next Step & Target Date:** state **how many days to wait**, the **exact calendar date**, and **how many devices the next stage will cover** (from `stage_summary.days_remaining`, `stage_summary.recommended_next_step_date`, `stage_summary.next_stage_target_count`, and `stage_summary.next_stage_additional_devices`), plus the exact next prompt the user can give (for example: *"Wait **2 days** (check back on **2026-12-04**). If canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%` (75 clocks; +60 more)"*).
+```markdown
+**v<version> Rollout (#<id>)** · Observed `<YYYY-MM-DD HH:MM UTC>`
+
+| Stage | Status | Devices | % of Fleet | Wait / Target Date |
+| --- | --- | --- | --- | --- |
+| 1. Dev Candidate | Done / Current | 1 clock | Dev only | — |
+| 2. Canary | Current / Done / Next | <n> clocks | 10% | <wait & YYYY-MM-DD> |
+| 3. Expanded | Next / Current / Done / Pending | <n> clocks (+<delta>) | 50% | <wait & YYYY-MM-DD> |
+| 4. Full Rollout | Pending / Current | <n> clocks (+<delta>) | 100% | Monitor 3 days |
+
+**Health Gate:** `<Gate>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
+**Next Action (<YYYY-MM-DD>):** <one crisp sentence + exact command to advance or pause>
+```
+
+Bold the active row in the table so the current stage stands out immediately. Keep
+any extra notes (such as deferral causes or auto-update settings) to 1–3 short
+bullets below the table.
 
 Inspect Clock results or device detail when explaining deferrals; do not guess
 that all deferrals have the same cause. Auto-update preference is in device
