@@ -19,7 +19,7 @@ from fleet.client import (
     validate_token_format,
 )
 from fleet.demo import build_demo
-from fleet.mcp_server import FleetMCPServer, main as mcp_main
+from fleet.mcp_server import FleetMCPServer, build_stage_summary, main as mcp_main
 from fleet.sugarfleet.db import get_db
 
 
@@ -214,6 +214,90 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         is_err, expanded = self._call(mcp, "fleet_update_rollout", {"rollout_id": stable_id, "percentage": 50})
         self.assertFalse(is_err, expanded)
         self.assertEqual(expanded["rollout"]["percentage"], 50)
+        self.assertEqual(expanded["stage_summary"]["stage"], "stable_expanded")
+        self.assertEqual(expanded["stage_summary"]["next_stage_percentage"], 100)
+
+    def test_gradual_rollout_guardrails_and_stage_summaries(self):
+        mcp = self._make_mcp(enable_stable=True)
+        _, releases = self._call(mcp, "fleet_list_releases", {"channel": "stable"})
+        stable_050 = next(r["id"] for r in releases["releases"] if r["version"] == "0.5.0")
+
+        # Starting a new stable rollout above 25% is blocked unless allow_skip_canary=true.
+        is_err, blocked = self._call(
+            mcp,
+            "fleet_create_stable_rollout",
+            {"release_id": stable_050, "percentage": 100},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(blocked["code"], "canary_required")
+
+        # Starting at 10% canary succeeds and reports Stage 2/4 with next_stage_percentage=50.
+        is_err, canary = self._call(
+            mcp,
+            "fleet_create_stable_rollout",
+            {"release_id": stable_050, "percentage": 10},
+        )
+        self.assertFalse(is_err, canary)
+        self.assertEqual(canary["stage_summary"]["stage"], "stable_canary")
+        self.assertEqual(canary["stage_summary"]["stage_number"], 2)
+        self.assertEqual(canary["stage_summary"]["next_stage_percentage"], 50)
+        self.assertEqual(canary["stage_summary"]["gate"], "waiting_for_validation")
+
+        # Mark one target failed directly in SQLite and confirm MCP blocks expansion.
+        rid = canary["rollout"]["id"]
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute(
+                "UPDATE rollout_targets SET status='failed', reason='manifest_error' "
+                "WHERE id=(SELECT id FROM rollout_targets WHERE rollout_id=? LIMIT 1)",
+                (rid,),
+            )
+            conn.commit()
+
+        is_err, blocked_exp = self._call(
+            mcp, "fleet_update_rollout", {"rollout_id": rid, "percentage": 50}
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(blocked_exp["code"], "expansion_blocked_by_failures")
+
+        # Pausing is always allowed even when failures exist.
+        is_err, paused = self._call(mcp, "fleet_update_rollout", {"rollout_id": rid, "paused": True})
+        self.assertFalse(is_err, paused)
+        self.assertEqual(paused["stage_summary"]["gate"], "paused")
+
+        # Verify stage_summary transitions across healthy states.
+        ready_canary = build_stage_summary(
+            {
+                "id": 9,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": False,
+                "ended_at": None,
+                "target_count": 2,
+                "cohort_count": 20,
+                "outcomes": {"boot_validated": 2, "failed": 0, "rolled_back": 0},
+            }
+        )
+        self.assertEqual(ready_canary["gate"], "ready_to_expand")
+        self.assertEqual(ready_canary["next_stage_percentage"], 50)
+        self.assertIn("50%", ready_canary["next_action"])
+
+        ready_cand = build_stage_summary(
+            {
+                "id": 8,
+                "kind": "candidate",
+                "version": "0.5.0",
+                "percentage": 100,
+                "paused": False,
+                "ended_at": None,
+                "target_count": 1,
+                "cohort_count": 1,
+                "outcomes": {"boot_validated": 1, "failed": 0, "rolled_back": 0},
+            }
+        )
+        self.assertEqual(ready_cand["gate"], "ready_to_promote")
+        self.assertIn("Stage 2/4", ready_cand["next_action"])
 
     def test_cli_check_reports_live_counts(self):
         with tempfile.TemporaryDirectory() as directory:

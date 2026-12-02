@@ -36,6 +36,119 @@ SERVER_NAME = "sugarclock-fleet"
 SERVER_VERSION = "1.0.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+MAX_CANARY_PERCENTAGE = 25
+GRADUAL_STABLE_STAGES = (10, 50, 100)
+
+
+def build_stage_summary(rollout: dict[str, Any]) -> dict[str, Any]:
+    """Compute human-clear gradual rollout stage, health gate, and next action."""
+    kind = rollout.get("kind")
+    rollout_id = rollout.get("id")
+    version = rollout.get("version") or rollout.get("release_version") or ""
+    percentage = int(rollout.get("percentage") or 0)
+    paused = bool(rollout.get("paused"))
+    ended = rollout.get("ended_at") is not None
+    target_count = int(rollout.get("target_count") or 0)
+    cohort_count = int(rollout.get("cohort_count") or 0)
+    outcomes = rollout.get("outcomes") or {}
+    boot_validated = int(outcomes.get("boot_validated") or 0)
+    failed = int(outcomes.get("failed") or 0)
+    rolled_back = int(outcomes.get("rolled_back") or 0)
+
+    if kind == "candidate":
+        stage = "candidate"
+        stage_number = 1
+        stage_label = f"Stage 1/4 · Candidate Test Clock ({target_count} targeted)"
+        next_pct = None
+        if ended:
+            gate = "finished"
+            next_action = "Candidate assignment ended; test clock(s) returned to the stable track."
+        elif paused:
+            gate = "paused"
+            next_action = "Candidate rollout is paused. Resume to continue testing or finish-candidate to return to stable."
+        elif failed > 0 or rolled_back > 0:
+            gate = "blocked_by_failure"
+            next_action = (
+                f"Do not promote v{version} — {failed} failed and {rolled_back} rolled back on test clock(s). "
+                "Inspect per-clock errors via fleet_list_rollouts(include_targets=true)."
+            )
+        elif target_count > 0 and boot_validated >= target_count:
+            gate = "ready_to_promote"
+            next_action = (
+                f"Test clock boot validation passed ({boot_validated}/{target_count}). "
+                "Confirm on physical hardware, promote this exact candidate via release.yml, sync releases, "
+                "then start Stage 2/4 (Stable Canary at 10%)."
+            )
+        else:
+            gate = "waiting_for_validation"
+            next_action = (
+                f"Wait for test clock(s) to install v{version} and report boot_validated "
+                f"({boot_validated}/{target_count} validated so far)."
+            )
+    else:
+        if percentage <= MAX_CANARY_PERCENTAGE:
+            stage = "stable_canary"
+            stage_number = 2
+            stage_label = f"Stage 2/4 · Stable Canary ({percentage}%)"
+            next_pct = 50
+        elif percentage < 100:
+            stage = "stable_expanded"
+            stage_number = 3
+            stage_label = f"Stage 3/4 · Expanded Stable ({percentage}%)"
+            next_pct = 100
+        else:
+            stage = "stable_full"
+            stage_number = 4
+            stage_label = "Stage 4/4 · Full Stable (100%)"
+            next_pct = None
+
+        if paused:
+            gate = "paused"
+            next_action = (
+                f"Rollout #{rollout_id} (v{version}) is paused at {percentage}%. "
+                "Investigate any issues before resuming or expanding."
+            )
+        elif failed > 0 or rolled_back > 0:
+            gate = "blocked_by_failure"
+            next_action = (
+                f"Hold at {percentage}% — {failed} failed and {rolled_back} rolled back. "
+                "Inspect per-clock errors via fleet_list_rollouts(include_targets=true) before expanding or retrying."
+            )
+        elif percentage >= 100:
+            gate = "complete_at_100"
+            next_action = (
+                f"Full 100% rollout active for v{version} ({boot_validated}/{target_count} targeted clocks boot-validated; "
+                "remaining clocks update on check-in/maintenance window). Continue monitoring health."
+            )
+        elif boot_validated == 0:
+            gate = "waiting_for_validation"
+            next_action = (
+                f"Hold at {percentage}% — wait for targeted clocks to report boot_validated "
+                f"(0/{target_count} validated so far) before expanding to {next_pct}%."
+            )
+        else:
+            gate = "ready_to_expand"
+            next_action = (
+                f"{boot_validated}/{target_count} targeted clocks boot-validated with 0 failures/rollbacks. "
+                f"After your observation window, expand rollout #{rollout_id} from {percentage}% to {next_pct}%."
+            )
+
+    return {
+        "stage": stage,
+        "stage_number": stage_number,
+        "total_stages": 4,
+        "stage_label": stage_label,
+        "recommended_ladder": ["Candidate (dev clock)", "10% Stable Canary", "50% Expanded Stable", "100% Full Stable"],
+        "percentage": percentage,
+        "targeted": target_count,
+        "cohort_count": cohort_count,
+        "boot_validated": boot_validated,
+        "failed": failed,
+        "rolled_back": rolled_back,
+        "gate": gate,
+        "next_stage_percentage": next_pct,
+        "next_action": next_action,
+    }
 
 
 def _utc_now_iso() -> str:
@@ -190,6 +303,7 @@ def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str
     result = []
     for item in rollouts[:limit]:
         entry = {k: v for k, v in item.items() if k != "targets"}
+        entry["stage_summary"] = build_stage_summary(item)
         if include_targets:
             targets = item.get("targets", [])
             if target_status:
@@ -223,13 +337,15 @@ def _handle_deploy_candidate(client: FleetClient, args: dict[str, Any]) -> dict[
         kind="candidate",
         installation_ids=cleaned,
     )
-    return {"observed_at": _utc_now_iso(), **data}
+    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
+    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
 def _handle_finish_candidate(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
     data = client.finish_candidate(rollout_id)
-    return {"observed_at": _utc_now_iso(), **data}
+    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
+    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
 def _handle_retry_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
@@ -241,22 +357,48 @@ def _handle_retry_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str
 def _handle_create_stable_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
     release_id = _require_int(args, "release_id", minimum=1)
     percentage = _require_int(args, "percentage", minimum=1, maximum=100)
+    allow_skip_canary = bool(_optional_bool(args, "allow_skip_canary", default=False))
+    if percentage > MAX_CANARY_PERCENTAGE and not allow_skip_canary:
+        raise FleetClientError(
+            f"Gradual rollout guardrail: new stable rollouts must start at <= {MAX_CANARY_PERCENTAGE}% "
+            "(recommended: 10%). Pass allow_skip_canary=true only if the user explicitly authorized skipping the canary stage.",
+            code="canary_required",
+        )
     data = client.create_rollout(
         release_id=release_id,
         kind="stable",
         percentage=percentage,
     )
-    return {"observed_at": _utc_now_iso(), **data}
+    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
+    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
 def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
     percentage = _optional_int(args, "percentage", minimum=1, maximum=100)
     paused = _optional_bool(args, "paused")
+    allow_expand_with_failures = bool(_optional_bool(args, "allow_expand_with_failures", default=False))
     if percentage is None and paused is None:
         raise FleetClientError("Provide 'percentage' and/or 'paused'")
+    if percentage is not None and not allow_expand_with_failures:
+        existing = next(
+            (item for item in client.list_rollouts().get("rollouts", []) if item.get("id") == rollout_id),
+            None,
+        )
+        if existing is not None and percentage > int(existing.get("percentage") or 0):
+            outcomes = existing.get("outcomes") or {}
+            failed = int(outcomes.get("failed") or 0)
+            rolled_back = int(outcomes.get("rolled_back") or 0)
+            if failed > 0 or rolled_back > 0:
+                raise FleetClientError(
+                    f"Gradual rollout guardrail: rollout #{rollout_id} currently has {failed} failed and "
+                    f"{rolled_back} rolled-back clock(s). Inspect targets via fleet_list_rollouts(include_targets=true) "
+                    "first, or pass allow_expand_with_failures=true only with explicit user approval.",
+                    code="expansion_blocked_by_failures",
+                )
     data = client.update_rollout(rollout_id, percentage=percentage, paused=paused)
-    return {"observed_at": _utc_now_iso(), **data}
+    summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
+    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
 
 
 READ_TOOLS: tuple[ToolDefinition, ...] = (
@@ -390,12 +532,13 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
 STABLE_TOOLS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="fleet_create_stable_rollout",
-        description="Start a fleet-wide stable rollout for a signed stable-channel release at an initial percentage (e.g. 10%). High impact; requires --enable-stable and rollouts:stable token scope.",
+        description="Start a gradual fleet-wide stable rollout for a signed stable-channel release (defaults to canary <=25%, recommended 10%, then expand 10% -> 50% -> 100%). High impact; requires --enable-stable and rollouts:stable token scope.",
         input_schema={
             "type": "object",
             "properties": {
                 "release_id": {"type": "integer", "minimum": 1, "description": "Signed stable-channel release ID from fleet_list_releases."},
-                "percentage": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Initial rollout percentage (1-100)."},
+                "percentage": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Initial rollout percentage (must be 1-25 for canary unless allow_skip_canary=true; recommended: 10)."},
+                "allow_skip_canary": {"type": "boolean", "description": "Set true only if the user explicitly authorized starting above 25%."},
             },
             "required": ["release_id", "percentage"],
             "additionalProperties": False,
@@ -405,13 +548,14 @@ STABLE_TOOLS: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         name="fleet_update_rollout",
-        description="Expand an existing rollout's percentage (monotonically increasing) or pause/resume delivery. Requires --enable-stable and matching rollout write token scope.",
+        description="Expand an existing rollout's percentage along the gradual ladder (e.g. 10% -> 50% -> 100%) or pause/resume delivery. Blocks expansion if failed or rolled-back clocks exist unless explicitly overridden. Requires --enable-stable and matching rollout write token scope.",
         input_schema={
             "type": "object",
             "properties": {
                 "rollout_id": {"type": "integer", "minimum": 1, "description": "Rollout ID to modify."},
                 "percentage": {"type": "integer", "minimum": 1, "maximum": 100, "description": "New higher rollout percentage (stable rollouts only)."},
                 "paused": {"type": "boolean", "description": "Set true to pause new authorizations or false to resume."},
+                "allow_expand_with_failures": {"type": "boolean", "description": "Set true only if the user explicitly authorized expanding despite failed/rolled-back clocks."},
             },
             "required": ["rollout_id"],
             "additionalProperties": False,

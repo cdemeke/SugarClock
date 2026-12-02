@@ -96,11 +96,24 @@ candidate/stable publication must preserve GitHub Latest and the legacy update
 offer. Never run the explicit legacy bridge promotion merely to release stable
 or reach 100%; it has broader consequences described in the migration document.
 
-In Fleet, select the stable release and requested initial percentage, or expand
-the existing rollout to the requested percentage. Check current failures,
-rollbacks, deferred devices, and contact status before expanding. Investigate
-new failures rather than automatically retrying or broadening delivery. Pause
-or rollback only within the user's authorized incident scope.
+In Fleet, follow the **4-stage gradual rollout ladder** unless the user
+explicitly authorizes skipping a stage:
+
+1. **Stage 1/4 · Candidate (Dev test clock):** Target the allowlisted dev clock
+   only and require `boot_validated` + physical check before promotion.
+2. **Stage 2/4 · Stable Canary (10%):** Start new stable rollouts at `10%` (the
+   MCP server blocks starting above `25%` unless `allow_skip_canary=true` is
+   explicitly authorized).
+3. **Stage 3/4 · Expanded Stable (50%):** Expand only after targeted canary
+   clocks report `boot_validated` with zero uninvestigated failures/rollbacks.
+4. **Stage 4/4 · Full Stable (100%):** Expand to `100%` after a healthy
+   observation window.
+
+Check current failures, rollbacks, deferred devices, and contact status before
+expanding. The MCP server blocks percentage expansion whenever `failed > 0` or
+`rolled_back > 0` unless explicitly overridden. Investigate new failures rather
+than automatically retrying or broadening delivery. Pause or rollback only
+within the user's authorized incident scope.
 
 Read back the saved percentage, release, and target count after mutation. If an
 action times out, refresh and inspect before repeating it. At 100%, new eligible
@@ -117,6 +130,14 @@ of pending targets, not an additional count. Distinguish stable rollout results
 from the dev candidate; include both only when clearly labeled and unique.
 Use the device inventory for the number currently reporting a version; that is
 a different measure from historical successful rollout acknowledgments.
+
+Every deployment or rollout status reply MUST include a clear **Rollout Stage &
+Next Action** block (using `stage_summary` from the MCP tools when available):
+
+- **Current Stage:** e.g. `Stage 2/4 · Stable Canary (10% — 15 / 149 clocks targeted)`
+- **Rollout Ladder:** show completed, current, and remaining stages (`Candidate ✓ → 10% [current] → 50% → 100%`)
+- **Health Gate:** `Ready to expand`, `Hold — waiting for boot_validated`, `Blocked — investigate failures/rollbacks`, or `Paused`, with live counts (`boot_validated`, `installing`, `deferred`, `waiting_for_contact`, `failed`, `rolled_back`)
+- **Next Action:** one concrete instruction naming what to wait for or check, and the exact next stage prompt the user can give when ready (for example: *"Once canary clocks report `boot_validated` with 0 failures, tell me: `Expand v0.5.0 rollout #3 to 50%`"*).
 
 Inspect Clock results or device detail when explaining deferrals; do not guess
 that all deferrals have the same cause. Auto-update preference is in device
