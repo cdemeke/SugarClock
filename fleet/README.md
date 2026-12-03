@@ -147,3 +147,25 @@ validation, battery and local-activity safeguards intact.
 Back up SQLite before upgrading (use the SQLite backup API, or stop writes and copy
 the database and WAL consistently). After deployment, verify `/healthz`, sign in,
 confirm expected device counts, and exercise a test clock before starting a rollout.
+
+## Local MCP server & scoped API tokens
+
+Agents can inspect fleet status, synchronize signed releases, and manage rollouts through a local `stdio` MCP server (`fleet/mcp_server.py`, pure Python 3 standard library — no extra packages required) instead of driving the web UI visually.
+
+1. **Enable API tokens on the Fleet server:** Set `FLEET_ADMIN_TOKENS_ENABLED=1` in `fleet/.env` and restart the service. Token authentication is disabled by default.
+2. **Mint a scoped token in the dashboard:** Sign into `/admin/tokens` with GitHub OAuth (token management is strictly browser-session-only and never accessible via bearer tokens). Pick a label per machine (for example `macbook-mcp`), select only the scopes you need (`read`, `releases:sync`, `rollouts:candidate`, and optionally `rollouts:stable`), and choose your allowlisted test clock UUID(s) if granting `rollouts:candidate`. Only the SHA-256 hash is stored in SQLite.
+3. **Store the token locally on each computer:**
+   ```bash
+   python3 -m fleet.mcp_server login --profile prod
+   ```
+   On macOS this stores the token in your local Keychain (`sugarclock-fleet-mcp`); on Linux/Windows it writes a `0600` file under `~/.config/sugarclock-fleet/`. Never commit tokens to Git.
+4. **Run the MCP server over `stdio`:**
+   ```bash
+   python3 -m fleet.mcp_server --url https://fleet.sugarclock.com --profile prod
+   ```
+   By default this exposes read, release-sync, and candidate tools only. Pass `--read-only` to expose only inspection tools, or `--enable-stable` to also register fleet-wide stable rollout tools (which still require a `rollouts:stable` token scope on the server).
+5. **Try it against the local synthetic demo:**
+   ```bash
+   python3 -m fleet.demo --demo-token-file /tmp/sugarclock-demo.token
+   python3 -m fleet.mcp_server check --url http://127.0.0.1:8081 --token-file /tmp/sugarclock-demo.token
+   ```

@@ -16,17 +16,17 @@ import uuid
 from flask import abort, request, session
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db
-from fleet.sugarfleet import rollouts
+from fleet.sugarfleet import rollouts, tokens
 from fleet.sugarfleet.security import hash_device_credential
 
 
-def build_demo(database, port):
+def build_demo(database, port, *, enable_tokens=False):
     secret = secrets.token_hex(32)
     app = create_app({'TESTING': True, 'DATABASE': str(database), 'SECRET_KEY': secret,
                       'DEVICE_CREDENTIAL_PEPPER': secret, 'GITHUB_ALLOWLIST': 'local-demo',
                       'SESSION_COOKIE_SECURE': False, 'IP_GEOLOCATION_ENABLED': False,
                       'TRUSTED_PROXY_HOPS': 0, 'GITHUB_CLIENT_ID': '', 'GITHUB_CLIENT_SECRET': '',
-                      'GITHUB_API_TOKEN': ''})
+                      'GITHUB_API_TOKEN': '', 'ADMIN_TOKENS_ENABLED': bool(enable_tokens)})
 
     @app.before_request
     def local_session():
@@ -36,8 +36,9 @@ def build_demo(database, port):
             abort(403)
         if request.path.endswith('/releases/sync') or request.path.endswith('/releases/import'):
             abort(403, 'Synthetic demo does not import real releases')
-        session['github_login'] = 'local-demo'
-        session.setdefault('csrf_token', secrets.token_urlsafe(32))
+        if 'Authorization' not in request.headers:
+            session['github_login'] = 'local-demo'
+            session.setdefault('csrf_token', secrets.token_urlsafe(32))
 
     now = int(time.time())
     with app.app_context():
@@ -75,17 +76,34 @@ def build_demo(database, port):
                '2026-09-12T00:00:00Z', now, 'synthetic-demo'))
         connection.commit()
         rollouts.create(connection, {'release_id':1, 'kind':'stable', 'percentage':10}, 'local-demo')
+        if enable_tokens:
+            desk = connection.execute("SELECT installation_id FROM devices WHERE id=1").fetchone()
+            _record, plaintext = tokens.create_token(
+                connection,
+                owner='local-demo',
+                label='local-demo-mcp',
+                scopes=['read', 'rollouts:candidate', 'rollouts:stable'],
+                candidate_devices=[desk['installation_id']],
+            )
+            app.config['DEMO_API_TOKEN'] = plaintext
     return app
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8081)
+    parser.add_argument('--demo-token-file', help='Enable synthetic API tokens and write a disposable bearer token (mode 0600) to this path')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error('port must be 1024–65535')
     with tempfile.TemporaryDirectory(prefix='sugarfleet-demo-') as directory:
-        app = build_demo(Path(directory) / 'demo.db', args.port)
+        app = build_demo(Path(directory) / 'demo.db', args.port, enable_tokens=bool(args.demo_token_file))
+        if args.demo_token_file:
+            token_path = Path(args.demo_token_file)
+            token_path.parent.mkdir(parents=True, exist_ok=True)
+            token_path.write_text(app.config['DEMO_API_TOKEN'] + '\n', encoding='utf-8')
+            token_path.chmod(0o600)
+            print(f'Disposable demo API token written to {token_path} (mode 0600).', flush=True)
         print('Synthetic local demo. Releases cannot reach real devices. Database is removed on exit.', flush=True)
         app.run(host='127.0.0.1', port=args.port, debug=False)
 

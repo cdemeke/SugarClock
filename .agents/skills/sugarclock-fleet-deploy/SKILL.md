@@ -25,10 +25,20 @@ rollout; this skill describes operational intent, not a frozen API contract:
 - `fleet/README.md`, `fleet/sugarfleet/admin.py`, and
   `fleet/sugarfleet/rollouts.py`: dashboard, APIs, eligibility, and rollout counts.
 
-Use Google Chrome and the existing signed-in profile for browser work, per the
-repo owner's preference. Use available supported browser tools; native Chrome
-accessibility control can be a fallback when the browser connection fails.
-Do not silently switch to an in-app browser. If neither Chrome path works,
+Use the local SugarClock Fleet MCP server (`fleet_*` tools: `fleet_overview`,
+`fleet_list_devices`, `fleet_get_device`, `fleet_list_releases`,
+`fleet_list_rollouts`, `fleet_sync_releases`, `fleet_deploy_candidate`,
+`fleet_finish_candidate`, `fleet_retry_rollout`, and opt-in stable tools) as the
+primary interface whenever it is configured and connected. It returns live
+structured JSON directly from `/admin/api/*` with server-enforced scopes and
+test-clock allowlists.
+
+When the Fleet MCP server is unavailable (or for session-only UI actions such as
+minting/revoking API tokens or editing device state/nicknames), fall back to
+Google Chrome with the existing signed-in profile, per the repo owner's
+preference. Use available supported browser tools; native Chrome accessibility
+control can be a fallback when the browser connection fails.
+Do not silently switch to an in-app browser. If neither MCP nor Chrome works,
 report the exact blocker and label any historical counts with their observation
 date. An unavailable preview alone does not establish that Chrome is unavailable.
 Never present cached counts as a live check. Do not copy cookies or credentials
@@ -86,11 +96,27 @@ candidate/stable publication must preserve GitHub Latest and the legacy update
 offer. Never run the explicit legacy bridge promotion merely to release stable
 or reach 100%; it has broader consequences described in the migration document.
 
-In Fleet, select the stable release and requested initial percentage, or expand
-the existing rollout to the requested percentage. Check current failures,
-rollbacks, deferred devices, and contact status before expanding. Investigate
-new failures rather than automatically retrying or broadening delivery. Pause
-or rollback only within the user's authorized incident scope.
+In Fleet, follow the **4-stage gradual rollout ladder** unless the user
+explicitly authorizes skipping a stage:
+
+1. **Stage 1/4 · Candidate (Dev test clock):** Target the allowlisted dev clock
+   only and require `boot_validated` + physical check before promotion (no
+   multi-day soak needed).
+2. **Stage 2/4 · Stable Canary (10%):** Start new stable rollouts at `10%` (the
+   MCP server blocks starting above `25%` unless `allow_skip_canary=true` is
+   explicitly authorized). **Soak 2 days** so canary clocks pass through
+   nightly maintenance windows.
+3. **Stage 3/4 · Expanded Stable (50%):** Expand only after targeted canary
+   clocks report `boot_validated` with zero uninvestigated failures/rollbacks.
+   **Soak 2 days** before full rollout.
+4. **Stage 4/4 · Full Stable (100%):** Expand to `100%` after a healthy
+   observation window and **monitor for 3 days**.
+
+Check current failures, rollbacks, deferred devices, and contact status before
+expanding. The MCP server blocks percentage expansion whenever `failed > 0` or
+`rolled_back > 0` unless explicitly overridden. Investigate new failures rather
+than automatically retrying or broadening delivery. Pause or rollback only
+within the user's authorized incident scope.
 
 Read back the saved percentage, release, and target count after mutation. If an
 action times out, refresh and inspect before repeating it. At 100%, new eligible
@@ -107,6 +133,27 @@ of pending targets, not an additional count. Distinguish stable rollout results
 from the dev candidate; include both only when clearly labeled and unique.
 Use the device inventory for the number currently reporting a version; that is
 a different measure from historical successful rollout acknowledgments.
+
+Every deployment or rollout status reply MUST use a concise, glanceable
+Markdown format populated from `stage_summary` (avoid dense prose paragraphs):
+
+```markdown
+**v<version> Rollout (#<id>)** · Observed `<YYYY-MM-DD HH:MM UTC>`
+
+| Stage | Status | Devices | % of Fleet | Wait / Target Date |
+| --- | --- | --- | --- | --- |
+| 1. Dev Candidate | ✅ Done / 🔵 Current | 1 clock | Dev only | — |
+| 2. Canary | 🔵 Current / ✅ Done / ⏭️ Next | <n> clocks | 10% | <wait & YYYY-MM-DD> |
+| 3. Expanded | ⏭️ Next / 🔵 Current / ✅ Done / ⬜ Pending | <n> clocks (+<delta>) | 50% | <wait & YYYY-MM-DD> |
+| 4. Full Rollout | ⬜ Pending / 🔵 Current / ✅ Done | <n> clocks (+<delta>) | 100% | Monitor 3 days |
+
+**Health Gate:** `<stage_summary.gate_label, e.g. ⏳ Soaking Canary / 🟢 Ready to expand Canary / 🔴 Blocked on Canary>` — `<boot_validated>/<targeted>` boot-validated · `<installing>` installing · `<deferred>` deferred · `<waiting_for_contact>` waiting · `<failed>` failed · `<rolled_back>` rolled back
+**Next Action (<YYYY-MM-DD>):** <one crisp sentence + exact command to advance or pause>
+```
+
+Bold the active row in the table so the current stage stands out immediately. Keep
+any extra notes (such as deferral causes or auto-update settings) to 1–3 short
+bullets below the table.
 
 Inspect Clock results or device detail when explaining deferrals; do not guess
 that all deferrals have the same cause. Auto-update preference is in device
