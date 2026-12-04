@@ -1,21 +1,79 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val keystoreProperties = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(propName: String, envName: String): String? =
+    keystoreProperties.getProperty(propName)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFilePath = signingProp("storeFile", "SUGARCLOCK_UPLOAD_STORE_FILE")
+val releaseStorePassword = signingProp("storePassword", "SUGARCLOCK_UPLOAD_STORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "SUGARCLOCK_UPLOAD_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "SUGARCLOCK_UPLOAD_KEY_PASSWORD")
+
+val releaseStoreFile: File? = releaseStoreFilePath?.let { raw ->
+    val expanded = if (raw.startsWith("~/")) {
+        System.getProperty("user.home") + raw.removePrefix("~")
+    } else {
+        raw
+    }
+    val candidate = File(expanded)
+    if (candidate.isAbsolute) candidate else rootProject.file(expanded)
+}
+
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.isFile &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
+val buildingPlayBundle = gradle.startParameter.taskNames.any {
+    it.contains("bundleRelease", ignoreCase = true) ||
+        it.contains("publishRelease", ignoreCase = true)
+}
+
+if (buildingPlayBundle && !hasReleaseSigning) {
+    throw GradleException(
+        "Play Store bundleRelease requires release signing. Configure android/keystore.properties " +
+            "(storeFile, storePassword, keyAlias, keyPassword) or SUGARCLOCK_UPLOAD_* environment variables."
+    )
+}
+
 android {
     namespace = "com.sugarclock.companion"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sugarclock.companion"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 47
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -29,8 +87,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Use debug keystore for local sideload-ready builds when no release keystore is configured
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                // Local sideload-ready fallback when no release keystore is configured
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

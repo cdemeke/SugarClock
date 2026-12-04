@@ -36,8 +36,12 @@ __pycache__/
 # Browser test dependencies
 node_modules/
 
-# Android / Gradle build outputs
+# Android / Gradle build outputs and signing secrets
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.p12

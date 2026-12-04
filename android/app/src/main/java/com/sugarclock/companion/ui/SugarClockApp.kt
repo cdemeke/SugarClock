@@ -166,6 +166,7 @@ fun SugarClockRoot(
     var inInitialOnboarding by rememberSaveable {
         mutableStateOf(initialPreviewRoute == null && state.clocks.isEmpty())
     }
+    var showInitialHelp by rememberSaveable { mutableStateOf(false) }
     val isPreview = initialPreviewRoute != null
 
     LaunchedEffect(state.clocks.isEmpty()) {
@@ -216,17 +217,23 @@ fun SugarClockRoot(
     BackHandler(enabled = backStack.size > 1) { pop() }
 
     if (inInitialOnboarding && !isPreview) {
-        OnboardingScreen(
-            coordinator = coordinator,
-            state = state,
-            entry = OnboardingEntry.WELCOME,
-            embeddedWelcome = true,
-            onFinished = { id ->
-                inInitialOnboarding = false
-                popToRoot()
-                if (id != null) push(AppRoute.Device(id))
-            },
-        )
+        if (showInitialHelp) {
+            BackHandler { showInitialHelp = false }
+            TroubleshootingScreen(onBack = { showInitialHelp = false })
+        } else {
+            OnboardingScreen(
+                coordinator = coordinator,
+                state = state,
+                entry = OnboardingEntry.WELCOME,
+                embeddedWelcome = true,
+                onFinished = { id ->
+                    inInitialOnboarding = false
+                    popToRoot()
+                    if (id != null) push(AppRoute.Device(id))
+                },
+                onOpenHelp = { showInitialHelp = true },
+            )
+        }
         return
     }
 
@@ -259,6 +266,7 @@ fun SugarClockRoot(
                 }
             },
             onCancel = { pop() },
+            onOpenHelp = { push(AppRoute.Help) },
         )
 
         is AppRoute.Device -> {

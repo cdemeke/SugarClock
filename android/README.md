@@ -1,6 +1,6 @@
 # SugarClock for Android
 
-Native Jetpack Compose + Bluetooth LE + Local Wi-Fi companion for SugarClock firmware (0.2.x Wi-Fi and 0.3.x BLE protocol 1). Minimum SDK: **Android 8.0 (API 26)**, Target SDK: **Android 15 (API 35)**.
+Native Jetpack Compose + Bluetooth LE + Local Wi-Fi companion for SugarClock firmware (0.2.x Wi-Fi and 0.3.x BLE protocol 1). Minimum SDK: **Android 8.0 (API 26)**, Target SDK: **Android 16 (API 36)**.
 
 ## Shared Spec & Zero Duplication Architecture
 
@@ -27,8 +27,21 @@ cd android
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 ./gradlew assembleRelease
+./gradlew bundleRelease
 ```
 
-The installable sideload APK is emitted at:
-- `android/app/build/outputs/apk/release/app-release.apk` (minified & shrunk release build)
-- `android/app/build/outputs/apk/debug/app-debug.apk` (debug build with preview harness)
+### Play Store Release Signing
+
+Create a local, gitignored `android/keystore.properties` (or set `SUGARCLOCK_UPLOAD_STORE_FILE`, `SUGARCLOCK_UPLOAD_STORE_PASSWORD`, `SUGARCLOCK_UPLOAD_KEY_ALIAS`, `SUGARCLOCK_UPLOAD_KEY_PASSWORD`):
+
+```properties
+storeFile=/path/to/sugarclock-play-upload.jks
+storePassword=...
+keyAlias=sugarclock-upload
+keyPassword=...
+```
+
+Outputs:
+- `android/app/build/outputs/bundle/release/app-release.aab` (signed Play Store bundle; requires release signing)
+- `android/app/build/outputs/apk/release/app-release.apk` (minified & shrunk release APK)
+- `android/app/build/outputs/apk/debug/app-debug.apk` (debug APK with preview harness)
