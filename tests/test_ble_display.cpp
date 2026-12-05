@@ -16,7 +16,7 @@ bool ota_is_busy() {return updating;}
 bool buzzer_is_active() {return buzzing;}
 bool notify_is_urgent() {return urgent;}
 static bool stale=false;
-bool engine_urgent_glucose_active() {return cfg.glucose_enabled && reading.valid && !stale && (reading.glucose<cfg.thresh_urgent_low || reading.glucose>cfg.thresh_urgent_high);}
+bool engine_urgent_low_active() {return cfg.glucose_enabled && reading.valid && !stale && reading.glucose<cfg.thresh_urgent_low;}
 // The test runner supplies the actual renderer body from ble_manager.cpp.
 #include "ble_render.inc"
 static void frame(char expected) {
@@ -36,12 +36,18 @@ int main() {
  updating=true;frame('G');updating=false;
  buzzing=true;frame('G');buzzing=false;
  urgent=true;frame('G');urgent=false;
- reading.glucose=40;frame('G');stale=true;frame('P');stale=false;reading.glucose=350;frame('G');reading.glucose=100;
+ reading.glucose=40;frame('G');stale=true;frame('P');stale=false;reading.glucose=350;frame('P');reading.glucose=100;
  enabled=false;frame('G');enabled=true;
  passkeyUntil=now+30000;
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
  assert(FastLED.last[3].r==0); // Code pixels replace all normal/admission text.
  int lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
+ // Urgent high still shows the passkey; urgent low still preempts it.
+ reading.glucose=350;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[3].r==0);
+ lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
+ reading.glucose=40;frame('G');reading.glucose=100;
  now=passkeyUntil;frame('P'); // Expired passkey is never left visible.
  // Periodically shows the 6-char device suffix during open pairing.
  now=5000;

@@ -312,11 +312,8 @@ static void check_alerts() {
     shown_sweep_hz = sweep_hz;
 }
 
-static bool urgent_glucose_is_active() {
-    AppConfig& cfg = config_get();
-    if (!cfg.glucose_enabled) return false;
-    const GlucoseReading& reading = http_get_reading();
-    if (!reading.valid) return false;
+static bool urgent_glucose_reading_fresh(const AppConfig& cfg, const GlucoseReading& reading) {
+    if (!cfg.glucose_enabled || !reading.valid) return false;
 
     if (cfg.data_source != 2) {
         unsigned long stale_ms = (unsigned long)cfg.stale_timeout_min * 60UL * 1000UL;
@@ -326,12 +323,30 @@ static bool urgent_glucose_is_active() {
         }
     }
 
-    return reading.glucose < cfg.thresh_urgent_low ||
-           reading.glucose > cfg.thresh_urgent_high;
+    return true;
+}
+
+static bool urgent_low_is_active() {
+    AppConfig& cfg = config_get();
+    const GlucoseReading& reading = http_get_reading();
+    return urgent_glucose_reading_fresh(cfg, reading) &&
+           reading.glucose < cfg.thresh_urgent_low;
+}
+
+static bool urgent_glucose_is_active() {
+    AppConfig& cfg = config_get();
+    const GlucoseReading& reading = http_get_reading();
+    return urgent_glucose_reading_fresh(cfg, reading) &&
+           (reading.glucose < cfg.thresh_urgent_low ||
+            reading.glucose > cfg.thresh_urgent_high);
 }
 
 bool engine_urgent_glucose_active() {
     return urgent_glucose_is_active();
+}
+
+bool engine_urgent_low_active() {
+    return urgent_low_is_active();
 }
 
 // Snooze alerts (called from button handler). Also stops a sound test; when
