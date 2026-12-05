@@ -2,8 +2,7 @@
 
 Use the fields and assets in this folder to replace the default `(unreviewed)` placeholder page in **Google Play Console**.
 
-> **Important — Package ID Check:**  
-> Your current Play Console listing shows package ID **`com.bloodsugarninja.android`**, while the Android project currently uses **`com.sugarclock.companion`** (matching the iOS bundle ID). Google Play requires the `.aab` `applicationId` to match the Play Console listing's package ID exactly (package IDs cannot be renamed once registered in Play Console). Either update `applicationId` in `android/app/build.gradle.kts` to `"com.bloodsugarninja.android"`, or create a new Play Console app with `"com.sugarclock.companion"`.
+> **Package ID:** `com.sugarclock.companion` (create a new Play Console app with this package ID so Android, iOS, and `https://sugarclock.com/privacy/` match).
 
 ---
 
@@ -43,7 +42,7 @@ Use the fields and assets in this folder to replace the default `(unreviewed)` p
   Once configured, your SugarClock fetches readings directly over its own Wi-Fi connection. Its display and alerts keep running independently even when your phone is away or the app is closed. No SugarClock account or subscription is required.
 
   IMPORTANT NOTICE
-  Requires Android 8.0 or later and a compatible SugarClock device. SugarClock configures a companion display only. It does not measure glucose, calculate insulin doses, or replace your primary glucose monitoring device, its alarms, or professional medical advice.
+  Requires Android 8.0 or later and a compatible SugarClock device. SugarClock configures a companion display only and is for informational purposes. It does not measure glucose, diagnose or treat any condition, calculate insulin doses, or replace your primary glucose monitoring device or its alarms. Always consult a qualified healthcare professional for medical advice, diagnoses, and treatment decisions.
   ```
 
 ### Graphics to Upload
@@ -51,7 +50,7 @@ Use the fields and assets in this folder to replace the default `(unreviewed)` p
 |---|---|---|
 | **App icon** | `app-icon-512.png` | 512 × 512 px (RGB PNG) |
 | **Feature graphic** | `feature-graphic-1024x500.png` | 1024 × 500 px (RGB PNG) |
-| **Phone screenshots** (upload 4–6) | `screenshots/01-welcome.png` … `06-cgm-sources.png` | 1080 × 2400 px (PNG) |
+| **Phone screenshots** (upload all 6) | `screenshots/01-welcome.png` … `06-diagnostics.png` | 1080 × 1920 px (Storefront-framed RGB PNG) |
 
 ---
 
@@ -69,6 +68,14 @@ Complete these 4 sections in **Google Play Console → App content** (takes ~5�
 4. **Health apps declaration & Target audience**
    - Declare as a companion display / health utility (not a medical device, does not diagnose/treat/measure glucose directly).
    - Set **Target audience** appropriately (e.g., 13+ or 18+ depending on your preference so you don't trigger Families Policy review).
-5. **Submit a Closed Testing release** *(removes `(unreviewed)` and "unverified test build" warning)*
+5. **App access (`Policy and programs → App content → App access`)**
+   - Select **All or some functionality is restricted** (hardware-gated) or provide reviewer instructions so Google's review team doesn't reject the app for requiring a physical SugarClock:
+     ```
+     SugarClock is a companion setup and configuration utility for physical SugarClock LED display hardware (Ulanzi TC001 running SugarClock firmware; sold separately). No user account or login is required to use the SugarClock app itself.
+
+     Without a physical SugarClock device nearby, reviewers can inspect the Welcome onboarding flow, Bluetooth/Wi-Fi discovery screens, the Privacy Policy link, the non-medical-device notice, and the Help & Troubleshooting guide (accessible via the "?" button on Welcome or My Clocks). Pairing over Bluetooth LE or connecting over local LAN Wi-Fi requires a powered SugarClock display.
+     ```
+6. **Submit a Closed Testing release** *(removes `(unreviewed)` and "unverified test build" warning)*
    - **Internal testing** tracks are intentionally never reviewed by Google, so Play always appends `(unreviewed)` and hides your icon/title from testers until the app has passed at least one review.
-   - Uploading your signed `.aab` to **Closed testing** (even with just yourself or a small tester list) and submitting for review clears `(unreviewed)` and renders the full polished Play Store page!
+   - Uploading your signed `.aab` (`android/app/build/outputs/bundle/release/app-release.aab`) to **Closed testing** and submitting for review clears `(unreviewed)` and renders the full polished Play Store page!
+   - *(If your developer account is a personal account created on or after Nov 13, 2023, Google requires at least **12 testers** opted-in continuously for **14 consecutive days** in Closed testing before Production access unlocks.)*

@@ -102,6 +102,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -172,6 +173,7 @@ fun OnboardingScreen(
     previewPlugHelp: Boolean = false,
     onFinished: (String?) -> Unit,
     onCancel: () -> Unit = {},
+    onOpenHelp: (() -> Unit)? = null,
 ) {
     val palette = SugarTheme.colors
     val scope = rememberCoroutineScope()
@@ -780,6 +782,17 @@ fun OnboardingScreen(
             },
             topRight = {
                 when (screen) {
+                    OnboardingStep.WELCOME -> {
+                        if (onOpenHelp != null) {
+                            SugarHeroIconButton(
+                                icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = "Help & Privacy",
+                                onClick = onOpenHelp,
+                            )
+                        } else {
+                            Spacer(Modifier.size(40.dp))
+                        }
+                    }
                     OnboardingStep.PLUG_IN, OnboardingStep.FOUND_BLUETOOTH,
                     OnboardingStep.ENTER_CODE, OnboardingStep.FAILED_PAIR -> {
                         SugarHeroIconButton(
@@ -1052,6 +1065,37 @@ fun OnboardingScreen(
                         title = "Your glucose,\nat a glance",
                         subtitle = "Set up your SugarClock in about two minutes.",
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Companion display utility only — not a medical device. Always use your primary glucose monitor and consult a healthcare professional for medical decisions.",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = palette.secondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Privacy Policy",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            textDecoration = TextDecoration.Underline,
+                            modifier = Modifier
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://sugarclock.com/privacy/"))
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 OnboardingStep.PLUG_IN -> {
                     OnboardingHeading(

@@ -26,7 +26,9 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Power
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.QuestionMark
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Wifi
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sugarclock.companion.BuildConfig
 import com.sugarclock.companion.core.ClockCoordinator
 import com.sugarclock.companion.core.ClockState
 import com.sugarclock.companion.core.CompanionSpec
@@ -376,6 +379,63 @@ fun TroubleshootingScreen(onBack: () -> Unit) {
                 if (idx < topics.lastIndex) SugarDivider(inset = 60.dp)
             }
         }
+
+        SugarGroup {
+            SugarListRow(
+                icon = Icons.Rounded.PrivacyTip,
+                title = "Privacy Policy",
+                subtitle = "sugarclock.com/privacy",
+                showChevron = true,
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://sugarclock.com/privacy/"))
+                        )
+                    }
+                },
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = palette.secondary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Important Medical Notice",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.text,
+                )
+            }
+            Text(
+                text = "SugarClock configures a companion display only and is for informational purposes. It does not measure glucose, diagnose or treat any condition, calculate insulin doses, or replace your primary glucose monitoring device or its alarms. Always consult a qualified healthcare professional for medical advice, diagnoses, and treatment decisions.",
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = palette.secondary,
+            )
+        }
+
+        Text(
+            text = "SugarClock ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            fontSize = 12.sp,
+            color = palette.secondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 
     activeTopic?.let { topic ->
