@@ -400,8 +400,9 @@ void ble_loop() {
 }
 void ble_render() {
  if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
- // Match the engine's freshness rules so a stale urgent reading cannot hide pairing.
- if(engine_urgent_glucose_active()) return;
+ // Urgent lows still preempt pairing, while urgent highs allow pairing and passkey display.
+ // Match the engine's freshness rules so a stale urgent low cannot hide pairing.
+ if(engine_urgent_low_active()) return;
  static const uint16_t hexGlyphs[]={0x7B6F,0x2492,0x73E7,0x73CF,0x5BC9,0x79CF,0x79EF,0x7249,0x7BEF,0x7BCF,0x7BED,0x6BAE,0x7927,0x6B6E,0x79A7,0x79A4};
  auto drawHex6=[&](const char* s,uint16_t col) {
   for(int d=0;d<6 && s[d];++d) {

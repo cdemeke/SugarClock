@@ -68,7 +68,10 @@ int main() {
  engine_rebuild_toggle_order();assert(toggle_count==4);
  weatherReady=false;
  cfg.alarm_hz=2700;cfg.alarm_style=ALARM_STYLE_WARBLE;
- check_alerts();assert(alarm==ALARM_URGENT && alarm_hz==2700 && alarm_style==ALARM_STYLE_WARBLE);assert(urgent_glucose_is_active());update_alarm_flash();
+ check_alerts();assert(alarm==ALARM_URGENT && alarm_hz==2700 && alarm_style==ALARM_STYLE_WARBLE);assert(urgent_glucose_is_active());assert(engine_urgent_low_active());update_alarm_flash();
+ // Urgent high counts as urgent glucose (e.g. for OTA deferral) without triggering urgent-low pairing suppression.
+ reading.glucose=350;assert(urgent_glucose_is_active());assert(!engine_urgent_low_active());
+ reading.glucose=40;
  // Out-of-range saved values fall back to the defaults.
  cfg.alarm_hz=50;cfg.alarm_style=9;check_alerts();assert(alarm_hz==ALARM_DEFAULT_HZ && alarm_style==ALARM_STYLE_STEADY);
  // A failed earlier reachability probe cannot obscure recovered fresh glucose,
