@@ -408,6 +408,7 @@ class LocalNetworkClockClient(
         val wifi = runCatching { get("/api/wifi/status") }.getOrDefault(emptyMap())
         val config = runCatching { get("/api/config") }.getOrDefault(emptyMap())
         val ota = runCatching { get("/api/ota/status") }.getOrDefault(emptyMap())
+        val glucoseResult = runCatching { get("/api/test/glucose/result") }.getOrDefault(emptyMap())
         val pending = ota["request_pending"].asBoolOrNull()
         val failed = ota["request_failed"].asBoolOrNull()
         fun probe(v: Any?): Int = when (v as? String) {
@@ -427,6 +428,8 @@ class LocalNetworkClockClient(
         out["provider_reachable"] = probe(checks["data"])
         out["data_received"] = clock["valid"].asBoolOrNull() ?: false
         out["provider_failures"] = clock["failure_count"].asIntOrNull() ?: 0
+        glucoseResult["pending"].asBoolOrNull()?.let { out["provider_fetching"] = it }
+        glucoseResult["http_code"].asIntOrNull()?.let { out["provider_http"] = it }
         out["ota"] = mapOf(
             "state" to ((ota["state"] as? String) ?: "unknown"),
             "progress" to (ota["progress"].asIntOrNull() ?: 0),

@@ -201,8 +201,8 @@ fun BloodSugarScreen(
 
     val alarmSummary = if (!alertsOn) "Off" else {
         val mode = state.draftInt("alert_mode", 0)
-        val lo = state.draftText("alert_low", "70")
-        val hi = state.draftText("alert_high", "250")
+        val lo = state.draftText("alert_low", if (useMMOL) "3.1" else "55")
+        val hi = state.draftText("alert_high", if (useMMOL) "17.8" else "320")
         when (mode) {
             1 -> "Low · $lo"
             2 -> "High · $hi"
@@ -491,14 +491,14 @@ fun AlarmsScreen(
     val useMMOL = state.draftBool("use_mmol", false)
 
     val lowMGDL = if (useMMOL) {
-        val d = state.settingsDraft.text["alert_low"]?.replace(',', '.')?.toDoubleOrNull() ?: 3.9
+        val d = state.settingsDraft.text["alert_low"]?.replace(',', '.')?.toDoubleOrNull() ?: 3.1
         (d * 18.0).roundToInt()
-    } else state.draftInt("alert_low", 70)
+    } else state.draftInt("alert_low", 55)
 
     val highMGDL = if (useMMOL) {
-        val d = state.settingsDraft.text["alert_high"]?.replace(',', '.')?.toDoubleOrNull() ?: 13.9
+        val d = state.settingsDraft.text["alert_high"]?.replace(',', '.')?.toDoubleOrNull() ?: 17.8
         (d * 18.0).roundToInt()
-    } else state.draftInt("alert_high", 250)
+    } else state.draftInt("alert_high", 320)
 
     fun setThreshold(mgdl: Int, key: String) {
         if (useMMOL) coordinator.updateDraftText(String.format(Locale.US, "%.1f", mgdl / 18.0), key)

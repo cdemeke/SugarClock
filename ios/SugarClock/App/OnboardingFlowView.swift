@@ -79,6 +79,12 @@ struct OnboardingFlowView: View {
     @State private var joiningWiFi = false
     @State private var wifiError = ""
 
+    private enum SourceSyncStatus: Equatable {
+        case idle
+        case syncing(title: String, detail: String)
+        case failed(String)
+    }
+
     // Blood sugar (Step 4)
     @State private var selectedSource = 1 // 1 = Dexcom, 3 = Libre, 0 = Nightscout, 2 = Demo
     @State private var dexcomUser = ""
@@ -90,8 +96,11 @@ struct OnboardingFlowView: View {
     @State private var nightscoutToken = ""
     @State private var showSourcePw = false
     @State private var connectingSource = false
+    @State private var sourceConnectingLabel = "Connecting…"
     @State private var sourceError = ""
-    @State private var sourceSavedPendingReading = false
+    @State private var sourceSyncStatus: SourceSyncStatus = .idle
+    @State private var sourceNeedsSave = true
+    @State private var sourceBackgroundTask: Task<Void, Never>?
 
     // Alarms (Step 5)
     @State private var selectedAlarm = "both" // "both", "low", "none"
@@ -269,11 +278,19 @@ struct OnboardingFlowView: View {
         .onAppear { bootstrapOnAppear() }
         .onDisappear {
             stopAlarmPreview()
+            stopBackgroundSourceSync()
             #if DEBUG
             if previewStatic { return }
             #endif
             if !model.reconnecting, !model.busy { bluetooth.stopScan() }
         }
+        .onChange(of: dexcomUser) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: dexcomPass) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: dexcomUS) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: libreEmail) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: librePass) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: nightscoutURL) { _, _ in markSourceCredentialsEdited() }
+        .onChange(of: nightscoutToken) { _, _ in markSourceCredentialsEdited() }
         .onChange(of: bluetooth.devices.count) { _, _ in
             syncDefaultBluetoothSelection()
         }
@@ -514,13 +531,14 @@ struct OnboardingFlowView: View {
                 }
             }
         case .alarms:
+            let useMMOL = model.settings["use_mmol"] as? Bool == true
             ZStack {
                 Circle().fill(softColor).frame(width: 158, height: 158)
                 if playingAlarmSound {
                     RadarRingsView()
                 }
                 PixelClockArt(
-                    text: "55 v",
+                    text: useMMOL ? "3.1 v" : "55 v",
                     tone: .low,
                     animation: playingAlarmSound ? .flash(flashToken) : .blink
                 )
@@ -788,8 +806,31 @@ struct OnboardingFlowView: View {
                     )
                 }
 
-                if !sourceError.isEmpty {
-                    Text(sourceError)
+                switch sourceSyncStatus {
+                case .idle:
+                    EmptyView()
+                case .syncing(let title, let detail):
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Self.brand)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(SugarTheme.text)
+                            Text(detail)
+                                .font(.footnote)
+                                .foregroundStyle(SugarTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                    .background(Self.brandTint, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.top, 2)
+                case .failed(let message):
+                    Text(message)
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
@@ -799,7 +840,7 @@ struct OnboardingFlowView: View {
                     Image(systemName: "checkmark.shield")
                         .font(.subheadline)
                         .foregroundStyle(Self.brand)
-                    Text("Saved only on your clock. We never see it.")
+                    Text("Saved only on your clock.")
                         .font(.footnote)
                         .foregroundStyle(SugarTheme.secondary)
                 }
@@ -1010,7 +1051,9 @@ struct OnboardingFlowView: View {
                         Task { await connectDemoAndFinishSource() }
                     } else {
                         sourceError = ""
-                        sourceSavedPendingReading = false
+                        sourceSyncStatus = .idle
+                        sourceNeedsSave = true
+                        stopBackgroundSourceSync()
                         go(to: .signIn)
                     }
                 } label: {
@@ -1023,24 +1066,39 @@ struct OnboardingFlowView: View {
                 .disabled(connectingSource)
 
             case .signIn:
-                Button {
-                    Task { await connectSelectedGlucoseSource() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if connectingSource { ProgressView().tint(.white) }
-                        Text(connectingSource ? "Connecting…" : (sourceSavedPendingReading ? "Check again" : "Connect"))
-                    }
-                }
-                .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
-                .disabled(connectingSource || !canConnectSource)
-
-                if sourceSavedPendingReading, !connectingSource {
-                    Button("Continue while it syncs") {
-                        sourceSavedPendingReading = false
-                        sourceError = ""
+                if case .syncing = sourceSyncStatus, !connectingSource {
+                    Button("Continue") {
+                        stopBackgroundSourceSync()
+                        sourceSyncStatus = .idle
                         go(to: .alarms)
                     }
+                    .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
+
+                    Button("Check again") {
+                        Task { await connectSelectedGlucoseSource() }
+                    }
                     .buttonStyle(OnboardingPillButtonStyle(variant: .tertiary))
+                } else {
+                    let isRetry = if case .failed = sourceSyncStatus { !sourceNeedsSave } else { false }
+                    Button {
+                        Task { await connectSelectedGlucoseSource() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if connectingSource { ProgressView().tint(.white) }
+                            Text(connectingSource ? sourceConnectingLabel : (isRetry ? "Try again" : "Connect"))
+                        }
+                    }
+                    .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
+                    .disabled(connectingSource || !canConnectSource)
+
+                    if isRetry, !connectingSource {
+                        Button("Continue anyway") {
+                            stopBackgroundSourceSync()
+                            sourceSyncStatus = .idle
+                            go(to: .alarms)
+                        }
+                        .buttonStyle(OnboardingPillButtonStyle(variant: .tertiary))
+                    }
                 }
 
             case .alarms:
@@ -1343,6 +1401,7 @@ struct OnboardingFlowView: View {
 
     // MARK: - Navigation & Actions
     private func go(to next: Screen, push: Bool = true) {
+        if next != .signIn { stopBackgroundSourceSync() }
         if push, next != screen { history.append(screen) }
         withAnimation(.easeInOut(duration: 0.22)) {
             screen = next
@@ -1351,6 +1410,7 @@ struct OnboardingFlowView: View {
 
     private func goBack() {
         stopAlarmPreview()
+        stopBackgroundSourceSync()
         if let prev = history.popLast() {
             withAnimation(.easeInOut(duration: 0.22)) { screen = prev }
         } else if embeddedWelcome {
@@ -1556,8 +1616,18 @@ struct OnboardingFlowView: View {
         }
     }
 
-    private var onboardingAlarmLow: Int { model.settings["alert_low"] as? Int ?? 70 }
-    private var onboardingAlarmHigh: Int { model.settings["alert_high"] as? Int ?? 250 }
+    private var onboardingAlarmLow: Int {
+        if model.settings["alert_enabled"] as? Bool == true, let saved = model.settings["alert_low"] as? Int {
+            return saved
+        }
+        return 55
+    }
+    private var onboardingAlarmHigh: Int {
+        if model.settings["alert_enabled"] as? Bool == true, let saved = model.settings["alert_high"] as? Int {
+            return saved
+        }
+        return 320
+    }
 
     private func joinSelectedWiFi() async {
         let targetSSID = chooseOtherNetwork ? manualSSID.trimmingCharacters(in: .whitespacesAndNewlines) : selectedSSID
@@ -1637,67 +1707,185 @@ struct OnboardingFlowView: View {
         go(to: .alarms)
     }
 
-    private func connectSelectedGlucoseSource() async {
-        connectingSource = true
-        sourceError = ""
-        defer { connectingSource = false }
+    private func markSourceCredentialsEdited() {
+        guard !connectingSource else { return }
+        sourceNeedsSave = true
+        stopBackgroundSourceSync()
+        if sourceSyncStatus != .idle { sourceSyncStatus = .idle }
+    }
 
-        var patch: [String: Any] = ["data_source": selectedSource]
-        let supported = Set(model.fields.compactMap { $0["key"] as? String })
-        if supported.contains("glucose_enabled") { patch["glucose_enabled"] = true }
+    private func stopBackgroundSourceSync() {
+        sourceBackgroundTask?.cancel()
+        sourceBackgroundTask = nil
+    }
+
+    private func authRejectedMessage() -> String {
         switch selectedSource {
         case 1:
-            patch["dexcom_username"] = dexcomUser.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !dexcomPass.isEmpty { patch["dexcom_password"] = dexcomPass }
-            patch["dexcom_us"] = dexcomUS
+            return "Dexcom didn't accept that login. Check your username, password, and US/International server."
         case 3:
-            let email = libreEmail.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !email.isEmpty { patch["libre_email"] = email }
-            if !librePass.isEmpty { patch["libre_password"] = librePass }
-        case 0:
-            let url = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !url.isEmpty { patch["server_url"] = url }
-            if !nightscoutToken.isEmpty { patch["auth_token"] = nightscoutToken }
+            return "LibreLinkUp didn't accept that login. Check your email and password."
         default:
-            break
+            return "Nightscout rejected the connection. Check your URL and API token."
+        }
+    }
+
+    private func evaluateSourceSyncSnapshot() -> SourceSyncStatus? {
+        let received = model.status["data_received"] as? Bool == true
+        let failures = model.status["provider_failures"] as? Int ?? 0
+        let fetching = model.status["provider_fetching"] as? Bool ?? false
+        let code = model.status["provider_http"] as? Int ?? 0
+
+        if received && failures == 0 {
+            return .idle // caller checks received directly for confirmation
+        }
+        guard failures > 0 && !fetching else { return nil }
+
+        if code == 200 {
+            let detail = selectedSource == 1
+                ? "Make sure Share is turned on in the Dexcom app with at least one follower. You can continue while it syncs."
+                : "Your clock is signed in, but no recent reading is available yet. You can continue while it syncs."
+            return .syncing(title: "Signed in to \(sourceRecapLabel) — no reading yet", detail: detail)
+        }
+        if code == 401 || code == 403 || code == 500 {
+            return .failed(authRejectedMessage())
+        }
+        if code > 0 {
+            return .failed("Saved on your clock, but \(sourceRecapLabel) returned an error (HTTP \(code)). Check your details and try again.")
+        }
+        return nil
+    }
+
+    private func startBackgroundSourceSync() {
+        stopBackgroundSourceSync()
+        let isBLE = model.activeLink == .bluetooth
+        sourceBackgroundTask = Task {
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .seconds(isBLE ? 6 : 4))
+                guard !Task.isCancelled else { return }
+                let stillWaiting = await MainActor.run {
+                    if screen != .signIn || connectingSource { return false }
+                    if case .syncing = sourceSyncStatus { return true }
+                    return false
+                }
+                guard stillWaiting else { return }
+                guard (try? await model.refresh()) != nil else { continue }
+                guard !Task.isCancelled else { return }
+                let done = await MainActor.run { () -> Bool in
+                    guard screen == .signIn, !connectingSource else { return true }
+                    let received = model.status["data_received"] as? Bool == true
+                    let failures = model.status["provider_failures"] as? Int ?? 0
+                    if received && failures == 0 {
+                        sourceSyncStatus = .idle
+                        showToast("\(sourceRecapLabel) connected")
+                        go(to: .alarms)
+                        return true
+                    }
+                    if let outcome = evaluateSourceSyncSnapshot() {
+                        if case .failed = outcome {
+                            sourceSyncStatus = outcome
+                            return true
+                        }
+                        if case .syncing = outcome {
+                            sourceSyncStatus = outcome
+                        }
+                    }
+                    return false
+                }
+                if done { return }
+            }
+        }
+    }
+
+    private func connectSelectedGlucoseSource() async {
+        stopBackgroundSourceSync()
+        connectingSource = true
+        sourceSyncStatus = .idle
+        defer { connectingSource = false }
+
+        let savedJustNow = sourceNeedsSave
+        if savedJustNow {
+            sourceConnectingLabel = "Saving to clock…"
+            var patch: [String: Any] = ["data_source": selectedSource]
+            let supported = Set(model.fields.compactMap { $0["key"] as? String })
+            if supported.contains("glucose_enabled") { patch["glucose_enabled"] = true }
+            switch selectedSource {
+            case 1:
+                patch["dexcom_username"] = dexcomUser.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !dexcomPass.isEmpty { patch["dexcom_password"] = dexcomPass }
+                patch["dexcom_us"] = dexcomUS
+            case 3:
+                let email = libreEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !email.isEmpty { patch["libre_email"] = email }
+                if !librePass.isEmpty { patch["libre_password"] = librePass }
+            case 0:
+                let url = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !url.isEmpty { patch["server_url"] = url }
+                if !nightscoutToken.isEmpty { patch["auth_token"] = nightscoutToken }
+            default:
+                break
+            }
+
+            let ok = await model.save(patch)
+            dexcomPass = ""; librePass = ""; nightscoutToken = ""
+            guard ok else {
+                sourceNeedsSave = true
+                sourceSyncStatus = .failed(model.message.isEmpty ? "Couldn't save your account. Check your details and try again." : model.message)
+                return
+            }
+            sourceNeedsSave = false
         }
 
-        let ok = await model.save(patch)
-        dexcomPass = ""; librePass = ""; nightscoutToken = ""
-        guard ok else {
-            sourceSavedPendingReading = false
-            sourceError = model.message.isEmpty ? "Couldn't save your account. Check your details and try again." : model.message
-            return
+        sourceConnectingLabel = savedJustNow ? "Connecting to \(sourceRecapLabel)…" : "Checking…"
+        let overBLE = model.activeLink == .bluetooth
+
+        // If re-checking without re-saving, check current status first in case a reading already arrived.
+        if !savedJustNow, (try? await model.refresh()) != nil {
+            let received = model.status["data_received"] as? Bool == true
+            let failures = model.status["provider_failures"] as? Int ?? 0
+            if received && failures == 0 {
+                showToast("\(sourceRecapLabel) connected")
+                go(to: .alarms)
+                return
+            }
         }
 
-        await model.triggerGlucoseTest()
+        // Over local Wi-Fi, explicitly queue an immediate fetch. Over Bluetooth,
+        // saving already reset the provider schedule and leaving BLE idle lets
+        // the clock acquire its network lease without starvation.
+        if !overBLE {
+            await model.triggerGlucoseTest()
+        }
+
+        let pollInterval: Double = overBLE ? 4.5 : 2.0
+        let maxPolls = overBLE ? 4 : 10
         var confirmedReading = false
-        for _ in 0..<6 {
-            try? await Task.sleep(for: .seconds(1.5))
+        for _ in 0..<maxPolls {
+            try? await Task.sleep(for: .seconds(pollInterval))
             guard (try? await model.refresh()) != nil else { continue }
             let received = model.status["data_received"] as? Bool == true
             let failures = model.status["provider_failures"] as? Int ?? 0
-            let fetching = model.status["provider_fetching"] as? Bool ?? false
             if received && failures == 0 {
                 confirmedReading = true
                 break
             }
-            if failures > 0 && !fetching {
-                sourceSavedPendingReading = true
-                let code = model.status["provider_http"] as? Int ?? 0
-                sourceError = (code == 401 || code == 403 || code == 500)
-                    ? "Credentials saved, but \(sourceRecapLabel) rejected the sign-in. Double-check your details and try again."
-                    : "Credentials saved, but \(sourceRecapLabel) didn't return a reading. Check your details or retry."
+            if let outcome = evaluateSourceSyncSnapshot(), outcome != .idle {
+                sourceSyncStatus = outcome
+                if case .syncing = outcome { startBackgroundSourceSync() }
                 return
             }
         }
+
         if confirmedReading {
-            sourceSavedPendingReading = false
+            sourceSyncStatus = .idle
             showToast("\(sourceRecapLabel) connected")
             go(to: .alarms)
         } else {
-            sourceSavedPendingReading = true
-            sourceError = "Credentials saved on clock, but no reading has arrived from \(sourceRecapLabel) yet. Check your login and tap Check again, or continue while it syncs."
+            sourceSyncStatus = .syncing(
+                title: "Saved on your clock",
+                detail: "Your clock is fetching your first \(sourceRecapLabel) reading in the background. It usually shows up within a minute."
+            )
+            startBackgroundSourceSync()
         }
     }
 

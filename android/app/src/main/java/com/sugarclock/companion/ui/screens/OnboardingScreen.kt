@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Bed
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.LocationOn
@@ -106,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sugarclock.companion.core.AndroidBluetoothTransport
 import com.sugarclock.companion.core.ClockCoordinator
+import com.sugarclock.companion.core.ClockLink
 import com.sugarclock.companion.core.ClockState
 import com.sugarclock.companion.core.ClockTimeZone
 import com.sugarclock.companion.core.LocalClockCandidate
@@ -140,6 +142,12 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class OnboardingEntry { WELCOME, PLUG_IN, ALREADY_SET_UP, RESUME_SETUP }
+
+private sealed class SourceSyncStatus {
+    data object Idle : SourceSyncStatus()
+    data class Syncing(val title: String, val detail: String) : SourceSyncStatus()
+    data class Failed(val message: String) : SourceSyncStatus()
+}
 
 enum class OnboardingStep {
     WELCOME, PLUG_IN, FOUND_BLUETOOTH, FOUND_WIFI, ENTER_CODE, FAILED_PAIR,
@@ -221,8 +229,11 @@ fun OnboardingScreen(
     var nightscoutURL by rememberSaveable { mutableStateOf("") }
     var nightscoutToken by remember { mutableStateOf("") }
     var connectingSource by remember { mutableStateOf(false) }
+    var sourceConnectingLabel by remember { mutableStateOf("Connecting…") }
     var sourceError by rememberSaveable { mutableStateOf("") }
-    var sourceSavedPendingReading by rememberSaveable { mutableStateOf(false) }
+    var sourceSyncStatus by remember { mutableStateOf<SourceSyncStatus>(SourceSyncStatus.Idle) }
+    var sourceNeedsSave by remember { mutableStateOf(true) }
+    var sourceBackgroundJob by remember { mutableStateOf<Job?>(null) }
 
     // Alarms
     var selectedAlarm by rememberSaveable { mutableStateOf("both") }
@@ -255,13 +266,27 @@ fun OnboardingScreen(
         }
     }
 
+    fun stopBackgroundSourceSync() {
+        sourceBackgroundJob?.cancel()
+        sourceBackgroundJob = null
+    }
+
+    fun markSourceCredentialsEdited() {
+        if (connectingSource) return
+        sourceNeedsSave = true
+        stopBackgroundSourceSync()
+        if (sourceSyncStatus != SourceSyncStatus.Idle) sourceSyncStatus = SourceSyncStatus.Idle
+    }
+
     fun go(next: OnboardingStep, push: Boolean = true) {
+        if (next != OnboardingStep.SIGN_IN) stopBackgroundSourceSync()
         if (push && next != screen) history.add(screen)
         screen = next
     }
 
     fun goBack() {
         stopAlarmPreview()
+        stopBackgroundSourceSync()
         if (history.isNotEmpty()) {
             screen = history.removeAt(history.lastIndex)
         } else if (embeddedWelcome) {
@@ -427,6 +452,7 @@ fun OnboardingScreen(
     DisposableEffect(Unit) {
         onDispose {
             stopAlarmPreview()
+            stopBackgroundSourceSync()
             if (!isPreview && !coordinator.state.value.reconnecting && !coordinator.state.value.busy) {
                 coordinator.transport.stopScan()
             }
@@ -464,8 +490,9 @@ fun OnboardingScreen(
         else -> "Lows and highs"
     }
 
-    val onboardingAlarmLow = state.settings["alert_low"].asIntOrNull() ?: 70
-    val onboardingAlarmHigh = state.settings["alert_high"].asIntOrNull() ?: 250
+    val alertsAlreadyEnabled = state.settings["alert_enabled"] == true
+    val onboardingAlarmLow = if (alertsAlreadyEnabled) state.settings["alert_low"].asIntOrNull() ?: 55 else 55
+    val onboardingAlarmHigh = if (alertsAlreadyEnabled) state.settings["alert_high"].asIntOrNull() ?: 320 else 320
 
     val heroTone = when (screen) {
         OnboardingStep.PLUG_IN, OnboardingStep.FOUND_BLUETOOTH, OnboardingStep.FOUND_WIFI,
@@ -494,6 +521,166 @@ fun OnboardingScreen(
             (librePass.isNotEmpty() || state.settings["libre_password_configured"] == true)
         0 -> nightscoutURL.trim().isNotEmpty() || state.settings["server_url_configured"] == true
         else -> true
+    }
+
+    fun authRejectedMessage(): String = when (selectedSource) {
+        1 -> "Dexcom didn't accept that login. Check your username, password, and US/International server."
+        3 -> "LibreLinkUp didn't accept that login. Check your email and password."
+        else -> "Nightscout rejected the connection. Check your URL and API token."
+    }
+
+    fun evaluateSourceSyncSnapshot(cur: ClockState): SourceSyncStatus? {
+        val received = cur.status["data_received"] == true
+        val failures = cur.status["provider_failures"].asIntOrNull() ?: 0
+        val fetching = cur.status["provider_fetching"] == true
+        val code = cur.status["provider_http"].asIntOrNull() ?: 0
+        if (received && failures == 0) return SourceSyncStatus.Idle
+        if (failures <= 0 || fetching) return null
+        return when {
+            code == 200 -> SourceSyncStatus.Syncing(
+                title = "Signed in to $sourceRecapLabel — no reading yet",
+                detail = if (selectedSource == 1) {
+                    "Make sure Share is turned on in the Dexcom app with at least one follower. You can continue while it syncs."
+                } else {
+                    "Your clock is signed in, but no recent reading is available yet. You can continue while it syncs."
+                },
+            )
+            code in setOf(401, 403, 500) -> SourceSyncStatus.Failed(authRejectedMessage())
+            code > 0 -> SourceSyncStatus.Failed(
+                "Saved on your clock, but $sourceRecapLabel returned an error (HTTP $code). Check your details and try again."
+            )
+            else -> null
+        }
+    }
+
+    fun startBackgroundSourceSync() {
+        stopBackgroundSourceSync()
+        val overBle = coordinator.state.value.activeLink == ClockLink.Bluetooth
+        sourceBackgroundJob = scope.launch {
+            repeat(8) {
+                delay(if (overBle) 6_000L else 4_000L)
+                if (screen != OnboardingStep.SIGN_IN || connectingSource || sourceSyncStatus !is SourceSyncStatus.Syncing) {
+                    return@launch
+                }
+                if (runCatching { coordinator.refresh() }.isFailure) return@repeat
+                if (screen != OnboardingStep.SIGN_IN || connectingSource) return@launch
+                val cur = coordinator.state.value
+                val received = cur.status["data_received"] == true
+                val failures = cur.status["provider_failures"].asIntOrNull() ?: 0
+                if (received && failures == 0) {
+                    sourceSyncStatus = SourceSyncStatus.Idle
+                    showToast("$sourceRecapLabel connected")
+                    go(OnboardingStep.ALARMS)
+                    return@launch
+                }
+                when (val outcome = evaluateSourceSyncSnapshot(cur)) {
+                    is SourceSyncStatus.Failed -> {
+                        sourceSyncStatus = outcome
+                        return@launch
+                    }
+                    is SourceSyncStatus.Syncing -> sourceSyncStatus = outcome
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    suspend fun connectSelectedGlucoseSource() {
+        stopBackgroundSourceSync()
+        connectingSource = true
+        sourceSyncStatus = SourceSyncStatus.Idle
+        try {
+            val savedJustNow = sourceNeedsSave
+            if (savedJustNow) {
+                sourceConnectingLabel = "Saving to clock…"
+                val patch = LinkedHashMap<String, Any?>()
+                patch["data_source"] = selectedSource
+                if (coordinator.state.value.hasField("glucose_enabled")) patch["glucose_enabled"] = true
+                when (selectedSource) {
+                    1 -> {
+                        patch["dexcom_username"] = dexcomUser.trim()
+                        if (dexcomPass.isNotEmpty()) patch["dexcom_password"] = dexcomPass
+                        patch["dexcom_us"] = dexcomUS
+                    }
+                    3 -> {
+                        if (libreEmail.trim().isNotEmpty()) patch["libre_email"] = libreEmail.trim()
+                        if (librePass.isNotEmpty()) patch["libre_password"] = librePass
+                    }
+                    0 -> {
+                        if (nightscoutURL.trim().isNotEmpty()) patch["server_url"] = nightscoutURL.trim()
+                        if (nightscoutToken.isNotEmpty()) patch["auth_token"] = nightscoutToken
+                    }
+                }
+                val ok = coordinator.save(patch)
+                dexcomPass = ""; librePass = ""; nightscoutToken = ""
+                if (!ok) {
+                    sourceNeedsSave = true
+                    sourceSyncStatus = SourceSyncStatus.Failed(
+                        coordinator.state.value.message.ifEmpty {
+                            "Couldn't save your account. Check your details and try again."
+                        }
+                    )
+                    return
+                }
+                sourceNeedsSave = false
+            }
+
+            sourceConnectingLabel = if (savedJustNow) "Connecting to $sourceRecapLabel…" else "Checking…"
+            val overBle = coordinator.state.value.activeLink == ClockLink.Bluetooth
+
+            // If re-checking without re-saving, check current status first in case a reading already arrived.
+            if (!savedJustNow && runCatching { coordinator.refresh() }.isSuccess) {
+                val cur = coordinator.state.value
+                val received = cur.status["data_received"] == true
+                val failures = cur.status["provider_failures"].asIntOrNull() ?: 0
+                if (received && failures == 0) {
+                    showToast("$sourceRecapLabel connected")
+                    go(OnboardingStep.ALARMS)
+                    return
+                }
+            }
+
+            // Over local Wi-Fi, explicitly queue an immediate fetch. Over Bluetooth,
+            // saving already reset the provider schedule and leaving BLE idle lets
+            // the clock acquire its network lease without starvation.
+            if (!overBle) {
+                coordinator.triggerGlucoseTest()
+            }
+
+            val pollDelayMs = if (overBle) 4_500L else 2_000L
+            val maxPolls = if (overBle) 4 else 10
+            var confirmed = false
+            for (i in 0 until maxPolls) {
+                delay(pollDelayMs)
+                if (runCatching { coordinator.refresh() }.isFailure) continue
+                val cur = coordinator.state.value
+                val received = cur.status["data_received"] == true
+                val failures = cur.status["provider_failures"].asIntOrNull() ?: 0
+                if (received && failures == 0) {
+                    confirmed = true
+                    break
+                }
+                val outcome = evaluateSourceSyncSnapshot(cur)
+                if (outcome != null && outcome != SourceSyncStatus.Idle) {
+                    sourceSyncStatus = outcome
+                    if (outcome is SourceSyncStatus.Syncing) startBackgroundSourceSync()
+                    return
+                }
+            }
+            if (confirmed) {
+                sourceSyncStatus = SourceSyncStatus.Idle
+                showToast("$sourceRecapLabel connected")
+                go(OnboardingStep.ALARMS)
+            } else {
+                sourceSyncStatus = SourceSyncStatus.Syncing(
+                    title = "Saved on your clock",
+                    detail = "Your clock is fetching your first $sourceRecapLabel reading in the background. It usually shows up within a minute.",
+                )
+                startBackgroundSourceSync()
+            }
+        } finally {
+            connectingSource = false
+        }
     }
 
     suspend fun joinSelectedWiFi() {
@@ -588,6 +775,7 @@ fun OnboardingScreen(
                     selectedSource = selectedSource,
                     flashToken = flashToken,
                     playingAlarmSound = playingAlarmSound,
+                    useMMOL = state.settings["use_mmol"] == true,
                 )
             },
             topRight = {
@@ -768,96 +956,48 @@ fun OnboardingScreen(
                                     }
                                 } else {
                                     sourceError = ""
-                                    sourceSavedPendingReading = false
+                                    sourceSyncStatus = SourceSyncStatus.Idle
+                                    sourceNeedsSave = true
+                                    stopBackgroundSourceSync()
                                     go(OnboardingStep.SIGN_IN)
                                 }
                             },
                         )
                     }
                     OnboardingStep.SIGN_IN -> {
-                        SugarButton(
-                            text = if (connectingSource) "Connecting…" else if (sourceSavedPendingReading) "Check again" else "Connect",
-                            loading = connectingSource,
-                            enabled = !connectingSource && canConnectSource,
-                            onClick = {
-                                scope.launch {
-                                    connectingSource = true
-                                    sourceError = ""
-                                    val patch = LinkedHashMap<String, Any?>()
-                                    patch["data_source"] = selectedSource
-                                    if (state.hasField("glucose_enabled")) patch["glucose_enabled"] = true
-                                    when (selectedSource) {
-                                        1 -> {
-                                            patch["dexcom_username"] = dexcomUser.trim()
-                                            if (dexcomPass.isNotEmpty()) patch["dexcom_password"] = dexcomPass
-                                            patch["dexcom_us"] = dexcomUS
-                                        }
-                                        3 -> {
-                                            if (libreEmail.trim().isNotEmpty()) patch["libre_email"] = libreEmail.trim()
-                                            if (librePass.isNotEmpty()) patch["libre_password"] = librePass
-                                        }
-                                        0 -> {
-                                            if (nightscoutURL.trim().isNotEmpty()) patch["server_url"] = nightscoutURL.trim()
-                                            if (nightscoutToken.isNotEmpty()) patch["auth_token"] = nightscoutToken
-                                        }
-                                    }
-                                    val ok = coordinator.save(patch)
-                                    dexcomPass = ""; librePass = ""; nightscoutToken = ""
-                                    if (!ok) {
-                                        connectingSource = false
-                                        sourceSavedPendingReading = false
-                                        sourceError = coordinator.state.value.message.ifEmpty {
-                                            "Couldn't save your account. Check your details and try again."
-                                        }
-                                        return@launch
-                                    }
-                                    coordinator.triggerGlucoseTest()
-                                    var confirmed = false
-                                    repeat(6) {
-                                        delay(1_500)
-                                        if (runCatching { coordinator.refresh() }.isFailure) return@repeat
-                                        val cur = coordinator.state.value
-                                        val received = cur.status["data_received"] == true
-                                        val failures = cur.status["provider_failures"].asIntOrNull() ?: 0
-                                        val fetching = cur.status["provider_fetching"] == true
-                                        if (received && failures == 0) {
-                                            confirmed = true
-                                            return@repeat
-                                        }
-                                        if (failures > 0 && !fetching) {
-                                            connectingSource = false
-                                            sourceSavedPendingReading = true
-                                            val code = cur.status["provider_http"].asIntOrNull() ?: 0
-                                            sourceError = if (code in setOf(401, 403, 500)) {
-                                                "Credentials saved, but $sourceRecapLabel rejected the sign-in. Double-check your details and try again."
-                                            } else {
-                                                "Credentials saved, but $sourceRecapLabel didn't return a reading. Check your details or retry."
-                                            }
-                                            return@launch
-                                        }
-                                    }
-                                    connectingSource = false
-                                    if (confirmed) {
-                                        sourceSavedPendingReading = false
-                                        showToast("$sourceRecapLabel connected")
-                                        go(OnboardingStep.ALARMS)
-                                    } else {
-                                        sourceSavedPendingReading = true
-                                        sourceError = "Credentials saved on clock, but no reading has arrived from $sourceRecapLabel yet. Check your login and tap Check again, or continue while it syncs."
-                                    }
-                                }
-                            },
-                        )
-                        if (sourceSavedPendingReading && !connectingSource) {
+                        if (sourceSyncStatus is SourceSyncStatus.Syncing && !connectingSource) {
                             SugarButton(
-                                text = "Continue while it syncs",
-                                variant = SugarButtonVariant.TERTIARY,
+                                text = "Continue",
                                 onClick = {
-                                    sourceSavedPendingReading = false
-                                    sourceError = ""
+                                    stopBackgroundSourceSync()
+                                    sourceSyncStatus = SourceSyncStatus.Idle
                                     go(OnboardingStep.ALARMS)
                                 },
                             )
+                            SugarButton(
+                                text = "Check again",
+                                variant = SugarButtonVariant.TERTIARY,
+                                onClick = { scope.launch { connectSelectedGlucoseSource() } },
+                            )
+                        } else {
+                            val isRetry = sourceSyncStatus is SourceSyncStatus.Failed && !sourceNeedsSave
+                            SugarButton(
+                                text = if (connectingSource) sourceConnectingLabel else if (isRetry) "Try again" else "Connect",
+                                loading = connectingSource,
+                                enabled = !connectingSource && canConnectSource,
+                                onClick = { scope.launch { connectSelectedGlucoseSource() } },
+                            )
+                            if (isRetry && !connectingSource) {
+                                SugarButton(
+                                    text = "Continue anyway",
+                                    variant = SugarButtonVariant.TERTIARY,
+                                    onClick = {
+                                        stopBackgroundSourceSync()
+                                        sourceSyncStatus = SourceSyncStatus.Idle
+                                        go(OnboardingStep.ALARMS)
+                                    },
+                                )
+                            }
                         }
                     }
                     OnboardingStep.ALARMS -> {
@@ -1185,33 +1325,78 @@ fun OnboardingScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         when (selectedSource) {
                             1 -> {
-                                SugarTextField(dexcomUser, { dexcomUser = it }, "Username")
-                                SugarPasswordField(dexcomPass, { dexcomPass = it }, "Password", isSavedOnClock = state.settings["dexcom_password_configured"] == true)
+                                SugarTextField(dexcomUser, { dexcomUser = it; markSourceCredentialsEdited() }, "Username")
+                                SugarPasswordField(dexcomPass, { dexcomPass = it; markSourceCredentialsEdited() }, "Password", isSavedOnClock = state.settings["dexcom_password_configured"] == true)
                                 Text(
                                     text = if (dexcomUS) "Outside the US? Switch to International" else "Using International server · Switch to US",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.accent,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().clickable { dexcomUS = !dexcomUS }.padding(vertical = 4.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        dexcomUS = !dexcomUS
+                                        markSourceCredentialsEdited()
+                                    }.padding(vertical = 4.dp),
                                 )
                             }
                             3 -> {
                                 SugarTextField(
                                     libreEmail,
-                                    { libreEmail = it },
+                                    { libreEmail = it; markSourceCredentialsEdited() },
                                     if (state.settings["libre_email_configured"] == true) "Email (saved)" else "Email",
                                     keyboardType = KeyboardType.Email,
                                 )
-                                SugarPasswordField(librePass, { librePass = it }, "Password", isSavedOnClock = state.settings["libre_password_configured"] == true)
+                                SugarPasswordField(librePass, { librePass = it; markSourceCredentialsEdited() }, "Password", isSavedOnClock = state.settings["libre_password_configured"] == true)
                             }
                             else -> {
-                                SugarTextField(nightscoutURL, { nightscoutURL = it }, "https://your-site.herokuapp.com/api/v1/entries.json", keyboardType = KeyboardType.Uri)
-                                SugarPasswordField(nightscoutToken, { nightscoutToken = it }, "API token (if you use one)", isSavedOnClock = state.settings["auth_token_configured"] == true)
+                                SugarTextField(nightscoutURL, { nightscoutURL = it; markSourceCredentialsEdited() }, "https://your-site.herokuapp.com/api/v1/entries.json", keyboardType = KeyboardType.Uri)
+                                SugarPasswordField(nightscoutToken, { nightscoutToken = it; markSourceCredentialsEdited() }, "API token (if you use one)", isSavedOnClock = state.settings["auth_token_configured"] == true)
                             }
                         }
-                        if (sourceError.isNotEmpty()) {
-                            Text(sourceError, fontSize = 13.sp, color = palette.dangerRed, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        when (val status = sourceSyncStatus) {
+                            is SourceSyncStatus.Idle -> Unit
+                            is SourceSyncStatus.Syncing -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(palette.accentTint)
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.padding(top = 1.dp).size(18.dp),
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            status.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.text,
+                                        )
+                                        Text(
+                                            status.detail,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            color = palette.secondary,
+                                        )
+                                    }
+                                }
+                            }
+                            is SourceSyncStatus.Failed -> {
+                                Text(
+                                    status.message,
+                                    fontSize = 13.sp,
+                                    color = palette.dangerRed,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1220,7 +1405,7 @@ fun OnboardingScreen(
                         ) {
                             Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Saved only on your clock. We never see it.", fontSize = 13.sp, color = palette.secondary)
+                            Text("Saved only on your clock.", fontSize = 13.sp, color = palette.secondary)
                         }
                     }
                 }
@@ -1498,6 +1683,7 @@ private fun OnboardingHeroArt(
     selectedSource: Int,
     flashToken: Int,
     playingAlarmSound: Boolean,
+    useMMOL: Boolean,
 ) {
     val palette = SugarTheme.colors
     when (screen) {
@@ -1571,7 +1757,7 @@ private fun OnboardingHeroArt(
         OnboardingStep.ALARMS -> {
             if (playingAlarmSound) RadarRings()
             PixelMatrixPreview(
-                text = "55 v",
+                text = if (useMMOL) "3.1 v" else "55 v",
                 tone = LedTone.LOW,
                 animation = if (playingAlarmSound) LedAnimation.FLASH else LedAnimation.BLINK,
                 flashToken = flashToken,

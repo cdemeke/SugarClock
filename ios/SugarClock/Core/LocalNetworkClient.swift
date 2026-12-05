@@ -325,6 +325,7 @@ public enum LocalClockSchema {
         // Missing/unreadable evidence stays unconfirmed without hiding OTA status.
         let config = (try? await get("/api/config")) ?? [:]
         let ota = (try? await get("/api/ota/status")) ?? [:]
+        let glucoseResult = (try? await get("/api/test/glucose/result")) ?? [:]
         let pending = Self.reportedBool(ota["request_pending"])
         let failed = Self.reportedBool(ota["request_failed"])
         func probe(_ value: Any?) -> Int { value as? String == "ok" ? 1 : value as? String == "fail" ? 2 : 0 }
@@ -344,6 +345,8 @@ public enum LocalClockSchema {
                     "request_pending": pending == nil || failed == nil ? true : pending!,
                     "request_failed": pending == false ? failed ?? false : false] as [String: Any],
         ]
+        if let fetching = Self.reportedBool(glucoseResult["pending"]) { status["provider_fetching"] = fetching }
+        if let code = glucoseResult["http_code"] as? Int { status["provider_http"] = code }
         if let age = clock["data_age_sec"] as? NSNumber, age.doubleValue >= 0 { status["data_age_ms"] = age.doubleValue * 1000 }
         if let rssi = clock["wifi_rssi"] as? Int { status["wifi_rssi"] = rssi }
         if let glucose = clock["glucose"] as? Int { status["glucose"] = glucose }
