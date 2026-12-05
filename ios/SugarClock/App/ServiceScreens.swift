@@ -139,8 +139,8 @@ struct BloodSugarView: View {
     private var alarmSummary: String {
         guard alertsOn else { return "Off" }
         let mode = model.draftInt("alert_mode", fallback: 0)
-        let lo = model.draftText("alert_low", fallback: "70")
-        let hi = model.draftText("alert_high", fallback: "250")
+        let lo = model.draftText("alert_low", fallback: useMMOL ? "3.1" : "55")
+        let hi = model.draftText("alert_high", fallback: useMMOL ? "17.8" : "320")
         if mode == 1 { return "Low · \(lo)" }
         if mode == 2 { return "High · \(hi)" }
         return "\(lo) · \(hi)"
@@ -423,18 +423,18 @@ struct AlarmsView: View {
 
     private var lowMGDL: Int {
         if useMMOL {
-            let d = Double((model.settingsDraft.text["alert_low"] ?? "").replacingOccurrences(of: ",", with: ".")) ?? 3.9
+            let d = Double((model.settingsDraft.text["alert_low"] ?? "").replacingOccurrences(of: ",", with: ".")) ?? 3.1
             return Int((d * 18.0).rounded())
         }
-        return model.draftInt("alert_low", fallback: 70)
+        return model.draftInt("alert_low", fallback: 55)
     }
 
     private var highMGDL: Int {
         if useMMOL {
-            let d = Double((model.settingsDraft.text["alert_high"] ?? "").replacingOccurrences(of: ",", with: ".")) ?? 13.9
+            let d = Double((model.settingsDraft.text["alert_high"] ?? "").replacingOccurrences(of: ",", with: ".")) ?? 17.8
             return Int((d * 18.0).rounded())
         }
-        return model.draftInt("alert_high", fallback: 250)
+        return model.draftInt("alert_high", fallback: 320)
     }
 
     private func setThreshold(_ mgdl: Int, key: String) {
