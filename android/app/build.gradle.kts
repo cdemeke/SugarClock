@@ -39,16 +39,23 @@ val hasReleaseSigning = releaseStoreFile != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
-val buildingPlayBundle = gradle.startParameter.taskNames.any {
-    it.contains("bundleRelease", ignoreCase = true) ||
-        it.contains("publishRelease", ignoreCase = true)
-}
+val releaseBundleTaskNames = setOf(
+    "bundleRelease",
+    "packageReleaseBundle",
+    "signReleaseBundle",
+    "publishReleaseBundle",
+)
 
-if (buildingPlayBundle && !hasReleaseSigning) {
-    throw GradleException(
-        "Play Store bundleRelease requires release signing. Configure android/keystore.properties " +
-            "(storeFile, storePassword, keyAlias, keyPassword) or SUGARCLOCK_UPLOAD_* environment variables."
-    )
+gradle.taskGraph.whenReady {
+    val buildingReleaseBundle = allTasks.any { task ->
+        task.project == project && task.name in releaseBundleTaskNames
+    }
+    if (buildingReleaseBundle && !hasReleaseSigning) {
+        throw GradleException(
+            "Play Store release bundles require release signing. Configure android/keystore.properties " +
+                "(storeFile, storePassword, keyAlias, keyPassword) or SUGARCLOCK_UPLOAD_* environment variables."
+        )
+    }
 }
 
 android {

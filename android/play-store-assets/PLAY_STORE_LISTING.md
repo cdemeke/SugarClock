@@ -50,7 +50,7 @@ Use the fields and assets in this folder to replace the default `(unreviewed)` p
 |---|---|---|
 | **App icon** | `app-icon-512.png` | 512 × 512 px (RGB PNG) |
 | **Feature graphic** | `feature-graphic-1024x500.png` | 1024 × 500 px (RGB PNG) |
-| **Phone screenshots** (upload 4–6) | `screenshots/01-welcome.png` … `06-cgm-sources.png` | 1080 × 2400 px (PNG) |
+| **Phone screenshots** (upload all 6) | `screenshots/01-welcome.png` … `06-diagnostics.png` | 1080 × 1920 px (Storefront-framed RGB PNG) |
 
 ---
 
