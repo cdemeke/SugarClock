@@ -66,7 +66,7 @@ android {
         applicationId = "com.sugarclock.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
+        versionCode = 49
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
