@@ -3,6 +3,7 @@
 #include "ble_manager.h"
 #include "config_manager.h"
 #include "libre_client.h"
+#include "time_engine.h"
 #include "wifi_manager.h"
 
 #include <WiFi.h>
@@ -19,7 +20,10 @@
 // handed out by the network have settled.
 #define SETTLE_MS          4000
 // Cheap enough to redo periodically; a school firewall can change under us.
-#define RERUN_INTERVAL_MS  (15UL * 60 * 1000)
+// Use 60m when network health is already OK; keep 15m while degraded.
+#define RERUN_INTERVAL_MS     (15UL * 60 * 1000)
+#define RERUN_OK_INTERVAL_MS  (60UL * 60 * 1000)
+#define NTP_FRESH_MS          (6UL * 60 * 60 * 1000)
 
 enum Step {
     STEP_IDLE,
@@ -52,8 +56,8 @@ static void resolve_data_host() {
     AppConfig& cfg = config_get();
     data_host[0] = '\0';
 
-    if (cfg.data_source == 2) {
-        return; // demo mode synthesises readings; nothing to reach
+    if (!cfg.glucose_enabled || cfg.data_source == 2) {
+        return; // glucose disabled or demo mode; nothing to reach
     }
     if (cfg.data_source == 1) {
         strncpy(data_host, cfg.dexcom_us ? "share2.dexcom.com" : "shareous1.dexcom.com",
@@ -243,7 +247,9 @@ void netcheck_loop() {
         }
     }
     if (step == STEP_DONE || step == STEP_IDLE) {
-        if (last_run_ms != 0 && millis() - last_run_ms > RERUN_INTERVAL_MS) {
+        const bool healthy = (res_dns == NC_OK && res_data == NC_OK && res_ntp == NC_OK);
+        const unsigned long rerun_ms = healthy ? RERUN_OK_INTERVAL_MS : RERUN_INTERVAL_MS;
+        if (last_run_ms != 0 && millis() - last_run_ms > rerun_ms) {
             netcheck_request();
         }
         return;
@@ -274,7 +280,11 @@ void netcheck_loop() {
             step = STEP_NTP;
             break;
         case STEP_NTP:
-            res_ntp = probe_ntp() ? NC_OK : NC_FAIL;
+            if (time_is_network_synced() && time_network_synced_recently(NTP_FRESH_MS)) {
+                res_ntp = NC_OK;
+            } else {
+                res_ntp = probe_ntp() ? NC_OK : NC_FAIL;
+            }
             step = STEP_DONE;
             break;
         default:

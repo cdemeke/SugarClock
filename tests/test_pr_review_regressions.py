@@ -72,4 +72,5 @@ class ReviewRegressionTests(unittest.TestCase):
         run = source[source.index('static void run_ota_update('):source.index('static void ota_worker(')]
         self.assertIn('ota_active_transfer_safety_failure(', install)
         self.assertNotIn('ota_safety_failure(', install)
-        self.assertGreaterEqual(run.count('ota_safety_failure('), 2)
+        self.assertGreaterEqual(run.count('ota_safety_failure('), 3)
+        self.assertLess(run.index('ota_safety_failure('), run.index('download_manifest_from_url('))

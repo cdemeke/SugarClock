@@ -19,11 +19,13 @@
 static bool ntp_synced = false;
 // Set only by the SNTP client when network time actually arrives. ntp_synced
 // above also turns true when getLocalTime() succeeds on RTC-seeded time.
-static volatile bool sntp_time_received = false;
+static std::atomic<bool> sntp_time_received{false};
+static std::atomic<unsigned long> last_sntp_sync_ms{0};
 
 static void on_sntp_time_sync(struct timeval* tv) {
     (void)tv;
-    sntp_time_received = true;
+    last_sntp_sync_ms.store(millis());
+    sntp_time_received.store(true);
 }
 static bool rtc_available = false;
 static std::atomic<bool> rtc_timezone_update_pending{false};
@@ -189,7 +191,12 @@ void time_loop() {
 }
 
 bool time_is_network_synced() {
-    return sntp_time_received;
+    return sntp_time_received.load();
+}
+
+bool time_network_synced_recently(unsigned long max_age_ms) {
+    if (!sntp_time_received.load()) return false;
+    return (millis() - last_sntp_sync_ms.load()) <= max_age_ms;
 }
 
 bool time_is_available() {

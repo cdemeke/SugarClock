@@ -19,6 +19,9 @@ bool time_is_available();
 // doesn't count. Use when correctness depends on the clock, e.g. data age.
 bool time_is_network_synced();
 
+// True when network time (SNTP) succeeded within max_age_ms of now.
+bool time_network_synced_recently(unsigned long max_age_ms);
+
 // Get current time components
 int time_get_hour();    // 0-23
 int time_get_minute();  // 0-59

@@ -67,6 +67,6 @@ inline bool management_ready(uint32_t now,uint32_t target,bool pausedWindow,bool
  return (pausedWindow && int32_t(target-now)<=60000) || due(now,target+60000);
 }
 inline uint32_t management_interval(uint32_t requested) {
- return requested<300 ? 300 : requested>600 ? 600 : requested;
+ return requested<300 ? 300 : requested>86400 ? 86400 : requested;
 }
 }

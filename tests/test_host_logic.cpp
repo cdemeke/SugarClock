@@ -593,6 +593,97 @@ int main() {
     assert(fleet_checkin_seconds(300) == 300);
     assert(fleet_checkin_seconds(86400) == 330);
 
+    // Proportional check-in jitter: ±10% clamped to [15s, 300s].
+    // 300s -> ±30s -> [270s, 330s]
+    assert(fleet_checkin_jitter_ms(300, 0) == 270000UL);
+    assert(fleet_checkin_jitter_ms(300, 30) == 300000UL);
+    assert(fleet_checkin_jitter_ms(300, 60) == 330000UL);
+    // 100s -> 10% is 10s, clamped up to ±15s -> [85s, 115s]
+    assert(fleet_checkin_jitter_ms(100, 0) == 85000UL);
+    assert(fleet_checkin_jitter_ms(100, 30) == 115000UL);
+    // 1800s -> ±180s -> [1620s, 1980s]
+    assert(fleet_checkin_jitter_ms(1800, 0) == 1620000UL);
+    assert(fleet_checkin_jitter_ms(1800, 180) == 1800000UL);
+    assert(fleet_checkin_jitter_ms(1800, 360) == 1980000UL);
+    // 3600s -> 10% is 360s, clamped to ±300s -> [3300s, 3900s]
+    assert(fleet_checkin_jitter_ms(3600, 0) == 3300000UL);
+    assert(fleet_checkin_jitter_ms(3600, 600) == 3900000UL);
+    // 86400s -> clamped to ±300s -> [86100s, 86700s]
+    assert(fleet_checkin_jitter_ms(86400, 0) == 86100000UL);
+    assert(fleet_checkin_jitter_ms(86400, 600) == 86700000UL);
+
+    // Retry backoff: HTTP 403 permanent denial backs off 24h; jitter is ±20%.
+    assert(fleet_retry_delay_for_status_ms(1, 500) == 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(2, 503) == 5UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(3, -1) == 60UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(1, 403) == 24UL * 60UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(99, 403) == 24UL * 60UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_jittered_ms(0, 12345) == 0);
+    assert(fleet_retry_delay_jittered_ms(60000UL, 0) == 48000UL);
+    assert(fleet_retry_delay_jittered_ms(60000UL, 12000UL) == 60000UL);
+    assert(fleet_retry_delay_jittered_ms(60000UL, 24000UL) == 72000UL);
+    assert(fleet_retry_delay_jittered_ms(86400000UL, 0) == 69120000UL);
+    assert(fleet_retry_delay_jittered_ms(86400000UL, 34560000UL) == 103680000UL);
+
+    // Deterministic per-device maintenance stagger via FNV-1a.
+    assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 0) == 0);
+    assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 10) == 0);
+    assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 11) <= 1);
+    uint16_t s1 = fleet_maintenance_stagger_minutes(
+        "0d9189e2-117a-42b8-95c1-8fc88f23a8a4", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", 60);
+    uint16_t s1_repeat = fleet_maintenance_stagger_minutes(
+        "0d9189e2-117a-42b8-95c1-8fc88f23a8a4", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", 60);
+    assert(s1 == s1_repeat && s1 <= 50);
+    // Verify smooth spread across a 60-minute window (51 buckets: 0..50).
+    bool seen_bucket[51] = {};
+    unsigned unique_buckets = 0;
+    for (unsigned i = 0; i < 500; ++i) {
+        char dev_id[40];
+        snprintf(dev_id, sizeof(dev_id), "00000000-0000-4000-8000-%012u", i);
+        uint16_t offset = fleet_maintenance_stagger_minutes(dev_id, "target-rollout-v1", 60);
+        assert(offset <= 50);
+        if (!seen_bucket[offset]) {
+            seen_bucket[offset] = true;
+            ++unique_buckets;
+        }
+    }
+    assert(unique_buckets >= 45);
+    // Different target IDs should not lock a device to the same offset.
+    unsigned target_variations = 0;
+    uint16_t base_offset = fleet_maintenance_stagger_minutes("dev-same", "target-0", 60);
+    for (unsigned t = 1; t <= 10; ++t) {
+        char tid[32];
+        snprintf(tid, sizeof(tid), "target-%u", t);
+        if (fleet_maintenance_stagger_minutes("dev-same", tid, 60) != base_offset) {
+            ++target_variations;
+        }
+    }
+    assert(target_variations >= 5);
+
+    // Deferred-update POST suppression policy (6h periodic refresh, reset on change/start).
+    FleetDeferredState deferred = {};
+    fleet_reset_deferred_state(deferred);
+    assert(!fleet_should_post_deferred(deferred, "", "outside_maintenance_window", 1000));
+    assert(fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window", 1000));
+    fleet_record_deferred_post(deferred, "target-a", "outside_maintenance_window", 1000);
+    // Identical target + reason suppressed until 6 hours elapse.
+    assert(!fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window", 1000));
+    assert(!fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window",
+                                       1000 + FLEET_DEFERRED_REFRESH_MS - 1));
+    assert(fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window",
+                                      1000 + FLEET_DEFERRED_REFRESH_MS));
+    // Reason or target change triggers immediate POST.
+    assert(fleet_should_post_deferred(deferred, "target-a", "auto_update_disabled", 2000));
+    assert(fleet_should_post_deferred(deferred, "target-b", "outside_maintenance_window", 2000));
+    // Wraparound-safe 6h refresh across UINT32_MAX.
+    fleet_record_deferred_post(deferred, "target-a", "outside_maintenance_window", UINT32_MAX - 100);
+    assert(!fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window", 500));
+    assert(fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window",
+                                      FLEET_DEFERRED_REFRESH_MS - 101));
+    // Reset re-enables immediate POST (e.g. after offer cleared or update started).
+    fleet_reset_deferred_state(deferred);
+    assert(fleet_should_post_deferred(deferred, "target-a", "outside_maintenance_window", 500));
+
     test_libre_timestamps_and_trends();
     test_libre_stale_readings_are_never_fresh();
     test_libre_authorization_failures_back_off();
