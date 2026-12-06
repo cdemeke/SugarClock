@@ -113,12 +113,18 @@ directly through the app may not see it.
 Enabled-feature snapshots do not measure time spent using those features.
 
 Set `FLEET_IP_GEOLOCATION_ENABLED=1` to enable approximate city/country detection.
-The existing HTTPS `ipwho.is` lookup receives the public source IP transiently;
-SQLite stores only the resulting coarse location. Refresh defaults to weekly.
-Location work is bounded, asynchronous, and may fail without affecting check-ins.
-IP location can be wrong, particularly with VPNs and mobile networks. Access logging
-is disabled in the provided nginx/Gunicorn configuration; also review tunnel/provider
-logging and retention. Enabling lookup is a deployment choice, not enabled by default.
+`FLEET_GEOLOCATION_PROVIDER` selects the source (`auto` default, `cloudflare`, `ipwho`, or `off`).
+Behind Cloudflare, enable Managed Transform visitor location headers (`CF-IPCountry`,
+`CF-Region`, `CF-Region-Code`, `CF-IPCity`), forward them from nginx (`fleet/nginx.conf.example`),
+and set `FLEET_GEOLOCATION_PROVIDER=cloudflare` with `FLEET_TRUST_PROXY_HEADERS=1` so
+coarse location is populated directly from edge headers with zero external HTTP calls.
+When `auto` (without trusted Cloudflare headers) or `ipwho` is configured, the HTTPS
+`ipwho.is` lookup receives the public source IP transiently; SQLite stores only the
+resulting coarse location. Refresh defaults to weekly. Location work is bounded,
+asynchronous, and may fail without affecting check-ins. IP location can be wrong,
+particularly with VPNs and mobile networks. Access logging is disabled in the provided
+nginx/Gunicorn configuration; also review tunnel/provider logging and retention.
+Enabling lookup is a deployment choice, not enabled by default.
 
 Daily aggregate activity is refreshed hourly, with one row per day. Old device
 feature/location snapshots are cleared after 90 days without contact. Aggregate

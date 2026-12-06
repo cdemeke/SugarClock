@@ -7,7 +7,7 @@ from flask import Blueprint, current_app, request
 from .db import get_db
 from .enrollment import registration_rate_allowed
 from . import telemetry, rollouts
-from .geolocation import public_ip
+from .geolocation import geolocation_from_headers, public_ip
 from .security import (
     credential_hash_needs_upgrade,
     hash_device_credential,
@@ -21,15 +21,37 @@ bp = Blueprint("device", __name__, url_prefix="/device/v1")
 
 
 def _refresh_detected_location(device, now):
-    """Queue best-effort coarse geolocation without retaining the source IP."""
+    """Populate or queue best-effort coarse geolocation without retaining the source IP."""
     if not current_app.config["IP_GEOLOCATION_ENABLED"]:
         return
-    address = public_ip(request.remote_addr)
-    if not address:
+    provider = current_app.config["GEOLOCATION_PROVIDER"]
+    if provider == "off":
         return
     checked_at = device["detected_location_checked_at"] or 0
     refresh_seconds = current_app.config["IP_GEOLOCATION_REFRESH_SECONDS"]
     if checked_at and now - checked_at < refresh_seconds:
+        return
+    if provider in ("auto", "cloudflare") and current_app.config["TRUST_PROXY_HEADERS"]:
+        location = geolocation_from_headers(request.headers)
+        if location is not None:
+            connection = get_db()
+            connection.execute(
+                "UPDATE devices SET detected_city=?, detected_region=?, detected_country_code=?, "
+                "detected_location_checked_at=? WHERE id=?",
+                (
+                    location["city"],
+                    location["region"],
+                    location["country_code"],
+                    now,
+                    device["id"],
+                ),
+            )
+            connection.commit()
+            return
+    if provider == "cloudflare":
+        return
+    address = public_ip(request.remote_addr)
+    if not address:
         return
     current_app.extensions["location_worker"].submit(device["id"], address, now)
 

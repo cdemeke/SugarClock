@@ -192,7 +192,12 @@ def _read_json(url, token=None, maximum=512 * 1024):
 
 
 def synchronize(
-    connection, repository, administrator, public_keys_dir, github_token=None
+    connection,
+    repository,
+    administrator,
+    public_keys_dir,
+    github_token=None,
+    force=False,
 ):
     releases = _read_json(
         f"https://api.github.com/repos/{repository}/releases?per_page=50", github_token
@@ -201,6 +206,14 @@ def synchronize(
         raise ApiError(
             "github_invalid_response", "GitHub releases response is invalid", 502
         )
+    known_complete = set()
+    if not force:
+        known_complete = {
+            row[0]
+            for row in connection.execute(
+                "SELECT manifest_url FROM releases WHERE metadata_complete = 1"
+            ).fetchall()
+        }
     imported = 0
     unchanged = 0
     errors = []
@@ -210,6 +223,9 @@ def synchronize(
             if not (name.startswith("ota-manifest") and name.endswith(".json")):
                 continue
             url = asset.get("browser_download_url", "")
+            if not force and url and url in known_complete:
+                unchanged += 1
+                continue
             try:
                 manifest = _read_json(url, github_token, maximum=8192)
                 _release_id, created = import_manifest(
@@ -217,6 +233,8 @@ def synchronize(
                 )
                 imported += int(created)
                 unchanged += int(not created)
+                if not force and url:
+                    known_complete.add(url)
             except (ApiError, OSError) as error:
                 errors.append(
                     {

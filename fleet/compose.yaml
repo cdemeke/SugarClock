@@ -11,6 +11,10 @@ services:
     environment:
       FLEET_DATABASE: /data/sugarfleet.db
       FLEET_OTA_PUBLIC_KEYS_DIR: /app/keys
+      # Optional zero-cost edge geolocation behind Cloudflare Managed Transforms:
+      # FLEET_IP_GEOLOCATION_ENABLED: "1"
+      # FLEET_GEOLOCATION_PROVIDER: cloudflare
+      # FLEET_TRUST_PROXY_HEADERS: "1"
     volumes:
       - sugarfleet-data:/data
     ports:
