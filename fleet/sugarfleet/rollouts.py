@@ -3,13 +3,123 @@
 import hashlib
 import json
 import math
+import os
 import re
+import threading
+import time
 import uuid
+
+from .db import connection_db_path, resolve_db_path
 from .util import ApiError, json_text, now_epoch
 
 CAPABILITY = "fleet_rollout_v1"
 HARDWARE = "ulanzi-tc001-esp32-4mb"
 TERMINAL = {"boot_validated", "failed", "rolled_back"}
+CACHE_TTL_SECONDS = 5.0
+
+_cache_lock = threading.Lock()
+_rollout_cache = {}
+
+
+def invalidate_cache(connection_or_path=None):
+    with _cache_lock:
+        if connection_or_path is None:
+            _rollout_cache.clear()
+            return
+        if isinstance(connection_or_path, (str, os.PathLike)):
+            _rollout_cache.pop(resolve_db_path(connection_or_path), None)
+            return
+        path = connection_db_path(connection_or_path)
+        if path is None:
+            _rollout_cache.clear()
+        else:
+            _rollout_cache.pop(path, None)
+
+
+def _fetch_rollout_state(connection):
+    latest_stable_row = connection.execute(
+        "SELECT * FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    latest_stable = dict(latest_stable_row) if latest_stable_row else None
+    previous_stable = None
+    if latest_stable and latest_stable["previous_stable_id"] is not None:
+        previous_row = connection.execute(
+            "SELECT * FROM rollouts WHERE id=?", (latest_stable["previous_stable_id"],)
+        ).fetchone()
+        previous_stable = dict(previous_row) if previous_row else None
+
+    if latest_stable is not None:
+        has_superseding_candidate = (
+            connection.execute(
+                "SELECT 1 FROM rollouts WHERE kind='candidate' AND ended_at IS NULL AND id>? LIMIT 1",
+                (latest_stable["id"],),
+            ).fetchone()
+            is not None
+        )
+    else:
+        has_superseding_candidate = (
+            connection.execute(
+                "SELECT 1 FROM rollouts WHERE kind='candidate' AND ended_at IS NULL LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+
+    releases = {}
+    release_ids = sorted(
+        {
+            row["release_id"]
+            for row in (latest_stable, previous_stable)
+            if row is not None
+        }
+    )
+    if release_ids:
+        placeholders = ",".join("?" for _ in release_ids)
+        for release_row in connection.execute(
+            f"SELECT * FROM releases WHERE id IN ({placeholders})", release_ids
+        ):
+            releases[release_row["id"]] = dict(release_row)
+
+    return {
+        "latest_stable": latest_stable,
+        "previous_stable": previous_stable,
+        "has_superseding_candidate": has_superseding_candidate,
+        "releases": releases,
+    }
+
+
+def _load_rollout_state(connection, *, use_cache=True):
+    if not use_cache:
+        return _fetch_rollout_state(connection)
+    db_path = connection_db_path(connection)
+    if not db_path or db_path == ":memory:":
+        return _fetch_rollout_state(connection)
+    now_mono = time.monotonic()
+    with _cache_lock:
+        entry = _rollout_cache.get(db_path)
+        if entry is not None and entry[0] > now_mono:
+            return entry[1]
+    state = _fetch_rollout_state(connection)
+    with _cache_lock:
+        _rollout_cache[db_path] = (time.monotonic() + CACHE_TTL_SECONDS, state)
+    return state
+
+
+def _get_release(connection, release_id, state=None):
+    if state is not None:
+        with _cache_lock:
+            cached = state["releases"].get(release_id)
+        if cached is not None:
+            return cached
+    row = connection.execute(
+        "SELECT * FROM releases WHERE id=?", (release_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    release = dict(row)
+    if state is not None:
+        with _cache_lock:
+            state["releases"][release_id] = release
+    return release
 
 
 def capable(device):
@@ -271,6 +381,7 @@ def create(connection, value, administrator):
     except Exception:
         connection.rollback()
         raise
+    invalidate_cache(connection)
     return serialize(connection, row)
 
 
@@ -328,24 +439,23 @@ def modify(connection, rollout_id, value, administrator):
     except Exception:
         connection.rollback()
         raise
+    invalidate_cache(connection)
     return serialize(connection, row)
 
 
-def selected_target(connection, device):
-    if not compatible(device):
-        return None
+def _selected_target_with_state(connection, device, state):
     # A newer stable rollout supersedes older candidate assignments; otherwise an
     # explicit candidate assignment overrides the stable track for that clock.
-    latest_stable = connection.execute(
-        "SELECT * FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    candidate = connection.execute(
-        "SELECT ro.* FROM rollouts ro JOIN rollout_targets t ON t.rollout_id=ro.id WHERE ro.kind='candidate' AND t.installation_id=? ORDER BY ro.id DESC LIMIT 1",
-        (device["installation_id"],),
-    ).fetchone()
-    # Ending the newest assignment must not reactivate an older candidate.
-    if candidate and candidate["ended_at"] is not None:
-        candidate = None
+    latest_stable = state["latest_stable"]
+    candidate = None
+    if state["has_superseding_candidate"]:
+        candidate = connection.execute(
+            "SELECT ro.* FROM rollouts ro JOIN rollout_targets t ON t.rollout_id=ro.id WHERE ro.kind='candidate' AND t.installation_id=? ORDER BY ro.id DESC LIMIT 1",
+            (device["installation_id"],),
+        ).fetchone()
+        # Ending the newest assignment must not reactivate an older candidate.
+        if candidate and candidate["ended_at"] is not None:
+            candidate = None
     row = (
         candidate
         if candidate and (not latest_stable or candidate["id"] > latest_stable["id"])
@@ -359,14 +469,15 @@ def selected_target(connection, device):
     ).fetchone()
     if not target and row["kind"] == "stable":
         if row["percentage"] != 100:
-            row = connection.execute(
-                "SELECT * FROM rollouts WHERE id=?", (row["previous_stable_id"],)
-            ).fetchone()
+            if latest_stable and row["id"] == latest_stable["id"]:
+                row = state["previous_stable"]
+            else:
+                row = connection.execute(
+                    "SELECT * FROM rollouts WHERE id=?", (row["previous_stable_id"],)
+                ).fetchone()
         if row is None or row["paused"]:
             return None
-        release = connection.execute(
-            "SELECT * FROM releases WHERE id=?", (row["release_id"],)
-        ).fetchone()
+        release = _get_release(connection, row["release_id"], state)
         if (
             version(release["version"]) <= version(device["firmware_version"])
             or version(device["firmware_version"])
@@ -382,26 +493,35 @@ def selected_target(connection, device):
     return (row, target) if target else None
 
 
-def offer(connection, device):
-    selection = selected_target(connection, device)
+def selected_target(connection, device, *, use_cache=True):
+    if not compatible(device):
+        return None
+    state = _load_rollout_state(connection, use_cache=use_cache)
+    return _selected_target_with_state(connection, device, state)
+
+
+def offer(connection, device, *, use_cache=True):
+    if not compatible(device):
+        return None
+    state = _load_rollout_state(connection, use_cache=use_cache)
+    selection = _selected_target_with_state(connection, device, state)
     if not selection:
         return None
     row, target = selection
     if row["paused"] or target["status"] in TERMINAL:
         return None
-    release = connection.execute(
-        "SELECT * FROM releases WHERE id=?", (row["release_id"],)
-    ).fetchone()
+    release = _get_release(connection, row["release_id"], state)
     if (
         version(release["version"]) <= version(device["firmware_version"])
         or version(device["firmware_version"]) < version(release["minimum_ota_version"])
         or device["hardware"] != release["hardware"]
     ):
         return None
-    connection.execute(
-        "UPDATE rollout_targets SET offered_at=COALESCE(offered_at,?) WHERE id=?",
-        (now_epoch(), target["id"]),
-    )
+    if target["offered_at"] is None:
+        connection.execute(
+            "UPDATE rollout_targets SET offered_at=COALESCE(offered_at,?) WHERE id=? AND offered_at IS NULL",
+            (now_epoch(), target["id"]),
+        )
     return {
         "target_id": target["id"],
         "rollout_id": row["id"],
@@ -419,7 +539,7 @@ def authorize(connection, device, target_id):
         device = connection.execute(
             "SELECT * FROM devices WHERE id=?", (device["id"],)
         ).fetchone()
-        value = offer(connection, device)
+        value = offer(connection, device, use_cache=False)
         if not value or value["target_id"] != target_id:
             raise ApiError(
                 "update_not_authorized",
@@ -522,6 +642,7 @@ def retry_failed(connection, rollout_id, administrator):
     except Exception:
         connection.rollback()
         raise
+    invalidate_cache(connection)
     return {"retried": len(targets), "rollout": serialize(connection, row)}
 
 
@@ -547,6 +668,7 @@ def finish_candidate(connection, rollout_id, administrator):
     except Exception:
         connection.rollback()
         raise
+    invalidate_cache(connection)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()

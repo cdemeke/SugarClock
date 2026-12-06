@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import urllib.request
 
+from . import rollouts
 from .util import ApiError, SEMVER_RE, SHA256_RE, now_epoch
 from .validation import CHANNELS, immutable_https_url, validate_published_at
 
@@ -143,6 +144,7 @@ def import_manifest(connection, manifest, manifest_url, administrator, public_ke
                 "UPDATE releases SET hardware=?,minimum_ota_version=?,metadata_complete=1 WHERE id=?",
                 (manifest["hardware"], manifest["minimum_ota_version"], existing["id"]),
             )
+            rollouts.invalidate_cache(connection)
         return existing["id"], False
     cursor = connection.execute(
         "INSERT INTO releases (version, channel, manifest_url, firmware_url, firmware_sha256, "
@@ -161,6 +163,7 @@ def import_manifest(connection, manifest, manifest_url, administrator, public_ke
             manifest["minimum_ota_version"],
         ),
     )
+    rollouts.invalidate_cache(connection)
     return cursor.lastrowid, True
 
 
@@ -222,4 +225,5 @@ def synchronize(
                     }
                 )
     connection.commit()
+    rollouts.invalidate_cache(connection)
     return {"imported": imported, "unchanged": unchanged, "errors": errors}

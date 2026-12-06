@@ -422,7 +422,18 @@ def overview_page():
 @admin_required
 @scope_required("read")
 def api_overview():
-    return telemetry.overview(get_db())
+    connection = get_db()
+    now = now_epoch()
+    if telemetry.maintenance_needed(connection, now):
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            telemetry.maintenance(connection, now)
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+    return telemetry.overview(connection, now)
 
 
 def _require_create_rollout_permission(value):

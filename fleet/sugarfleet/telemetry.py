@@ -1,8 +1,12 @@
 """Latest allowlisted configuration snapshots and bounded daily fleet totals."""
 
+import atexit
 import datetime
 import json
+import threading
+import weakref
 from flask import current_app
+from . import db, rollouts
 from .util import ApiError, json_text, now_epoch
 from .geolocation import location_summary
 
@@ -212,13 +216,24 @@ def overview(connection, now=None):
     }
 
 
+def maintenance_needed(connection, now):
+    day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
+    return (
+        connection.execute(
+            "SELECT 1 FROM daily_metrics WHERE day=? AND captured_at>?",
+            (day, now - 3600),
+        ).fetchone()
+        is None
+    )
+
+
 def maintenance(connection, now):
     """Refresh hourly; store one row per UTC day, never every heartbeat."""
     day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
     if connection.execute(
         "SELECT 1 FROM daily_metrics WHERE day=? AND captured_at>?", (day, now - 3600)
     ).fetchone():
-        return
+        return False
     cleanup(connection, now)
     prune_history(connection, now)
     connection.execute(
@@ -236,6 +251,7 @@ def maintenance(connection, now):
         "INSERT INTO daily_metrics VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET captured_at=excluded.captured_at,counts_json=excluded.counts_json",
         (day, now, json_text(counts)),
     )
+    return True
 
 
 def cleanup(connection, now):
@@ -284,6 +300,8 @@ def prune_history(connection, now):
             (rollout_id,),
         )
         connection.execute("DELETE FROM rollouts WHERE id=?", (rollout_id,))
+    if obsolete:
+        rollouts.invalidate_cache(connection)
     connection.execute(
         "DELETE FROM commands WHERE created_at<? AND status IN ('succeeded','failed','expired')",
         (now - 90 * 86400,),
@@ -292,3 +310,108 @@ def prune_history(connection, now):
         "DELETE FROM audit_events WHERE created_at<? AND id NOT IN (SELECT audit_event_id FROM commands)",
         (now - 180 * 86400,),
     )
+
+
+class MaintenanceWorker:
+    """Background daemon that runs hourly telemetry maintenance and PRAGMA optimize."""
+
+    def __init__(
+        self,
+        database,
+        *,
+        interval_seconds=3600,
+        initial_delay_seconds=5.0,
+        start=True,
+    ):
+        self.database = database
+        self.interval_seconds = max(0.05, float(interval_seconds))
+        self.initial_delay_seconds = max(0.0, float(initial_delay_seconds))
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = None
+        self.runs = 0
+        self.last_run_at = None
+        self.last_error = None
+        if start:
+            self.start()
+
+    @property
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self):
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="fleet-maintenance", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self, timeout=5.0):
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+    def run_once(self, now=None):
+        ts = now if now is not None else now_epoch()
+        connection = db.open_connection(self.database)
+        ran = False
+        try:
+            if maintenance_needed(connection, ts):
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    ran = bool(maintenance(connection, ts))
+                    connection.commit()
+                except Exception:
+                    if connection.in_transaction:
+                        connection.rollback()
+                    raise
+                if ran:
+                    rollouts.invalidate_cache(self.database)
+            connection.execute("PRAGMA optimize")
+            self.runs += 1
+            self.last_run_at = ts
+            self.last_error = None
+            return ran
+        finally:
+            connection.close()
+
+    def _loop(self):
+        if self.initial_delay_seconds > 0 and self._stop_event.wait(
+            self.initial_delay_seconds
+        ):
+            return
+        while not self._stop_event.is_set():
+            try:
+                self.run_once()
+            except Exception as error:
+                self.last_error = str(error)
+            if self._stop_event.wait(self.interval_seconds):
+                return
+
+
+def _stop_weak_worker(worker_ref):
+    worker = worker_ref()
+    if worker is not None:
+        worker.stop(timeout=2.0)
+
+
+def init_maintenance_worker(app):
+    configured = app.config.get("MAINTENANCE_WORKER_ENABLED")
+    if configured is None:
+        enabled = not bool(app.config.get("TESTING"))
+    else:
+        enabled = bool(configured)
+    worker = MaintenanceWorker(
+        app.config["DATABASE"],
+        interval_seconds=app.config.get("MAINTENANCE_INTERVAL_SECONDS", 3600),
+        initial_delay_seconds=app.config.get("MAINTENANCE_INITIAL_DELAY_SECONDS", 5.0),
+        start=enabled,
+    )
+    app.extensions["maintenance_worker"] = worker
+    if enabled:
+        atexit.register(_stop_weak_worker, weakref.ref(worker))
+    return worker

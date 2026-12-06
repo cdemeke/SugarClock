@@ -199,59 +199,106 @@ def check_in():
     now = now_epoch()
     connection = get_db()
     has_features = "features" in value
-    connection.execute(
-        "UPDATE devices SET last_seen=?, last_checkin_at=?, capabilities_json=?, "
-        "features_json=?, features_reported_at=?, "
-        "firmware_version=?, running_partition=?, boot_partition=?, "
-        "previous_partition=?, previous_partition_available=?, channel=?, timezone=COALESCE(?, timezone), "
-        "maintenance_window_json=?, config_revision=?, config_hash=?, "
-        "uptime_seconds=?, free_heap_bucket=?, wifi_signal_bucket=?, "
-        "battery_percent=?, charging=?, health_json=? WHERE id=?",
-        (
-            now,
-            now,
-            json_text(value.get("capabilities", [])),
-            json_text(value["features"]) if has_features else None,
-            now if has_features else None,
-            value["firmware_version"],
-            value.get("running_partition"),
-            value.get("boot_partition"),
-            value.get("previous_partition"),
-            int(bool(value.get("previous_partition_available", False))),
-            value["channel"],
-            value.get("timezone"),
-            (
-                json_text(value.get("maintenance_window"))
-                if value.get("maintenance_window")
-                else None
-            ),
-            value.get("config_revision"),
-            value.get("config_hash"),
-            value["uptime_seconds"],
-            value.get("free_heap_bucket"),
-            value.get("wifi_signal_bucket"),
-            value.get("battery_percent"),
-            int(value["charging"]) if "charging" in value else None,
-            json_text(value.get("health_codes", [])),
-            device["id"],
-        ),
+    updates = {
+        "last_seen": now,
+        "last_checkin_at": now,
+    }
+    if value["uptime_seconds"] != device["uptime_seconds"]:
+        updates["uptime_seconds"] = value["uptime_seconds"]
+
+    capabilities_json = json_text(value.get("capabilities", []))
+    if capabilities_json != device["capabilities_json"]:
+        updates["capabilities_json"] = capabilities_json
+
+    if has_features:
+        features_json = json_text(value["features"])
+        if (
+            features_json != device["features_json"]
+            or device["features_reported_at"] is None
+        ):
+            updates["features_json"] = features_json
+            updates["features_reported_at"] = now
+    elif (
+        device["features_json"] is not None
+        or device["features_reported_at"] is not None
+    ):
+        # Older firmware must not leave a misleading current snapshot after downgrade.
+        updates["features_json"] = None
+        updates["features_reported_at"] = None
+
+    maintenance_window_json = (
+        json_text(value.get("maintenance_window"))
+        if value.get("maintenance_window")
+        else None
     )
-    telemetry.maintenance(connection, now)
-    current_device = connection.execute(
-        "SELECT * FROM devices WHERE id=?", (device["id"],)
-    ).fetchone()
+    health_json = json_text(value.get("health_codes", []))
+    charging = int(value["charging"]) if "charging" in value else None
+    previous_partition_available = int(
+        bool(value.get("previous_partition_available", False))
+    )
+
+    candidate_fields = (
+        ("firmware_version", value["firmware_version"]),
+        ("running_partition", value.get("running_partition")),
+        ("boot_partition", value.get("boot_partition")),
+        ("previous_partition", value.get("previous_partition")),
+        ("previous_partition_available", previous_partition_available),
+        ("channel", value["channel"]),
+        ("maintenance_window_json", maintenance_window_json),
+        ("config_revision", value.get("config_revision")),
+        ("config_hash", value.get("config_hash")),
+        ("free_heap_bucket", value.get("free_heap_bucket")),
+        ("wifi_signal_bucket", value.get("wifi_signal_bucket")),
+        ("battery_percent", value.get("battery_percent")),
+        ("charging", charging),
+        ("health_json", health_json),
+    )
+    for column, new_value in candidate_fields:
+        if new_value != device[column]:
+            updates[column] = new_value
+
+    timezone = value.get("timezone")
+    if timezone is not None and timezone != device["timezone"]:
+        updates["timezone"] = timezone
+
+    if len(updates) == 3 and "uptime_seconds" in updates:
+        connection.execute(
+            "UPDATE devices SET last_seen=?, last_checkin_at=?, uptime_seconds=? WHERE id=?",
+            (now, now, updates["uptime_seconds"], device["id"]),
+        )
+    elif len(updates) == 2:
+        connection.execute(
+            "UPDATE devices SET last_seen=?, last_checkin_at=? WHERE id=?",
+            (now, now, device["id"]),
+        )
+    else:
+        assignments = ", ".join(f"{column}=?" for column in updates)
+        connection.execute(
+            f"UPDATE devices SET {assignments} WHERE id=?",
+            (*updates.values(), device["id"]),
+        )
+
+    current_device = dict(device)
+    current_device.update(updates)
     update_offer = rollouts.offer(connection, current_device)
-    connection.execute(
-        "UPDATE commands SET status='expired' WHERE device_id=? AND status IN ('queued','delivered') "
-        "AND expires_at<=?",
-        (device["id"], now),
-    )
-    pending = connection.execute(
-        "SELECT id, type, payload_json, created_at, expires_at FROM commands "
-        "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "
-        "ORDER BY created_at, id LIMIT 16",
-        (device["id"], now),
-    ).fetchall()
+    has_active_commands = connection.execute(
+        "SELECT 1 FROM commands WHERE device_id=? AND status IN ('queued','delivered') LIMIT 1",
+        (device["id"],),
+    ).fetchone()
+    if has_active_commands:
+        connection.execute(
+            "UPDATE commands SET status='expired' WHERE device_id=? AND status IN ('queued','delivered') "
+            "AND expires_at<=?",
+            (device["id"], now),
+        )
+        pending = connection.execute(
+            "SELECT id, type, payload_json, created_at, expires_at FROM commands "
+            "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "
+            "ORDER BY created_at, id LIMIT 16",
+            (device["id"], now),
+        ).fetchall()
+    else:
+        pending = []
     if pending:
         command_ids = [row["id"] for row in pending]
         placeholders = ",".join("?" for _ in command_ids)
@@ -261,7 +308,7 @@ def check_in():
             (now, *command_ids),
         )
     connection.commit()
-    _refresh_detected_location(device, now)
+    _refresh_detected_location(current_device, now)
     return {
         "server_time": now,
         "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],

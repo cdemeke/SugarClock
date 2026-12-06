@@ -1,10 +1,10 @@
 """Bounded background geolocation with deduplication and a provider circuit breaker."""
 
 import queue
-import sqlite3
 import threading
 import time
 
+from .db import get_pooled_connection, open_connection
 from .geolocation import lookup_approximate_location
 
 
@@ -70,9 +70,13 @@ class LocationWorker:
                     self.consecutive_failures += 1
                     if self.consecutive_failures >= 3:
                         self.circuit_until = time.monotonic() + 10 * 60
-            connection = sqlite3.connect(self.database, timeout=5)
+            is_memory = self.database == ":memory:"
+            connection = (
+                open_connection(self.database)
+                if is_memory
+                else get_pooled_connection(self.database)
+            )
             try:
-                connection.execute("PRAGMA busy_timeout = 5000")
                 if location:
                     connection.execute(
                         "UPDATE devices SET detected_city=?, detected_region=?, detected_country_code=?, "
@@ -91,8 +95,13 @@ class LocationWorker:
                         (checked_at, device_id),
                     )
                 connection.commit()
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
             finally:
-                connection.close()
+                if is_memory:
+                    connection.close()
         finally:
             with self.lock:
                 self.pending.discard(device_id)
