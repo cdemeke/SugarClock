@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from .db import connection_db_path, resolve_db_path
+from .db import connection_db_path, flush_heartbeats, resolve_db_path
 from .util import ApiError, json_text, now_epoch
 
 CAPABILITY = "fleet_rollout_v1"
@@ -29,19 +29,21 @@ def invalidate_cache(connection_or_path=None):
         if connection_or_path is None:
             _rollout_cache.clear()
             _rollout_cache_global_gen += 1
-            return
-        if isinstance(connection_or_path, (str, os.PathLike)):
+        elif isinstance(connection_or_path, (str, os.PathLike)):
             path = resolve_db_path(connection_or_path)
             _rollout_cache.pop(path, None)
             _rollout_cache_gen[path] = _rollout_cache_gen.get(path, 0) + 1
-            return
-        path = connection_db_path(connection_or_path)
-        if path is None:
-            _rollout_cache.clear()
-            _rollout_cache_global_gen += 1
         else:
-            _rollout_cache.pop(path, None)
-            _rollout_cache_gen[path] = _rollout_cache_gen.get(path, 0) + 1
+            path = connection_db_path(connection_or_path)
+            if path is None:
+                _rollout_cache.clear()
+                _rollout_cache_global_gen += 1
+            else:
+                _rollout_cache.pop(path, None)
+                _rollout_cache_gen[path] = _rollout_cache_gen.get(path, 0) + 1
+    from . import telemetry
+
+    telemetry.invalidate_overview_cache(connection_or_path)
 
 
 def _fetch_rollout_state(connection):
@@ -149,7 +151,31 @@ def compatible(device):
     )
 
 
-def _serialize_one(row, release, cohort_count, targets):
+_OUTCOME_KEYS = (
+    "targeted",
+    "waiting_for_contact",
+    "deferred",
+    "installing",
+    "boot_validated",
+    "failed",
+    "rolled_back",
+)
+
+
+def _empty_outcomes():
+    return {k: 0 for k in _OUTCOME_KEYS}
+
+
+def _serialize_one(
+    row,
+    release,
+    cohort_count,
+    targets=None,
+    *,
+    include_targets=True,
+    target_count=None,
+    outcomes=None,
+):
     value = dict(row)
     value["stage_changed_at"] = value.get("stage_changed_at") or value["created_at"]
     value["release"] = dict(release)
@@ -157,43 +183,66 @@ def _serialize_one(row, release, cohort_count, targets):
     value["release_version"] = release["version"]
     value["paused"] = bool(row["paused"])
     value["cohort_count"] = cohort_count
-    value["target_count"] = len(targets)
-    value["outcomes"] = {
-        k: 0
-        for k in (
-            "targeted",
-            "waiting_for_contact",
-            "deferred",
-            "installing",
-            "boot_validated",
-            "failed",
-            "rolled_back",
-        )
-    }
-    for target in targets:
-        value["outcomes"][target["status"]] += 1
-        if target["status"] == "targeted" and not target["offered_at"]:
-            value["outcomes"]["waiting_for_contact"] += 1
-    value["targets"] = [dict(t) for t in targets]
+    if outcomes is None:
+        outcomes = _empty_outcomes()
+        for target in targets or ():
+            outcomes[target["status"]] += 1
+            if target["status"] == "targeted" and not target["offered_at"]:
+                outcomes["waiting_for_contact"] += 1
+    value["target_count"] = (
+        len(targets or ()) if target_count is None else int(target_count)
+    )
+    value["outcomes"] = outcomes
+    if include_targets:
+        value["targets"] = [dict(t) for t in (targets or ())]
     value["rounding"] = "ceil(percentage × frozen cohort / 100)"
     return value
 
 
-def serialize(connection, row):
+def _outcome_summaries(connection, rollout_ids):
+    counts = {rid: 0 for rid in rollout_ids}
+    outcomes = {rid: _empty_outcomes() for rid in rollout_ids}
+    id_ph = ",".join("?" for _ in rollout_ids)
+    for row in connection.execute(
+        f"SELECT rollout_id, status, COUNT(*) AS cnt, "
+        f"SUM(CASE WHEN status='targeted' AND (offered_at IS NULL OR offered_at=0) THEN 1 ELSE 0 END) AS waiting_cnt "
+        f"FROM rollout_targets WHERE rollout_id IN ({id_ph}) GROUP BY rollout_id, status",
+        rollout_ids,
+    ):
+        rid = row["rollout_id"]
+        cnt = int(row["cnt"])
+        counts[rid] += cnt
+        outcomes[rid][row["status"]] = cnt
+        if row["status"] == "targeted":
+            outcomes[rid]["waiting_for_contact"] = int(row["waiting_cnt"] or 0)
+    return counts, outcomes
+
+
+def serialize(connection, row, *, include_targets=True):
     release = connection.execute(
         "SELECT * FROM releases WHERE id=?", (row["release_id"],)
     ).fetchone()
     cohort_count = connection.execute(
         "SELECT COUNT(*) FROM rollout_cohort WHERE rollout_id=?", (row["id"],)
     ).fetchone()[0]
+    if not include_targets:
+        target_counts, outcomes = _outcome_summaries(connection, [row["id"]])
+        return _serialize_one(
+            row,
+            release,
+            cohort_count,
+            include_targets=False,
+            target_count=target_counts[row["id"]],
+            outcomes=outcomes[row["id"]],
+        )
     targets = connection.execute(
         "SELECT t.*,d.id AS device_id,d.last_checkin_at,d.friendly_name FROM rollout_targets t LEFT JOIN devices d USING(installation_id) WHERE rollout_id=? ORDER BY t.updated_at DESC",
         (row["id"],),
     ).fetchall()
-    return _serialize_one(row, release, cohort_count, targets)
+    return _serialize_one(row, release, cohort_count, targets, include_targets=True)
 
 
-def serialize_many(connection, rows):
+def serialize_many(connection, rows, *, include_targets=True):
     rows = list(rows)
     if not rows:
         return []
@@ -214,6 +263,19 @@ def serialize_many(connection, rows):
             rollout_ids,
         )
     }
+    if not include_targets:
+        target_counts, outcomes = _outcome_summaries(connection, rollout_ids)
+        return [
+            _serialize_one(
+                row,
+                releases[row["release_id"]],
+                cohort_counts.get(row["id"], 0),
+                include_targets=False,
+                target_count=target_counts[row["id"]],
+                outcomes=outcomes[row["id"]],
+            )
+            for row in rows
+        ]
     targets_by_rollout = {rid: [] for rid in rollout_ids}
     for t in connection.execute(
         f"SELECT t.*,d.id AS device_id,d.last_checkin_at,d.friendly_name FROM rollout_targets t "
@@ -227,6 +289,7 @@ def serialize_many(connection, rows):
             releases[row["release_id"]],
             cohort_counts.get(row["id"], 0),
             targets_by_rollout[row["id"]],
+            include_targets=True,
         )
         for row in rows
     ]
@@ -294,6 +357,7 @@ def create(connection, value, administrator):
             "Stable rollout requires a signed stable-channel manifest",
             422,
         )
+    flush_heartbeats(connection)
     connection.execute("BEGIN IMMEDIATE")
     try:
         previous = connection.execute(
@@ -616,6 +680,9 @@ def result(connection, device, target_id, value):
         (status, status, reason or status, device["id"]),
     )
     connection.commit()
+    from . import telemetry
+
+    telemetry.invalidate_overview_cache(connection)
     return {"status": "recorded"}
 
 
