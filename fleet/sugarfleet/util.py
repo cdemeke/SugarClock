@@ -54,13 +54,29 @@ def now_epoch():
     return int(time.time())
 
 
-def connectivity_state(last_seen, retired_at=None, now=None):
+def effective_idle_checkin_seconds(config):
+    active = int(config["DEVICE_CHECKIN_SECONDS"])
+    idle = int(config.get("DEVICE_IDLE_CHECKIN_SECONDS", 0) or 0)
+    return max(active, idle)
+
+
+def online_window_seconds(expected_checkin_seconds=300):
+    return max(10 * 60, int(expected_checkin_seconds) * 2)
+
+
+def delayed_window_seconds(expected_checkin_seconds=300):
+    return max(30 * 60, int(expected_checkin_seconds) * 4)
+
+
+def connectivity_state(
+    last_seen, retired_at=None, now=None, expected_checkin_seconds=300
+):
     if retired_at is not None:
         return "retired"
     age = (now if now is not None else now_epoch()) - last_seen
-    if age < 10 * 60:
+    if age < online_window_seconds(expected_checkin_seconds):
         return "online"
-    if age < 30 * 60:
+    if age < delayed_window_seconds(expected_checkin_seconds):
         return "delayed"
     if age < 30 * 24 * 60 * 60:
         return "offline"

@@ -23,7 +23,15 @@ from .security import (
     valid_device_credential,
     verify_device_credential,
 )
-from .util import ApiError, error_response, json_body, json_text, now_epoch, valid_uuid
+from .util import (
+    ApiError,
+    effective_idle_checkin_seconds,
+    error_response,
+    json_body,
+    json_text,
+    now_epoch,
+    valid_uuid,
+)
 from .validation import validate_checkin, validate_register, validate_result
 
 bp = Blueprint("device", __name__, url_prefix="/device/v1")
@@ -412,9 +420,14 @@ def check_in():
     if not volatile_only:
         telemetry.invalidate_overview_cache(connection)
     _refresh_detected_location(current_device, now)
+    next_checkin_seconds = (
+        current_app.config["DEVICE_CHECKIN_SECONDS"]
+        if (update_offer is not None or pending)
+        else effective_idle_checkin_seconds(current_app.config)
+    )
     return {
         "server_time": now,
-        "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],
+        "next_checkin_seconds": next_checkin_seconds,
         "update_offer": update_offer,
         "commands": [
             {
