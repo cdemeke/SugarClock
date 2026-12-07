@@ -11,10 +11,12 @@ unsigned long now=10000,generation=0;
 unsigned long millis() {return now;}
 bool sntpSynced=false;
 unsigned long sntpSyncAgeMs=0;
+uint32_t sntpSyncWifiGen=0;
 bool time_is_network_synced() {return sntpSynced;}
 bool time_network_synced_recently(unsigned long max_age_ms) {
  return sntpSynced && sntpSyncAgeMs<=max_age_ms;
 }
+uint32_t time_last_network_sync_wifi_generation() {return sntpSyncWifiGen;}
 unsigned long http_fetch_generation() {return generation;}
 int responseCode=0;
 int http_get_last_response_code() {return responseCode;}
@@ -158,15 +160,23 @@ int main() {
  assert(!netcheck_running() && probes==before+1);
  assert(strstr(netcheck_summary(),"all reachable"));
 
- // Recent SNTP sync (<6h) skips redundant UDP NTP probe and marks NTP OK.
- sntpSynced=true;sntpSyncAgeMs=60000;
+ // Recent SNTP sync (<6h) on the CURRENT Wi-Fi connection skips redundant UDP NTP probe.
+ sntpSynced=true;sntpSyncAgeMs=60000;sntpSyncWifiGen=wifi_connection_generation();
  unsigned ntpBefore=ntpProbes;
  netcheck_init();netcheck_loop();finish_probes();
  assert(!netcheck_running() && netcheck_ntp()==NC_OK && ntpProbes==ntpBefore);
- // Stale SNTP sync (>6h) falls back to probing NTP directly.
+ // Reconnecting to a new Wi-Fi network that blocks NTP must NOT trust the old sync!
+ ntpOk=false;
+ on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED,{});
+ on_wifi_event(ARDUINO_EVENT_WIFI_STA_GOT_IP,{});
+ netcheck_loop();finish_probes();
+ assert(!netcheck_running() && netcheck_ntp()==NC_FAIL && ntpProbes==ntpBefore+1);
+ ntpOk=true;
+ // Stale SNTP sync (>6h) on the current connection falls back to probing NTP directly.
+ sntpSyncWifiGen=wifi_connection_generation();
  sntpSyncAgeMs=NTP_FRESH_MS+1;
  netcheck_request();finish_probes();
- assert(!netcheck_running() && netcheck_ntp()==NC_OK && ntpProbes==ntpBefore+1);
+ assert(!netcheck_running() && netcheck_ntp()==NC_OK && ntpProbes==ntpBefore+2);
 
  // Healthy network waits 60m before rerunning; degraded network reruns after 15m.
  sntpSyncAgeMs=0;dataOk=true;ntpOk=true;

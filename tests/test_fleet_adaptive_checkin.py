@@ -211,6 +211,58 @@ class FleetAdaptiveCheckinTests(unittest.TestCase):
                 }
             )
 
+    def test_coalesced_fast_path_also_returns_idle_checkin_seconds(self):
+        coalesced_db = os.path.join(self.temp.name, "coalesced_adaptive.db")
+        app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE": coalesced_db,
+                "SECRET_KEY": SECRET,
+                "DEVICE_CREDENTIAL_PEPPER": SECRET,
+                "DEVICE_CHECKIN_SECONDS": 300,
+                "DEVICE_IDLE_CHECKIN_SECONDS": 1800,
+                "HEARTBEAT_COALESCE_SECONDS": 60.0,
+            }
+        )
+        try:
+            installation_id = str(uuid.uuid4())
+            now = now_epoch()
+            with app.app_context():
+                conn = get_db()
+                conn.execute(
+                    "INSERT INTO devices(installation_id,credential_hash,hardware,management_protocol,"
+                    "first_seen,last_seen,last_checkin_at,firmware_version,channel,timezone,verification_state,capabilities_json) "
+                    "VALUES(?,?,?,1,?,?,?,?,'stable','UTC','verified',?)",
+                    (
+                        installation_id,
+                        hash_device_credential(CREDENTIAL, SECRET),
+                        "ulanzi-tc001-esp32-4mb",
+                        now,
+                        now,
+                        now,
+                        "1.0.0",
+                        json.dumps(["fleet_rollout_v1"]),
+                    ),
+                )
+                conn.commit()
+            client = app.test_client()
+            # First check-in populates state, second hits coalesced fast path!
+            payload = self._checkin_payload(installation_id)
+            r1 = client.post("/device/v1/check-in", json=payload, headers=self.device_headers)
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.get_json()["next_checkin_seconds"], 1800)
+
+            r2 = client.post(
+                "/device/v1/check-in",
+                json=dict(payload, uptime_seconds=1500),
+                headers=self.device_headers,
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.get_json()["next_checkin_seconds"], 1800)
+            self.assertEqual(app.extensions["heartbeat_buffer"].pending_count, 1)
+        finally:
+            app.extensions["heartbeat_buffer"].stop(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,10 +21,12 @@ static bool ntp_synced = false;
 // above also turns true when getLocalTime() succeeds on RTC-seeded time.
 static std::atomic<bool> sntp_time_received{false};
 static std::atomic<unsigned long> last_sntp_sync_ms{0};
+static std::atomic<uint32_t> last_sntp_wifi_gen{0};
 
 static void on_sntp_time_sync(struct timeval* tv) {
     (void)tv;
     last_sntp_sync_ms.store(millis());
+    last_sntp_wifi_gen.store(wifi_connection_generation());
     sntp_time_received.store(true);
 }
 static bool rtc_available = false;
@@ -197,6 +199,10 @@ bool time_is_network_synced() {
 bool time_network_synced_recently(unsigned long max_age_ms) {
     if (!sntp_time_received.load()) return false;
     return (millis() - last_sntp_sync_ms.load()) <= max_age_ms;
+}
+
+uint32_t time_last_network_sync_wifi_generation() {
+    return last_sntp_wifi_gen.load();
 }
 
 bool time_is_available() {

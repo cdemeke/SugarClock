@@ -280,7 +280,9 @@ void netcheck_loop() {
             step = STEP_NTP;
             break;
         case STEP_NTP:
-            if (time_is_network_synced() && time_network_synced_recently(NTP_FRESH_MS)) {
+            if (time_is_network_synced() &&
+                time_network_synced_recently(NTP_FRESH_MS) &&
+                time_last_network_sync_wifi_generation() == wifi_connection_generation()) {
                 res_ntp = NC_OK;
             } else {
                 res_ntp = probe_ntp() ? NC_OK : NC_FAIL;

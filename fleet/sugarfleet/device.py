@@ -344,9 +344,14 @@ def check_in():
                 now if has_features else None,
             ):
                 _refresh_detected_location(current_device, now)
+                next_checkin_seconds = (
+                    current_app.config["DEVICE_CHECKIN_SECONDS"]
+                    if update_offer is not None
+                    else effective_idle_checkin_seconds(current_app.config)
+                )
                 return {
                     "server_time": now,
-                    "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],
+                    "next_checkin_seconds": next_checkin_seconds,
                     "update_offer": update_offer,
                     "commands": [],
                 }
