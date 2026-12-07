@@ -291,7 +291,7 @@ class HeartbeatBuffer:
         "last_seen = MAX(last_seen, ?), "
         "last_checkin_at = CASE WHEN last_checkin_at IS NULL THEN ? ELSE MAX(last_checkin_at, ?) END, "
         "uptime_seconds = CASE WHEN ? >= last_seen THEN ? ELSE uptime_seconds END, "
-        "features_reported_at = CASE WHEN ? IS NULL THEN features_reported_at "
+        "features_reported_at = CASE WHEN features_json IS NULL OR ? IS NULL THEN features_reported_at "
         "WHEN features_reported_at IS NULL THEN ? ELSE MAX(features_reported_at, ?) END "
         "WHERE id = ?"
     )

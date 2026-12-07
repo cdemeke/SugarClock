@@ -342,13 +342,18 @@ def check_in():
                     "update_offer": update_offer,
                     "commands": [],
                 }
+        # If rollouts.offer() opened an implicit transaction (e.g., setting
+        # offered_at or inserting a rollout target), commit it before falling
+        # through so the immediate path always flushes buffered heartbeats and
+        # takes BEGIN IMMEDIATE cleanly.
+        if connection.in_transaction:
+            connection.commit()
 
     # Immediate write path: flush any buffered heartbeat for this device BEFORE
     # taking BEGIN IMMEDIATE, then re-read the locked row so overlapping check-ins
     # can never mix stale and fresh columns.
-    if not connection.in_transaction:
-        flush_heartbeats(connection, device_id=device["id"])
-        connection.execute("BEGIN IMMEDIATE")
+    flush_heartbeats(connection, device_id=device["id"])
+    connection.execute("BEGIN IMMEDIATE")
     locked = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device["id"],)
     ).fetchone()

@@ -1003,6 +1003,13 @@ class FleetCostScaleTests(unittest.TestCase):
         db_path = os.path.join(self.temp.name, "rollback_safe.db")
         app = self._make_app(db_path, HEARTBEAT_COALESCE_SECONDS=60.0)
         dev_id, _ = self._insert_device(app, firmware="1.0.0")
+        with app.app_context():
+            conn = get_db()
+            conn.execute(
+                "UPDATE devices SET features_json=? WHERE id=?",
+                ('{"schema_version":1}', dev_id),
+            )
+            conn.commit()
         buf = app.extensions["heartbeat_buffer"]
         now = now_epoch()
         buf.enqueue(dev_id, now + 120, now + 120, 7777, now + 120)
@@ -1031,6 +1038,22 @@ class FleetCostScaleTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(row["uptime_seconds"], 7777)
             self.assertEqual(row["features_reported_at"], now + 120)
+
+            # If features_json was cleared (e.g. legacy downgrade), a stale flush
+            # must never re-populate a dangling features_reported_at.
+            conn.execute(
+                "UPDATE devices SET features_json=NULL, features_reported_at=NULL WHERE id=?",
+                (dev_id,),
+            )
+            conn.commit()
+            buf.enqueue(dev_id, now + 180, now + 180, 7837, now + 180)
+            self.assertEqual(buf.flush(connection=conn), 1)
+            row = conn.execute(
+                "SELECT features_json, features_reported_at FROM devices WHERE id=?",
+                (dev_id,),
+            ).fetchone()
+            self.assertIsNone(row["features_json"])
+            self.assertIsNone(row["features_reported_at"])
 
     def test_out_of_order_enqueue_keeps_newer_uptime_paired_with_timestamp(self):
         db_path = os.path.join(self.temp.name, "ooo_uptime.db")
