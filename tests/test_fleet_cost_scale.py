@@ -999,6 +999,86 @@ class FleetCostScaleTests(unittest.TestCase):
             short_client.get("/admin/api/overview")
             self.assertEqual(spy_short.call_count, 2)
 
+    def test_in_transaction_flush_rollback_preserves_buffered_heartbeats(self):
+        db_path = os.path.join(self.temp.name, "rollback_safe.db")
+        app = self._make_app(db_path, HEARTBEAT_COALESCE_SECONDS=60.0)
+        dev_id, _ = self._insert_device(app, firmware="1.0.0")
+        buf = app.extensions["heartbeat_buffer"]
+        now = now_epoch()
+        buf.enqueue(dev_id, now + 120, now + 120, 7777, now + 120)
+        self.assertEqual(buf.pending_count, 1)
+
+        # Flush inside a caller's open transaction that subsequently rolls back.
+        with app.app_context():
+            conn = get_db()
+            conn.execute("BEGIN IMMEDIATE")
+            flushed = buf.flush(connection=conn)
+            self.assertEqual(flushed, 1)
+            conn.rollback()
+            # Rolled-back write is not yet in DB, AND buffer still retains it!
+            row = conn.execute(
+                "SELECT uptime_seconds FROM devices WHERE id=?", (dev_id,)
+            ).fetchone()
+            self.assertNotEqual(row["uptime_seconds"], 7777)
+            self.assertEqual(buf.pending_count, 1)
+
+            # Next managed flush commits it cleanly.
+            self.assertEqual(buf.flush(connection=conn), 1)
+            self.assertEqual(buf.pending_count, 0)
+            row = conn.execute(
+                "SELECT uptime_seconds, features_reported_at FROM devices WHERE id=?",
+                (dev_id,),
+            ).fetchone()
+            self.assertEqual(row["uptime_seconds"], 7777)
+            self.assertEqual(row["features_reported_at"], now + 120)
+
+    def test_out_of_order_enqueue_keeps_newer_uptime_paired_with_timestamp(self):
+        db_path = os.path.join(self.temp.name, "ooo_uptime.db")
+        app = self._make_app(db_path, HEARTBEAT_COALESCE_SECONDS=60.0)
+        dev_id, _ = self._insert_device(app, firmware="1.0.0")
+        buf = app.extensions["heartbeat_buffer"]
+        now = now_epoch()
+
+        # Newer heartbeat arrives first, then stale older heartbeat arrives out of order.
+        buf.enqueue(dev_id, now + 300, now + 300, 9000)
+        buf.enqueue(dev_id, now + 100, now + 100, 1000)
+        self.assertEqual(buf.flush(), 1)
+        with app.app_context():
+            row = get_db().execute(
+                "SELECT last_seen, uptime_seconds FROM devices WHERE id=?",
+                (dev_id,),
+            ).fetchone()
+            self.assertEqual(row["last_seen"], now + 300)
+            self.assertEqual(row["uptime_seconds"], 9000)
+
+    def test_devices_endpoint_installation_id_lookup_is_case_insensitive(self):
+        upper_uuid = str(uuid.uuid4()).upper()
+        mixed_uuid = upper_uuid[:8].lower() + upper_uuid[8:]
+        with self.app.app_context():
+            conn = get_db()
+            now = now_epoch()
+            conn.execute(
+                "INSERT INTO devices(installation_id,credential_hash,hardware,management_protocol,"
+                "first_seen,last_seen,last_checkin_at,firmware_version,channel,timezone,verification_state,capabilities_json) "
+                "VALUES(?,?,?,1,?,?,?,?,'stable','UTC','verified','[]')",
+                (
+                    upper_uuid,
+                    hash_device_credential(CREDENTIAL, SECRET),
+                    "ulanzi-tc001-esp32-4mb",
+                    now,
+                    now,
+                    now,
+                    "1.0.0",
+                ),
+            )
+            conn.commit()
+        for query_id in (upper_uuid, upper_uuid.lower(), mixed_uuid):
+            res = self.client.get(f"/admin/api/devices?installation_id={query_id}")
+            self.assertEqual(res.status_code, 200)
+            devices = res.get_json()["devices"]
+            self.assertEqual(len(devices), 1)
+            self.assertEqual(devices[0]["installation_id"], upper_uuid)
+
 
 if __name__ == "__main__":
     unittest.main()
