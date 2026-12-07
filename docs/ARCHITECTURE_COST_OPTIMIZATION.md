@@ -272,11 +272,12 @@ Moving the static marketing site, web flasher, and `js/device-locales/*.json` ca
 3. **Import into Fleet & validate on a canary clock**:
    - **Important restrictions**:
      - `POST /admin/api/releases/sync` discovers only GitHub Releases assets—it will not crawl R2.
-     - `POST /admin/api/releases/import` requires **both** `manifest_url` and the parsed `manifest` JSON object in the request body (it does not fetch `manifest_url` for you).
-     - Releases are immutable once imported: attempting to re-import an already-imported version with new R2 URLs returns `release_immutable_conflict`. Cut over on a **new** semver release from its very first import:
+     - `POST /admin/api/releases/import` is **browser-session-only** (`@session_only` + `@csrf_required`; bearer API tokens return `403 session_auth_required`) and requires **both** `manifest_url` and the parsed `manifest` JSON object in the request body (it does not fetch `manifest_url` for you).
+     - Releases are immutable once imported: attempting to re-import an already-imported version with new R2 URLs returns `release_immutable_conflict`. Cut over on a **new** semver release from its very first import via the signed-in `/admin/releases` dashboard or using your signed-in browser session cookie and `X-CSRF-Token`:
        ```bash
        curl -X POST https://fleet.sugarclock.com/admin/api/releases/import \
-         -H "Authorization: Bearer ${FLEET_TOKEN}" \
+         -b "session=${FLEET_SESSION_COOKIE}" \
+         -H "X-CSRF-Token: ${FLEET_CSRF_TOKEN}" \
          -H "Content-Type: application/json" \
          -d "$(jq -n --arg url 'https://ota.sugarclock.com/releases/v0.3.8/ota-manifest.json' \
                --slurpfile m ota-manifest-v0.3.8.json '{manifest_url: $url, manifest: $m[0]}')"
