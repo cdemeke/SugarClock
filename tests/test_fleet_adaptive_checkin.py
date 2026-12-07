@@ -210,6 +210,15 @@ class FleetAdaptiveCheckinTests(unittest.TestCase):
                     "DEVICE_IDLE_CHECKIN_SECONDS": -10,
                 }
             )
+        with self.assertRaises(ValueError):
+            create_app(
+                {
+                    "TESTING": True,
+                    "DATABASE": self.db_path,
+                    "SECRET_KEY": SECRET,
+                    "DEVICE_IDLE_CHECKIN_SECONDS": 86400,
+                }
+            )
 
     def test_coalesced_fast_path_also_returns_idle_checkin_seconds(self):
         coalesced_db = os.path.join(self.temp.name, "coalesced_adaptive.db")

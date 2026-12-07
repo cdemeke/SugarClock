@@ -126,10 +126,14 @@ def create_app(test_config=None):
     ):
         if app.config[name] <= 0:
             raise ValueError(f"{name} must be positive")
-    if int(app.config["DEVICE_CHECKIN_SECONDS"]) < 60:
-        raise ValueError("FLEET_DEVICE_CHECKIN_SECONDS must be at least 60")
-    if int(app.config["DEVICE_IDLE_CHECKIN_SECONDS"]) < 0:
-        raise ValueError("FLEET_DEVICE_IDLE_CHECKIN_SECONDS must be non-negative")
+    if not (60 <= int(app.config["DEVICE_CHECKIN_SECONDS"]) <= 43200):
+        raise ValueError(
+            "FLEET_DEVICE_CHECKIN_SECONDS must be between 60 and 43200"
+        )
+    if not (0 <= int(app.config["DEVICE_IDLE_CHECKIN_SECONDS"]) <= 43200):
+        raise ValueError(
+            "FLEET_DEVICE_IDLE_CHECKIN_SECONDS must be between 0 and 43200"
+        )
     if app.config["IP_GEOLOCATION_QUEUE_SIZE"] <= 0:
         raise ValueError("FLEET_IP_GEOLOCATION_QUEUE_SIZE must be positive")
     if float(app.config["HEARTBEAT_COALESCE_SECONDS"]) < 0:

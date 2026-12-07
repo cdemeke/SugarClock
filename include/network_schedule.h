@@ -66,7 +66,9 @@ inline bool management_ready(uint32_t now,uint32_t target,bool pausedWindow,bool
  if(retry) return (pausedWindow && due(now,target)) || due(now,target+60000);
  return (pausedWindow && int32_t(target-now)<=60000) || due(now,target+60000);
 }
+// Cap at 12 hours (43200 s) so even with max +5 min jitter a clock always
+// checks in well before Fleet's 24-hour default command expiration.
 inline uint32_t management_interval(uint32_t requested) {
- return requested<300 ? 300 : requested>86400 ? 86400 : requested;
+ return requested<300 ? 300 : requested>43200 ? 43200 : requested;
 }
 }
