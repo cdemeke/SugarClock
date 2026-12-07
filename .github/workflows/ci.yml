@@ -81,13 +81,13 @@ jobs:
             fi
 
             case "${path}" in
-              docs/*|web/*|ios/launch-kit/*|tests/test_site_analytics.cjs|tests/test_video_*.mjs)
+              docs/*|web/*|ios/launch-kit/*|ios/SugarClock/Assets.xcassets/AppIcon.appiconset/*|data/www/companions.js|include/trend_arrows.h|src/weather_render.cpp|tests/test_site_analytics.cjs|tests/test_video_*.mjs)
                 site=true
                 ;;
             esac
 
             case "${path}" in
-              src/*|include/*|data/*|fleet/*|scripts/*|tests/*|protocol/*|keys/*|platformio.ini|partitions_custom.csv|requirements-build.txt|VERSION)
+              src/*|include/*|data/*|onboarding/*|fleet/*|scripts/*|tests/*|protocol/*|keys/*|platformio.ini|partitions_custom.csv|requirements-build.txt|VERSION)
                 firmware=true
                 ;;
             esac
@@ -105,7 +105,7 @@ jobs:
             esac
 
             case "${path}" in
-              web/*|docs/*|data/www/*|fleet/sugarfleet/static/*|tests/browser/*|scripts/build_i18n.py)
+              web/*|docs/*|data/www/*|fleet/sugarfleet/*|fleet/requirements.txt|tests/browser/*|scripts/build_i18n.py)
                 localization_browser=true
                 ;;
             esac
