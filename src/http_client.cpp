@@ -23,7 +23,7 @@
 #define DEXCOM_LOGIN_PATH "/General/LoginPublisherAccountById"
 #define DEXCOM_GLUCOSE_PATH "/Publisher/ReadPublisherLatestGlucoseValues"
 #define DEXCOM_NULL_SESSION "00000000-0000-0000-0000-000000000000"
-#define DEXCOM_SESSION_LIFETIME_MS (43200000UL) // re-auth every 12 hours (HTTP 500 re-auths immediately)
+#define DEXCOM_SESSION_LIFETIME_MS (3600000UL) // re-auth every hour
 
 static GlucoseReading current_reading;
 static int failure_count = 0;

@@ -9,8 +9,15 @@ uint32_t fleet_retry_delay_ms(unsigned consecutive_failures) {
     return 60UL * 60UL * 1000UL;
 }
 
-uint32_t fleet_retry_delay_for_status_ms(unsigned consecutive_failures, int http_status) {
-    if (http_status == 403) return 24UL * 60UL * 60UL * 1000UL;
+uint32_t fleet_retry_delay_for_status_ms(unsigned consecutive_failures, int http_status,
+                                         const char* error_code) {
+    // Only apply 24h backoff for explicit Fleet server device denial, never for
+    // edge/WAF HTTP 403 responses (e.g. Cloudflare Bot Fight Mode).
+    if (http_status == 403 && error_code &&
+        (strcmp(error_code, "device_blocked") == 0 ||
+         strcmp(error_code, "device_retired") == 0)) {
+        return 24UL * 60UL * 60UL * 1000UL;
+    }
     return fleet_retry_delay_ms(consecutive_failures);
 }
 
@@ -37,8 +44,9 @@ bool fleet_circuit_is_open(unsigned consecutive_failures) {
 uint16_t fleet_maintenance_stagger_minutes(const char* installation_id,
                                            const char* target_id,
                                            uint16_t window_duration_minutes) {
-    if (window_duration_minutes <= 10U) return 0;
+    if (window_duration_minutes <= 10U || window_duration_minutes >= 1440U) return 0;
     uint16_t max_offset = static_cast<uint16_t>(window_duration_minutes - 10U);
+    if (max_offset > 50U) max_offset = 50U;
     uint32_t hash = 2166136261UL;
     if (installation_id) {
         for (const unsigned char* p = reinterpret_cast<const unsigned char*>(installation_id); *p; ++p) {

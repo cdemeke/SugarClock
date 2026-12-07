@@ -6,14 +6,16 @@
 // A failed management endpoint gets two bounded retries, then the circuit opens
 // for an hour. Core clock traffic is not paused while the circuit is open.
 uint32_t fleet_retry_delay_ms(unsigned consecutive_failures);
-uint32_t fleet_retry_delay_for_status_ms(unsigned consecutive_failures, int http_status);
+uint32_t fleet_retry_delay_for_status_ms(unsigned consecutive_failures, int http_status,
+                                         const char* error_code = nullptr);
 uint32_t fleet_retry_delay_jittered_ms(uint32_t base_delay_ms, uint32_t random_value);
 uint32_t fleet_checkin_jitter_ms(uint32_t interval_seconds, uint32_t random_value);
 bool fleet_circuit_is_open(unsigned consecutive_failures);
 
 // Deterministic per-device stagger inside a maintenance window: returns an
-// offset in 0 .. max(0, window_duration_minutes - 10) via FNV-1a hash of
-// installation_id + target_id.
+// offset in 0 .. min(window_duration_minutes - 10, 50) via FNV-1a hash of
+// installation_id + target_id. All-day windows (>=1440m) return 0 so they
+// install promptly as before.
 uint16_t fleet_maintenance_stagger_minutes(const char* installation_id,
                                            const char* target_id,
                                            uint16_t window_duration_minutes);

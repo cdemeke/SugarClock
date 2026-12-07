@@ -612,12 +612,15 @@ int main() {
     assert(fleet_checkin_jitter_ms(86400, 0) == 86100000UL);
     assert(fleet_checkin_jitter_ms(86400, 600) == 86700000UL);
 
-    // Retry backoff: HTTP 403 permanent denial backs off 24h; jitter is ±20%.
+    // Retry backoff: explicit Fleet 403 (device_blocked/device_retired) backs off 24h;
+    // generic/WAF HTTP 403 uses normal bounded retry backoff; jitter is ±20%.
     assert(fleet_retry_delay_for_status_ms(1, 500) == 60UL * 1000UL);
     assert(fleet_retry_delay_for_status_ms(2, 503) == 5UL * 60UL * 1000UL);
     assert(fleet_retry_delay_for_status_ms(3, -1) == 60UL * 60UL * 1000UL);
-    assert(fleet_retry_delay_for_status_ms(1, 403) == 24UL * 60UL * 60UL * 1000UL);
-    assert(fleet_retry_delay_for_status_ms(99, 403) == 24UL * 60UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(1, 403) == 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(1, 403, "waf_challenge") == 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(1, 403, "device_blocked") == 24UL * 60UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_for_status_ms(99, 403, "device_retired") == 24UL * 60UL * 60UL * 1000UL);
     assert(fleet_retry_delay_jittered_ms(0, 12345) == 0);
     assert(fleet_retry_delay_jittered_ms(60000UL, 0) == 48000UL);
     assert(fleet_retry_delay_jittered_ms(60000UL, 12000UL) == 60000UL);
@@ -629,6 +632,9 @@ int main() {
     assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 0) == 0);
     assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 10) == 0);
     assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 11) <= 1);
+    // All-day window (>=1440m) skips stagger; multi-hour windows cap at 50m.
+    assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 1440) == 0);
+    assert(fleet_maintenance_stagger_minutes("dev-1", "tgt-1", 360) <= 50);
     uint16_t s1 = fleet_maintenance_stagger_minutes(
         "0d9189e2-117a-42b8-95c1-8fc88f23a8a4", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", 60);
     uint16_t s1_repeat = fleet_maintenance_stagger_minutes(

@@ -21,11 +21,15 @@ static bool ntp_synced = false;
 // above also turns true when getLocalTime() succeeds on RTC-seeded time.
 static std::atomic<bool> sntp_time_received{false};
 static std::atomic<unsigned long> last_sntp_sync_ms{0};
+static std::atomic<int64_t> last_sntp_sync_epoch{0};
 static std::atomic<uint32_t> last_sntp_wifi_gen{0};
 
 static void on_sntp_time_sync(struct timeval* tv) {
-    (void)tv;
     last_sntp_sync_ms.store(millis());
+    int64_t epoch = (tv && tv->tv_sec >= 1600000000)
+                        ? static_cast<int64_t>(tv->tv_sec)
+                        : static_cast<int64_t>(time(nullptr));
+    last_sntp_sync_epoch.store(epoch);
     last_sntp_wifi_gen.store(wifi_connection_generation());
     sntp_time_received.store(true);
 }
@@ -198,7 +202,15 @@ bool time_is_network_synced() {
 
 bool time_network_synced_recently(unsigned long max_age_ms) {
     if (!sntp_time_received.load()) return false;
-    return (millis() - last_sntp_sync_ms.load()) <= max_age_ms;
+    if ((millis() - last_sntp_sync_ms.load()) > max_age_ms) return false;
+    int64_t sync_epoch = last_sntp_sync_epoch.load();
+    int64_t now_epoch = static_cast<int64_t>(time(nullptr));
+    if (sync_epoch >= 1600000000 && now_epoch >= sync_epoch) {
+        if (static_cast<uint64_t>(now_epoch - sync_epoch) > (max_age_ms / 1000UL)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 uint32_t time_last_network_sync_wifi_generation() {

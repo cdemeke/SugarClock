@@ -242,7 +242,15 @@ static int post_json_with_clients(HTTPClient& http, WiFiClientSecure& secure, Wi
     int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(payload.c_str())),
                          payload.length());
     if (code <= 0) {
-        if (transport_failed) *transport_failed = true;
+        // Retry keep-alive reuse only on connection/send errors (-1..-5), never
+        // on read timeouts (-11) which would amplify load on a slow server.
+        bool retryable_socket =
+            code == HTTPC_ERROR_CONNECTION_REFUSED ||
+            code == HTTPC_ERROR_SEND_HEADER_FAILED ||
+            code == HTTPC_ERROR_SEND_PAYLOAD_FAILED ||
+            code == HTTPC_ERROR_NOT_CONNECTED ||
+            code == HTTPC_ERROR_CONNECTION_LOST;
+        if (transport_failed) *transport_failed = retryable_socket;
         http.setReuse(false);
     } else {
         FleetResponseStream bounded(response);
@@ -408,7 +416,18 @@ static bool report_pending_ota(FleetHttpSession* session) {
     return true;
 }
 
-static bool register_device(FleetHttpSession* session, uint32_t& next_seconds, int& last_http_code) {
+static void extract_fleet_error_code(const String& response, char* out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (response.isEmpty()) return;
+    JsonDocument err_doc;
+    if (deserializeJson(err_doc, response)) return;
+    const char* code = err_doc["error"]["code"] | "";
+    if (*code) snprintf(out, out_size, "%s", code);
+}
+
+static bool register_device(FleetHttpSession* session, uint32_t& next_seconds,
+                            int& last_http_code, char* last_error_code, size_t last_error_size) {
     JsonDocument doc;
     doc["installation_id"] = installation_id;
     doc["hardware"] = SUGARCLOCK_HARDWARE_ID;
@@ -420,6 +439,7 @@ static bool register_device(FleetHttpSession* session, uint32_t& next_seconds, i
     String response;
     int code = post_json("/device/v1/register", payload, response, 5000, session);
     last_http_code = code;
+    if (code == 403) extract_fleet_error_code(response, last_error_code, last_error_size);
     if (code != 200 && code != 201) return false;
 
     JsonDocument result;
@@ -625,6 +645,9 @@ static bool handle_command(FleetHttpSession* session, JsonObjectConst command) {
         return post_result(session, id, ok ? "succeeded" : "failed", ok ? nullptr : "invalid_payload");
     }
     if (strcmp(type, "config_patch") == 0) {
+        // Release TLS buffers before allocating AppConfig / NVS flash write so
+        // peak heap with BLE active matches pre-keep-alive behavior.
+        if (session) session->reset();
         bool ok = payload["changes"].is<JsonObjectConst>() &&
                   apply_config_patch(payload["changes"].as<JsonObjectConst>());
         return post_result(session, id, ok ? "succeeded" : "failed", ok ? nullptr : "unsupported_config_field");
@@ -745,7 +768,8 @@ bool fleet_update_authorization_current() {
 }
 
 static bool check_in(FleetHttpSession* session, uint32_t& next_seconds, bool manual,
-                     bool allow_offer, int& last_http_code) {
+                     bool allow_offer, int& last_http_code,
+                     char* last_error_code, size_t last_error_size) {
     OtaStatusSnapshot ota = {};
     ota_get_status(ota);
     JsonDocument doc;
@@ -798,6 +822,7 @@ static bool check_in(FleetHttpSession* session, uint32_t& next_seconds, bool man
     String response;
     int code = post_json("/device/v1/check-in", payload, response, 5000, session);
     last_http_code = code;
+    if (code == 403) extract_fleet_error_code(response, last_error_code, last_error_size);
     if (code == 401 || code == 404) {
         registered = false;
         DisplayFlashGuard display_guard;
@@ -831,6 +856,7 @@ static void fleet_worker(void*) {
     portEXIT_CRITICAL(&manual_intent_mux);
     uint32_t next_seconds = 300;
     int last_http_code = 0;
+    char last_error_code[32] = "";
     bool had_pending_outcome = pending_ota_command[0] != '\0';
     bool ok = true;
     {
@@ -839,13 +865,16 @@ static void fleet_worker(void*) {
         std::unique_ptr<FleetHttpSession> session(new (std::nothrow) FleetHttpSession());
         FleetHttpSession* active_session = session.get();
         ok = report_pending_ota(active_session);
-        if (ok && !registered) ok = register_device(active_session, next_seconds, last_http_code);
+        if (ok && !registered) {
+            ok = register_device(active_session, next_seconds, last_http_code,
+                                 last_error_code, sizeof(last_error_code));
+        }
         // Reporting a transient outcome promptly must not immediately launch the
         // same attempt again in a tight loop. Automatic retries wait one heartbeat;
         // only a new explicit manual request may retry in this reporting visit.
         if (ok && registered) {
             ok = check_in(active_session, next_seconds, manual, !had_pending_outcome || manual,
-                          last_http_code);
+                          last_http_code, last_error_code, sizeof(last_error_code));
         }
     }
     if (ok) {
@@ -854,11 +883,13 @@ static void fleet_worker(void*) {
         next_attempt_ms = millis() + fleet_checkin_jitter_ms(next_seconds, esp_random());
     } else {
         ++failure_count;
-        uint32_t base_delay_ms = fleet_retry_delay_for_status_ms(failure_count, last_http_code);
+        uint32_t base_delay_ms =
+            fleet_retry_delay_for_status_ms(failure_count, last_http_code, last_error_code);
         uint32_t delay_ms = fleet_retry_delay_jittered_ms(base_delay_ms, esp_random());
         next_attempt_ms = millis() + delay_ms;
-        if (last_http_code == 403) {
-            Serial.printf("[FLEET] Access denied (HTTP 403); backing off for %lu minutes\n",
+        if (base_delay_ms >= 24UL * 60UL * 60UL * 1000UL) {
+            Serial.printf("[FLEET] Device %s (HTTP 403); backing off for %lu minutes\n",
+                          last_error_code[0] ? last_error_code : "denied",
                           static_cast<unsigned long>(delay_ms / 60000UL));
         } else if (fleet_circuit_is_open(failure_count)) {
             Serial.printf("[FLEET] Endpoint circuit open; probing again in %lu minutes\n",
