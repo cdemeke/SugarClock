@@ -39,6 +39,15 @@ server {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $remote_addr;
 
+    # When fronted by Cloudflare (origin firewalled to Cloudflare IPs only),
+    # restore the real client IP so limit_req and registration_rate_allowed do
+    # not bucket all clocks behind Cloudflare edge IPs. Populate set_real_ip_from
+    # from https://www.cloudflare.com/ips-v4 and /ips-v6:
+    # set_real_ip_from 173.245.48.0/20;
+    # set_real_ip_from 103.21.244.0/22;
+    # ... (all published Cloudflare IPv4/IPv6 ranges)
+    # real_ip_header CF-Connecting-IP;
+    #
     # Forward Cloudflare Managed Transform geolocation headers when origin
     # access is restricted to Cloudflare (pair with FLEET_TRUST_PROXY_HEADERS=1
     # and FLEET_GEOLOCATION_PROVIDER=cloudflare). If nginx is exposed directly

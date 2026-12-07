@@ -83,14 +83,23 @@ def _header_value(headers, name):
     return ""
 
 
+def _decode_header_utf8(value):
+    if not isinstance(value, str):
+        return value
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
 def geolocation_from_headers(headers):
     """Extract coarse city/region/country from trusted Cloudflare edge headers."""
     if not headers:
         return None
-    city = _location_part(_header_value(headers, "CF-IPCity"))
-    region = _location_part(_header_value(headers, "CF-Region")) or _location_part(
-        _header_value(headers, "CF-Region-Code")
-    )
+    city = _location_part(_decode_header_utf8(_header_value(headers, "CF-IPCity")))
+    region = _location_part(
+        _decode_header_utf8(_header_value(headers, "CF-Region"))
+    ) or _location_part(_decode_header_utf8(_header_value(headers, "CF-Region-Code")))
     country_code = _country_code(_header_value(headers, "CF-IPCountry"))
     if not any((city, region, country_code)):
         return None

@@ -29,6 +29,12 @@ def fixture(name):
 
 class CloudflareGeolocationHeaderTests(unittest.TestCase):
     def test_parses_full_and_fallback_cloudflare_headers(self):
+        # WSGI decodes raw UTF-8 header bytes as Latin-1; verify recovery (e.g. Zürich).
+        zurich_latin1 = "Zürich".encode("utf-8").decode("latin-1")
+        self.assertEqual(
+            geolocation_from_headers({"CF-IPCity": zurich_latin1, "CF-IPCountry": "CH"}),
+            {"city": "Zürich", "region": "", "country_code": "CH"},
+        )
         full = geolocation_from_headers(
             {
                 "CF-IPCountry": "us",
