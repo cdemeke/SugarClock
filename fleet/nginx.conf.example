@@ -51,7 +51,9 @@ server {
     location ^~ /static/ {
         proxy_pass http://sugarfleet;
         proxy_hide_header Cache-Control;
-        add_header Cache-Control "public, max-age=604800";
+        # Static asset URLs are not content-hashed yet: allow browser/edge caching
+        # with ETag revalidation (304) so admin JS/CSS updates take effect immediately.
+        add_header Cache-Control "public, no-cache";
     }
 
     location = /device/v1/register {

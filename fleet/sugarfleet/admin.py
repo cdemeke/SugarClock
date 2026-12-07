@@ -398,6 +398,13 @@ def api_import_release():
 @scope_required("releases:sync")
 @csrf_required
 def api_sync_releases():
+    force = False
+    if request.content_length:
+        payload = json_body()
+        raw_force = payload.get("force", False)
+        if not isinstance(raw_force, bool):
+            raise ApiError("invalid_force", "force must be a boolean")
+        force = raw_force
     try:
         result = synchronize(
             get_db(),
@@ -405,6 +412,7 @@ def api_sync_releases():
             current_admin_actor(),
             current_app.config["OTA_PUBLIC_KEYS_DIR"],
             current_app.config.get("GITHUB_API_TOKEN"),
+            force=force,
         )
     except OSError as error:
         raise ApiError(

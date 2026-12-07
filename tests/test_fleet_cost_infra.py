@@ -536,6 +536,31 @@ class GitHubReleaseSyncSkipTests(unittest.TestCase):
                 ).fetchone()[0]
                 self.assertEqual(complete, 1)
 
+    def test_admin_sync_endpoint_forwards_validated_force_flag(self):
+        client = self.app.test_client()
+        with client.session_transaction() as session:
+            session["github_login"] = "admin"
+            session["csrf_token"] = "csrf-sync"
+        headers = {"X-CSRF-Token": "csrf-sync"}
+        with mock.patch(
+            "fleet.sugarfleet.admin.synchronize",
+            return_value={"imported": 0, "unchanged": 1, "errors": []},
+        ) as sync_mock:
+            res_default = client.post("/admin/api/releases/sync", headers=headers)
+            self.assertEqual(res_default.status_code, 200)
+            self.assertIs(sync_mock.call_args.kwargs["force"], False)
+
+            res_force = client.post(
+                "/admin/api/releases/sync", json={"force": True}, headers=headers
+            )
+            self.assertEqual(res_force.status_code, 200)
+            self.assertIs(sync_mock.call_args.kwargs["force"], True)
+
+            res_bad = client.post(
+                "/admin/api/releases/sync", json={"force": "yes"}, headers=headers
+            )
+            self.assertEqual(res_bad.status_code, 400)
+
 
 class FleetInfraConfigTests(unittest.TestCase):
     def test_dockerfile_healthcheck_uses_60s_interval_and_fast_start_interval(self):
@@ -559,7 +584,7 @@ class FleetInfraConfigTests(unittest.TestCase):
             "proxy_http_version 1.1;",
             'proxy_set_header Connection "";',
             "location ^~ /static/",
-            'Cache-Control "public, max-age=604800"',
+            'Cache-Control "public, no-cache"',
             "proxy_set_header CF-IPCountry $http_cf_ipcountry;",
             "proxy_set_header CF-Region $http_cf_region;",
             "proxy_set_header CF-Region-Code $http_cf_region_code;",

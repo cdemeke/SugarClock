@@ -492,8 +492,11 @@ def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str
     }
 
 
-def _handle_sync_releases(client: FleetClient, _args: dict[str, Any]) -> dict[str, Any]:
-    data = client.sync_releases()
+def _handle_sync_releases(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
+    force = args.get("force", False)
+    if not isinstance(force, bool):
+        raise FleetClientError("'force' must be a boolean")
+    data = client.sync_releases(force=force)
     return {"observed_at": _utc_now_iso(), **data}
 
 
@@ -654,7 +657,16 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="fleet_sync_releases",
         description="Synchronize signed OTA manifests from GitHub Releases into Fleet Manager. Requires releases:sync token scope. Publishing/syncing never starts a rollout.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        input_schema={
+            "type": "object",
+            "properties": {
+                "force": {
+                    "type": "boolean",
+                    "description": "When true, re-download and re-verify already-imported complete manifests instead of skipping them.",
+                },
+            },
+            "additionalProperties": False,
+        },
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
         handler=_handle_sync_releases,
     ),
