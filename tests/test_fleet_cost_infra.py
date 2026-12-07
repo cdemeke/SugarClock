@@ -244,6 +244,56 @@ class GeolocationProviderBehaviorTests(unittest.TestCase):
             client.get("/admin/api/devices/1").json["device"]["detected_location"]
         )
 
+    def test_cloudflare_location_db_error_does_not_fail_checkin(self):
+        import sqlite3
+        from fleet.sugarfleet import device as device_mod
+
+        app = self._make_app(
+            name="cf_err.db",
+            IP_GEOLOCATION_ENABLED=True,
+            GEOLOCATION_PROVIDER="cloudflare",
+            TRUST_PROXY_HEADERS=True,
+        )
+        client = app.test_client()
+        reg = client.post(
+            "/device/v1/register",
+            json=fixture("register-request.json"),
+            headers=self._auth_headers(),
+        )
+        self.assertEqual(reg.status_code, 201)
+
+        class _FailingLocationConn:
+            in_transaction = True
+            rolled_back = False
+
+            def execute(self, *_args, **_kwargs):
+                raise sqlite3.OperationalError("database is locked")
+
+            def rollback(self):
+                self.rolled_back = True
+                self.in_transaction = False
+
+        failing_conn = _FailingLocationConn()
+        orig_get_db = device_mod.get_db
+        call_count = {"n": 0}
+
+        def get_db_with_failing_location():
+            call_count["n"] += 1
+            if call_count["n"] >= 3:
+                return failing_conn
+            return orig_get_db()
+
+        with mock.patch.object(device_mod, "get_db", side_effect=get_db_with_failing_location):
+            resp = client.post(
+                "/device/v1/check-in",
+                json=fixture("fleet-check-in-request.json"),
+                headers=self._auth_headers(
+                    {"CF-IPCountry": "US", "CF-IPCity": "Portland", "CF-Region": "Oregon"}
+                ),
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(failing_conn.rolled_back)
+
     def test_auto_provider_prefers_cloudflare_and_falls_back_to_ipwho(self):
         app = self._make_app(
             IP_GEOLOCATION_ENABLED=True,

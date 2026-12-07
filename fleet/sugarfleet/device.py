@@ -1,6 +1,7 @@
 """Authenticated polling API used by clocks."""
 
 import json
+import sqlite3
 
 from flask import Blueprint, current_app, request
 
@@ -35,18 +36,22 @@ def _refresh_detected_location(device, now):
         location = geolocation_from_headers(request.headers)
         if location is not None:
             connection = get_db()
-            connection.execute(
-                "UPDATE devices SET detected_city=?, detected_region=?, detected_country_code=?, "
-                "detected_location_checked_at=? WHERE id=?",
-                (
-                    location["city"],
-                    location["region"],
-                    location["country_code"],
-                    now,
-                    device["id"],
-                ),
-            )
-            connection.commit()
+            try:
+                connection.execute(
+                    "UPDATE devices SET detected_city=?, detected_region=?, detected_country_code=?, "
+                    "detected_location_checked_at=? WHERE id=?",
+                    (
+                        location["city"],
+                        location["region"],
+                        location["country_code"],
+                        now,
+                        device["id"],
+                    ),
+                )
+                connection.commit()
+            except sqlite3.Error:
+                if connection.in_transaction:
+                    connection.rollback()
             return
     if provider == "cloudflare":
         return
