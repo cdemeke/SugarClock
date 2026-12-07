@@ -102,6 +102,7 @@ class FleetCostHotpathTests(unittest.TestCase):
             for expected in (
                 "rollouts_kind_id",
                 "devices_last_seen",
+                "devices_installation_id_lower",
                 "commands_created_at",
                 "audit_events_created_at",
             ):
@@ -127,7 +128,7 @@ class FleetCostHotpathTests(unittest.TestCase):
         with self.app.app_context():
             conn1 = get_db()
             self.assertEqual(conn1.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
-            self.assertEqual(conn1.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
+            self.assertEqual(conn1.execute("PRAGMA synchronous").fetchone()[0], 2)  # FULL by default
             self.assertEqual(conn1.execute("PRAGMA temp_store").fetchone()[0], 2)  # MEMORY
             self.assertEqual(conn1.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(conn1.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
@@ -165,11 +166,14 @@ class FleetCostHotpathTests(unittest.TestCase):
             self.app.config["DATABASE"] = self.db_path
             self.assertIs(get_db(), conn_a)
 
-        # Resetting the pool opens a fresh connection.
+        # Resetting the pool opens a fresh connection; opt-in NORMAL synchronous works.
         reset_db_pool()
-        with other_app.app_context():
-            conn_c = get_db()
-            self.assertIsNot(conn_c, conn_b)
+        with mock.patch.dict(os.environ, {"FLEET_SQLITE_SYNCHRONOUS": "NORMAL"}):
+            with other_app.app_context():
+                conn_c = get_db()
+                self.assertIsNot(conn_c, conn_b)
+                self.assertEqual(conn_c.execute("PRAGMA synchronous").fetchone()[0], 1)
+        reset_db_pool()
 
     def test_unchanged_checkin_skips_redundant_writes_and_handles_downgrade(self):
         installation_id = self._insert_device(capable=True, firmware="1.0.0")
@@ -196,7 +200,10 @@ class FleetCostHotpathTests(unittest.TestCase):
         }
 
         # First check-in populates features and sets offered_at.
-        first = self.client.post("/device/v1/check-in", json=payload, headers=self.device_headers)
+        with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=1_700_000_000):
+            first = self.client.post(
+                "/device/v1/check-in", json=payload, headers=self.device_headers
+            )
         self.assertEqual(first.status_code, 200)
         self.assertIsNotNone(first.json["update_offer"])
 
@@ -207,9 +214,10 @@ class FleetCostHotpathTests(unittest.TestCase):
             conn.set_trace_callback(statements.append)
         try:
             payload_next = dict(payload, uptime_seconds=160)
-            second = self.client.post(
-                "/device/v1/check-in", json=payload_next, headers=self.device_headers
-            )
+            with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=1_700_000_300):
+                second = self.client.post(
+                    "/device/v1/check-in", json=payload_next, headers=self.device_headers
+                )
             self.assertEqual(second.status_code, 200)
             self.assertIsNotNone(second.json["update_offer"])
         finally:
@@ -221,15 +229,26 @@ class FleetCostHotpathTests(unittest.TestCase):
         self.assertNotIn("UPDATE rollout_targets SET offered_at", joined)
         # No redundant command expiry UPDATE when device has no queued/delivered commands.
         self.assertNotIn("UPDATE commands SET status='expired'", joined)
-        # No redundant SELECT * FROM devices WHERE id=? after UPDATE.
-        self.assertNotIn("SELECT * FROM devices WHERE id=", joined)
-        # Steady-state device UPDATE does not rewrite heavy unchanged JSON columns.
+        # Diff happens under BEGIN IMMEDIATE and never re-reads devices AFTER UPDATE.
+        update_idx = next(i for i, s in enumerate(statements) if s.startswith("UPDATE devices SET "))
+        self.assertTrue(any(s == "BEGIN IMMEDIATE" for s in statements[:update_idx]))
+        self.assertFalse(
+            any("SELECT * FROM devices WHERE id=" in s for s in statements[update_idx:])
+        )
+        # Steady-state device UPDATE advances features_reported_at without rewriting heavy JSON blobs.
         device_updates = [s for s in statements if s.startswith("UPDATE devices SET ")]
         self.assertEqual(len(device_updates), 1)
+        self.assertIn("features_reported_at=1700000300", device_updates[0])
         self.assertNotIn("features_json", device_updates[0])
         self.assertNotIn("capabilities_json", device_updates[0])
         self.assertNotIn("health_json", device_updates[0])
         self.assertNotIn("maintenance_window_json", device_updates[0])
+        with self.app.app_context():
+            reported_at = get_db().execute(
+                "SELECT features_reported_at FROM devices WHERE installation_id=?",
+                (installation_id,),
+            ).fetchone()["features_reported_at"]
+            self.assertEqual(reported_at, 1_700_000_300)
         # Rollout state was served from in-process cache (no rollouts/releases SELECTs).
         self.assertNotIn("FROM rollouts", joined)
         self.assertNotIn("FROM releases", joined)
@@ -252,6 +271,52 @@ class FleetCostHotpathTests(unittest.TestCase):
             self.assertIsNone(row["features_json"])
             self.assertIsNone(row["features_reported_at"])
             self.assertEqual(row["capabilities_json"], "[]")
+
+    def test_overlapping_checkins_do_not_mix_stale_and_new_fields(self):
+        installation_id = self._insert_device(capable=True, firmware="1.0.0")
+        from fleet.sugarfleet import device as device_mod
+
+        orig_auth = device_mod._authenticated_device
+        # Simulate another concurrent check-in committing channel='preview' & firmware='1.1.0'
+        # right after Request B authenticated against the older row ('stable' / '1.0.0').
+        def auth_then_interleave(inst_id):
+            stale_row = orig_auth(inst_id)
+            with self.app.app_context():
+                other_conn = get_db()
+                other_conn.execute(
+                    "UPDATE devices SET channel='preview', firmware_version='1.1.0' WHERE id=?",
+                    (stale_row["id"],),
+                )
+                other_conn.commit()
+            return stale_row
+
+        with mock.patch.object(
+            device_mod, "_authenticated_device", side_effect=auth_then_interleave
+        ):
+            res = self.client.post(
+                "/device/v1/check-in",
+                json={
+                    "installation_id": installation_id,
+                    "firmware_version": "1.0.0",
+                    "channel": "stable",
+                    "timezone": "America/New_York",
+                    "uptime_seconds": 500,
+                    "capabilities": ["fleet_rollout_v1"],
+                    "health_codes": [],
+                },
+                headers=self.device_headers,
+            )
+        self.assertEqual(res.status_code, 200)
+        with self.app.app_context():
+            row = get_db().execute(
+                "SELECT channel, firmware_version, timezone FROM devices WHERE installation_id=?",
+                (installation_id,),
+            ).fetchone()
+            # Request B must write its own coherent report ('stable', '1.0.0', 'America/New_York')
+            # rather than skipping channel/firmware and leaving a mixed row!
+            self.assertEqual(row["channel"], "stable")
+            self.assertEqual(row["firmware_version"], "1.0.0")
+            self.assertEqual(row["timezone"], "America/New_York")
 
     def test_rollout_cache_invalidates_on_pause_and_authorize_is_unbuffered(self):
         installation_id = self._insert_device(capable=True, firmware="1.0.0")

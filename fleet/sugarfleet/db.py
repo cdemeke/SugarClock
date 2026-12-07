@@ -24,13 +24,20 @@ def resolve_db_path(database):
     return os.path.abspath(raw)
 
 
+def _sqlite_synchronous_mode():
+    mode = os.environ.get("FLEET_SQLITE_SYNCHRONOUS", "FULL").strip().upper()
+    if mode not in {"FULL", "NORMAL"}:
+        raise ValueError("FLEET_SQLITE_SYNCHRONOUS must be FULL or NORMAL")
+    return mode
+
+
 def configure_connection(connection, *, enable_wal=False):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA busy_timeout = 5000")
     if enable_wal:
         connection.execute("PRAGMA journal_mode = WAL")
-    connection.execute("PRAGMA synchronous = NORMAL")
+    connection.execute(f"PRAGMA synchronous = {_sqlite_synchronous_mode()}")
     connection.execute("PRAGMA temp_store = MEMORY")
     connection.execute("PRAGMA cache_size = -16000")
     try:

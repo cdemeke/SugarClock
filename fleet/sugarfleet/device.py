@@ -199,33 +199,8 @@ def check_in():
     now = now_epoch()
     connection = get_db()
     has_features = "features" in value
-    updates = {
-        "last_seen": now,
-        "last_checkin_at": now,
-    }
-    if value["uptime_seconds"] != device["uptime_seconds"]:
-        updates["uptime_seconds"] = value["uptime_seconds"]
-
     capabilities_json = json_text(value.get("capabilities", []))
-    if capabilities_json != device["capabilities_json"]:
-        updates["capabilities_json"] = capabilities_json
-
-    if has_features:
-        features_json = json_text(value["features"])
-        if (
-            features_json != device["features_json"]
-            or device["features_reported_at"] is None
-        ):
-            updates["features_json"] = features_json
-            updates["features_reported_at"] = now
-    elif (
-        device["features_json"] is not None
-        or device["features_reported_at"] is not None
-    ):
-        # Older firmware must not leave a misleading current snapshot after downgrade.
-        updates["features_json"] = None
-        updates["features_reported_at"] = None
-
+    features_json = json_text(value["features"]) if has_features else None
     maintenance_window_json = (
         json_text(value.get("maintenance_window"))
         if value.get("maintenance_window")
@@ -236,6 +211,41 @@ def check_in():
     previous_partition_available = int(
         bool(value.get("previous_partition_available", False))
     )
+    timezone = value.get("timezone")
+
+    # Acquire the write lock and re-read the row before diffing columns so two
+    # overlapping check-ins from the same clock can never mix stale/new fields.
+    connection.execute("BEGIN IMMEDIATE")
+    locked = connection.execute(
+        "SELECT * FROM devices WHERE id=?", (device["id"],)
+    ).fetchone()
+    if not locked:
+        connection.rollback()
+        raise ApiError("unauthorized", "unknown clock credential", 401)
+    if locked["blocked_at"] is not None:
+        connection.rollback()
+        raise ApiError("device_blocked", "clock is blocked", 403)
+
+    updates = {
+        "last_seen": now,
+        "last_checkin_at": now,
+    }
+    if value["uptime_seconds"] != locked["uptime_seconds"]:
+        updates["uptime_seconds"] = value["uptime_seconds"]
+    if capabilities_json != locked["capabilities_json"]:
+        updates["capabilities_json"] = capabilities_json
+
+    if has_features:
+        updates["features_reported_at"] = now
+        if features_json != locked["features_json"]:
+            updates["features_json"] = features_json
+    elif (
+        locked["features_json"] is not None
+        or locked["features_reported_at"] is not None
+    ):
+        # Older firmware must not leave a misleading current snapshot after downgrade.
+        updates["features_json"] = None
+        updates["features_reported_at"] = None
 
     candidate_fields = (
         ("firmware_version", value["firmware_version"]),
@@ -254,31 +264,19 @@ def check_in():
         ("health_json", health_json),
     )
     for column, new_value in candidate_fields:
-        if new_value != device[column]:
+        if new_value != locked[column]:
             updates[column] = new_value
 
-    timezone = value.get("timezone")
-    if timezone is not None and timezone != device["timezone"]:
+    if timezone is not None and timezone != locked["timezone"]:
         updates["timezone"] = timezone
 
-    if len(updates) == 3 and "uptime_seconds" in updates:
-        connection.execute(
-            "UPDATE devices SET last_seen=?, last_checkin_at=?, uptime_seconds=? WHERE id=?",
-            (now, now, updates["uptime_seconds"], device["id"]),
-        )
-    elif len(updates) == 2:
-        connection.execute(
-            "UPDATE devices SET last_seen=?, last_checkin_at=? WHERE id=?",
-            (now, now, device["id"]),
-        )
-    else:
-        assignments = ", ".join(f"{column}=?" for column in updates)
-        connection.execute(
-            f"UPDATE devices SET {assignments} WHERE id=?",
-            (*updates.values(), device["id"]),
-        )
+    assignments = ", ".join(f"{column}=?" for column in updates)
+    connection.execute(
+        f"UPDATE devices SET {assignments} WHERE id=?",
+        (*updates.values(), locked["id"]),
+    )
 
-    current_device = dict(device)
+    current_device = dict(locked)
     current_device.update(updates)
     update_offer = rollouts.offer(connection, current_device)
     has_active_commands = connection.execute(
