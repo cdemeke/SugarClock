@@ -168,7 +168,7 @@ Every figure below is measured directly from the pre-optimization SugarClock cod
 2. **The entire 50,000-device database fits in RAM**: At ~275 MB for 50k devices + 180 days of rollout history, SQLite with `mmap_size = 128–256 MB` and OS page cache serves reads at **sub-millisecond zero-network-RTT** latency—faster than any managed Postgres instance over a VPC hop.
 3. **Write coalescing + adaptive cadence eliminate SQLite's single-writer ceiling**:
    - Unoptimized at 50k devices: `166.7` individual `fsync()` commits/sec (fails).
-   - After PR 1 (`synchronous=NORMAL` + hot-path fixes) + PR 3 (5 s `HeartbeatBuffer` batching) + PR 4 (1800–3600 s idle cadence): **~13.9–27.8 req/sec** coalesced into **~0.2 batched SQLite commits/sec**—well under 1% of a single NVMe core's capacity.
+   - After PR 1 (SQLite connection pooling + hot-path indexes + `synchronous=FULL` durability preserved by default, optional `FLEET_SQLITE_SYNCHRONOUS=NORMAL`) + PR 3 (5 s `HeartbeatBuffer` batching) + PR 4 (1800–3600 s idle cadence): **~13.9–27.8 req/sec** coalesced into **~0.2 batched SQLite commits/sec**—keeping full power-loss ACID durability while staying well under 1% of a single NVMe core's capacity.
 4. **Zero-egress binary & web distribution**: Moving static `docs/` to **Cloudflare Pages** ($0 unlimited bandwidth) and OTA `.bin`s + daily SQLite backups to **Cloudflare R2** ($0 egress; 10 GB storage + 10M Class B reads/mo free) removes every bandwidth cliff at zero incremental cost.
 
 ---
@@ -179,21 +179,28 @@ The optimization work is delivered as a clean, independently verifiable 6-PR sta
 
 | PR / Branch | Scope & Key Mechanisms | Quantified Impact & Verified Benchmarks |
 | --- | --- | --- |
-| **PR 1**<br>`cost/1-fleet-sqlite-hotpath` | **SQLite Engine, Indexes & Background Maintenance**: Thread-local connection pool (`db.py`); startup-only `WAL`, `synchronous=NORMAL`, `temp_store=MEMORY`, 16 MB cache, 128 MB mmap; migration `0009_cost_and_scale_indexes.sql` (`rollouts_kind_id`, `devices_last_seen`, `commands_created_at`, `audit_events_created_at`); unchanged-column check-in fast path, removed post-UPDATE `SELECT`, guarded `offered_at IS NULL` & command-expiry writes, in-process rollout cache (`rollouts.py`); background `MaintenanceWorker` daemon (`telemetry.py`). | **Verified `load_test` (1,000 devices)**:<br>• Paced `p95`: **12.9 ms → 6.32 ms (-51%)**<br>• Reconnect burst: **1,057 → 1,493 RPS (+41%)**<br>• Burst `max` latency: **882 ms → 364 ms (-59%)**<br>• **~80% reduction** in WAL IOPS; eliminates hourly inline write-lock stalls. |
-| **PR 2**<br>`cost/2-fleet-infra-zero-api` | **Zero-Cost Geolocation, Release Sync & Proxy/Container Tuning**: Cloudflare Managed Transform headers (`CF-IPCountry`, `CF-Region`, `CF-Region-Code`, `CF-IPCity`) via `FLEET_GEOLOCATION_PROVIDER=cloudflare` + `FLEET_TRUST_PROXY_HEADERS=1` with spoofing protection (`geolocation.py`, `device.py`); skip already-verified `metadata_complete=1` manifests in GitHub release sync (`releases.py`); `nginx.conf.example` `gzip`, upstream `keepalive 32`, HTTP/1.1, `/static/` 7-day cache; Docker `HEALTHCHECK` interval `15s → 60s` with `--start-interval=2s`. | • Geolocation cost: **$0/mo at 50k+ devices** (eliminates `ipwho.is` 2.3k-device cliff)<br>• GitHub release sync: **~50× faster**, prevents 30 s Gunicorn timeouts<br>• Healthcheck CPU overhead: **-75%** (5,760 → 1,440 Python starts/day) |
-| **PR 3**<br>`cost/3-fleet-scale-coalescing` | **Heartbeat Write-Coalescing, Admin/MCP Pagination & Overview Caching**: Thread-safe `HeartbeatBuffer` batching unchanged check-ins into 1 `executemany` commit every `5s` or `500` rows with strict read-your-writes flush barriers (`device.py`); `/admin/api/rollouts?include_targets=0` + lazy target fetch in `releases.html` & `mcp_server.py`; `/admin/api/devices?installation_id=&q=&limit=&offset=`; 30 s TTL-cached `/admin/api/overview` with mutation invalidation. | • SQLite commits/sec: **50×–200× fewer** (167 → **~0.2 commits/sec** at 50k devices)<br>• `/admin/api/rollouts` at 10k devices: **30 MB → 15 KB (2,000× smaller)**<br>• Fixes MCP 4 MB client cliff at ~3,000–3,900 devices |
-| **PR 4**<br>`cost/4-adaptive-checkin-protocol` | **Adaptive Cadence & Firmware Network Efficiency**: Server returns idle `next_checkin_seconds` (`1800–3600s`) when quiet and `300s` during active rollout/commands; firmware `scnet::management_interval` clamp widened `300–600s → 300–86400s`; proportional (`±10%`), boot (`+0–60s`), retry (`±20%`), and 24 h HTTP `403` backoff; deferred-update POST dedup (`FleetDeferredState`, 6 h repeat cap); FNV-1a deterministic maintenance-window stagger; per-visit `FleetHttpSession` HTTP/1.1 keep-alive reuse; pre-manifest local OTA safety check; `net_check` NTP/Dexcom guard; Dexcom 12 h session lifetime. | • **-83% to -95% Fleet requests & egress** (idle: 288 → 24–48/dev/day; rollout: 564 → 25–49/dev/day)<br>• **-49%** rollout-day requests from deferred dedup alone<br>• **~10× smaller** 03:00 AM rollout burst<br>• **-50%** multi-call TLS handshakes<br>• **-95% NTP packets** (124 → ~4–24/day) + fixes 96 wasted Dexcom TLS/day when glucose disabled; **-13%** Dexcom auth calls |
+| **PR 1**<br>`cost/1-fleet-sqlite-hotpath` | **SQLite Engine, Indexes & Background Maintenance**: Thread-local connection pool (`db.py`); startup-only `WAL`, default `synchronous=FULL` (opt-in `FLEET_SQLITE_SYNCHRONOUS=NORMAL`), `temp_store=MEMORY`, 16 MB cache, 128 MB mmap; migration `0009_cost_and_scale_indexes.sql` (`rollouts_kind_id`, `devices_last_seen`, `devices_installation_id_lower`, `commands_created_at`, `audit_events_created_at`); write-locked unchanged-column check-in diff (refreshing `features_reported_at` without rewriting `features_json`), guarded `offered_at IS NULL` & command-expiry writes, in-process rollout cache (`rollouts.py`); background `MaintenanceWorker` daemon (`telemetry.py`). | **Verified `load_test` (1,000 devices)**:<br>• Paced `p95`: **12.9 ms → 6.18 ms (-52%)**<br>• Reconnect burst: **1,057 → 1,513 RPS (+43%)**<br>• Burst `max` latency: **882 ms → 210 ms (-76%)**<br>• **~80% reduction** in WAL byte churn; eliminates hourly inline write-lock stalls. |
+| **PR 2**<br>`cost/2-fleet-infra-zero-api` | **Zero-Cost Geolocation, Release Sync & Proxy/Container Tuning**: Cloudflare Managed Transform headers (`CF-IPCountry`, `CF-Region`, `CF-Region-Code`, `CF-IPCity`) via `FLEET_GEOLOCATION_PROVIDER=cloudflare` + `FLEET_TRUST_PROXY_HEADERS=1` with spoofing protection (`geolocation.py`, `device.py`); skip already-verified `metadata_complete=1` manifests in GitHub release sync (`releases.py`, with validated `force=True` exposed on `/admin/api/releases/sync`, `FleetClient`, and MCP); `nginx.conf.example` `gzip`, upstream `keepalive 32`, HTTP/1.1, `/static/` `Cache-Control: public, no-cache` (ETag revalidation); Docker `HEALTHCHECK` interval `15s → 60s` with `--start-interval=2s`. | • Geolocation cost: **$0/mo at 50k+ devices** (eliminates `ipwho.is` 2.3k-device cliff)<br>• GitHub release sync: **~50× faster**, prevents 30 s Gunicorn timeouts<br>• Healthcheck CPU overhead: **-75%** (5,760 → 1,440 Python starts/day) |
+| **PR 3**<br>`cost/3-fleet-scale-coalescing` | **Heartbeat Write-Coalescing, Admin/MCP Pagination & Overview Caching**: Thread-safe, rollback-safe `HeartbeatBuffer` batching unchanged check-ins into 1 `executemany` commit every `5s` or `500` rows with strict read-your-writes flush barriers (`device.py`); `/admin/api/rollouts?include_targets=0` + lazy target fetch in `releases.html` & `mcp_server.py`; case-insensitive indexed `/admin/api/devices?installation_id=&q=&limit=&offset=`; 30 s TTL-cached `/admin/api/overview` with mutation invalidation. | • SQLite commits/sec: **50×–200× fewer** (167 → **~0.2 commits/sec** at 50k devices)<br>• `/admin/api/rollouts` at 10k devices: **30 MB → 15 KB (2,000× smaller)**<br>• Fixes MCP 4 MB client cliff at ~3,000–3,900 devices |
+| **PR 4**<br>`cost/4-adaptive-checkin-protocol` | **Adaptive Cadence & Firmware Network Efficiency**: Server returns `FLEET_DEVICE_IDLE_CHECKIN_SECONDS` (e.g., `1800–3600s`) when idle and `300s` whenever a rollout offer or queued command is active; firmware `scnet::management_interval` clamp widened `300–600s → 300–86400s`; proportional (`±10%`), boot (`+0–60s`), retry (`±20%`), and 24 h HTTP `403` backoff; deferred-update POST dedup (`FleetDeferredState`, 6 h repeat cap); FNV-1a deterministic maintenance-window stagger; per-visit `FleetHttpSession` HTTP/1.1 keep-alive reuse; pre-manifest local OTA safety check; Wi-Fi-generation-scoped `net_check` NTP/Dexcom guard; Dexcom 12 h session lifetime. | • **-83% to -92% Fleet requests & egress on idle days** (288 → 24–48/dev/day)<br>• **-49% rollout-day requests** (564 → ~288/dev/day: targets with active/deferred offers stay on 300 s cadence while duplicate deferred POSTs are suppressed)<br>• **~10× smaller** 03:00 AM rollout burst<br>• **-50%** multi-call TLS handshakes<br>• **-95% NTP packets** (124 → ~4–24/day) + fixes 96 wasted Dexcom TLS/day when glucose disabled; **-13%** Dexcom auth calls |
 | **PR 5**<br>`cost/5-ci-and-web-optimization` | **CI/CD & Web Asset Hygiene**: Pure `git diff` path-filtering `changes` gate job, `concurrency` cancel-in-progress, `timeout-minutes`; dropped `feature/**` push trigger (eliminating 2× PR runs); PlatformIO, npm, pip, Playwright, and Docker Buildx GHA caches; removed failed `esp32dev_ble_coexist_test` and 6 duplicate unittest steps; removed unused `platformio` from `release.yml`; removed external Google Fonts from `docs/privacy/index.html` and deleted dead `docs/js/particles.js`. | • **-60–80% total CI runner minutes**<br>• **~90% reduction** in `macos-latest` (10× multiplier) runner consumption<br>• Eliminates third-party Google Fonts privacy leak on `/privacy/` |
 | **PR 6**<br>`cost/6-architecture-cost-blueprint` | **Architecture Blueprint & Zero-Egress Ops Templates**: This engineering blueprint (`docs/ARCHITECTURE_COST_OPTIMIZATION.md`), Cloudflare Pages caching/security header template (`docs/_headers.cloudflare.example`), and WAL-safe SQLite-to-R2 backup script (`fleet/backup-r2.sh.example`). | Enables $0 unlimited-bandwidth static hosting, $0-egress OTA distribution, and automated off-host DR backups |
 
-### Post-Optimization Scaling Model (After PR 1–PR 6, Idle Cadence = 1800s / 30 min)
+### Post-Optimization Scaling Model (After PR 1–PR 6, with Recommended Production Overrides)
+
+> **Required Production Environment Overrides**: Shipped defaults preserve 100% backward-compatible behavior (`FLEET_DEVICE_IDLE_CHECKIN_SECONDS=0` → 300 s, `FLEET_MAX_RECORDS=10000`). To achieve the modeled figures below (and enroll >10,000 devices), configure:
+> - `FLEET_DEVICE_CHECKIN_SECONDS=300` (active rollout / command cadence)
+> - `FLEET_DEVICE_IDLE_CHECKIN_SECONDS=1800` *(or `3600`; set `600` immediately for a 50% cut on pre-PR 4 firmware)*
+> - `FLEET_MAX_RECORDS=60000` *(set above target fleet size + headroom)*
+> - `FLEET_GEOLOCATION_PROVIDER=cloudflare` and `FLEET_TRUST_PROXY_HEADERS=1` *(when origin is restricted to Cloudflare)*
+> - `FLEET_HEARTBEAT_COALESCE_SECONDS=5` *(production default)* and `FLEET_OVERVIEW_CACHE_SECONDS=30` *(production default)*
 
 | Metric (Optimized Stack) | 100 Devices | 1,000 Devices | 10,000 Devices | 50,000 Devices | Reduction vs. Baseline |
 | --- | ---: | ---: | ---: | ---: | --- |
 | Sustained Fleet RPS (Idle @1800s) | 0.06 | 0.56 | **5.56** | **27.8** | **-83%** *(or -92% @3600s)* |
-| Rollout-Day Fleet Req / Dev / Day | 25–49 | 25–49 | **25–49** | **25–49** | **-91% to -95%** *(from 564)* |
-| SQLite Write Commits / Sec (5s Coalesce) | ≤0.2 | ≤0.2 | **≤0.2** | **≤0.2** | **-99.9%** *(from 167/s at 50k)* |
-| Fleet Monthly Egress (incl. TLS @1800s) | 0.59 GB | 5.9 GB | **59 GB** | **295 GB** | **-83%** *(1.5% of 20 TB VPS cap)* |
+| Rollout-Day Fleet Req / Dev / Day *(active/deferred offer stays @300s)* | ~288 | ~288 | **~288** | **~288** | **-49%** *(from 564; deferred POST storm eliminated)* |
+| SQLite Write Commits / Sec (5s Coalesce, `synchronous=FULL`) | ≤0.2 | ≤0.2 | **≤0.2** | **≤0.2** | **-99.9%** *(from 167/s at 50k)* |
+| Fleet Monthly Egress (incl. TLS @1800s idle) | 0.59 GB | 5.9 GB | **59 GB** | **295 GB** | **-83%** *(1.5% of 20 TB VPS cap)* |
 | Geolocation API Spend / Month | $0 | $0 | **$0** | **$0** | **-100%** *(Cloudflare headers)* |
 | Admin `/admin/api/rollouts` Payload | ~15 KB | ~15 KB | **~15 KB** | **~15 KB** | **-99.95%** *(2,000× smaller at 10k)* |
 | Monthly Infrastructure Cost (excl. Apple Dev) | **$4.50–$5** | **$4.50–$5** | **$4.50–$5** | **~$12** | **-85% to -95%+ vs. cloud/unopt** |
@@ -245,14 +252,14 @@ Moving the static marketing site, web flasher, and `js/device-locales/*.json` ca
      --content-type "application/octet-stream" \
      --cache-control "public, max-age=31536000, immutable"
 
-   # Sign manifest with the immutable R2 URL (RSA-2048)
-   python3 scripts/ota_manifest.py sign \
+   # Sign manifest with the immutable R2 URL (RSA-2048, using existing release-2026-01 key)
+   python3 scripts/ota_manifest.py generate \
      --firmware sugarclock-v0.3.8.bin \
-     --version 0.3.8 \
+     --version-file VERSION \
      --channel stable \
      --firmware-url "https://ota.sugarclock.com/releases/v0.3.8/sugarclock-v0.3.8.bin" \
-     --private-key /secure/path/ota-prod-2026-private.pem \
-     --key-id prod-2026 \
+     --private-key /secure/path/ota-release-2026-01-private.pem \
+     --key-id release-2026-01 \
      --output ota-manifest-v0.3.8.json
 
    # Upload signed manifest to R2
@@ -263,8 +270,18 @@ Moving the static marketing site, web flasher, and `js/device-locales/*.json` ca
      --cache-control "public, max-age=31536000, immutable"
    ```
 3. **Import into Fleet & validate on a canary clock**:
-   - Keep uploading release artifacts to GitHub Releases as an immutable archival copy, and import the R2 manifest URL into Fleet (`POST /admin/api/releases/import` or via `releases.py` sync).
-   - Validate an end-to-end candidate OTA rollout on a physical canary clock (verifying TLS chain handshake against `ota.sugarclock.com`, RSA-2048 signature verification, SHA-256 check, and A/B boot validation) before promoting to stable.
+   - **Important restrictions**:
+     - `POST /admin/api/releases/sync` discovers only GitHub Releases assets—it will not crawl R2.
+     - `POST /admin/api/releases/import` requires **both** `manifest_url` and the parsed `manifest` JSON object in the request body (it does not fetch `manifest_url` for you).
+     - Releases are immutable once imported: attempting to re-import an already-imported version with new R2 URLs returns `release_immutable_conflict`. Cut over on a **new** semver release from its very first import:
+       ```bash
+       curl -X POST https://fleet.sugarclock.com/admin/api/releases/import \
+         -H "Authorization: Bearer ${FLEET_TOKEN}" \
+         -H "Content-Type: application/json" \
+         -d "$(jq -n --arg url 'https://ota.sugarclock.com/releases/v0.3.8/ota-manifest.json' \
+               --slurpfile m ota-manifest-v0.3.8.json '{manifest_url: $url, manifest: $m[0]}')"
+       ```
+   - Keep uploading release artifacts to GitHub Releases as an archival copy (skip running `releases/sync` for versions already imported from R2), and validate an end-to-end candidate OTA rollout on a physical canary clock (verifying TLS chain handshake against `ota.sugarclock.com`, RSA-2048 signature verification, SHA-256 check, and A/B boot validation) before promoting to stable.
 4. **Optional Git Bloat Elimination**:
    - Point `docs/manifest.json` web flasher `parts[].path` entries to versioned `https://ota.sugarclock.com/installer/v<ver>/*.bin` URLs (with CORS enabled on `ota.sugarclock.com`) so future 1.9 MB installer binaries no longer grow `.git/` (currently 111 MB).
 

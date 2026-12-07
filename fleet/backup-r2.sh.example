@@ -83,12 +83,16 @@ import os
 import sqlite3
 import sys
 import tempfile
+from urllib.parse import quote
 
 src_path = sys.argv[1]
+if not os.path.isfile(src_path):
+    raise FileNotFoundError(f"SQLite database not found at {src_path}")
 fd, dst_path = tempfile.mkstemp(prefix="sugarfleet-snap-", suffix=".db")
 os.close(fd)
 try:
-    src = sqlite3.connect(src_path, timeout=30.0)
+    src_uri = f"file:{quote(os.path.abspath(src_path), safe='/')}?mode=ro"
+    src = sqlite3.connect(src_uri, uri=True, timeout=30.0)
     dst = sqlite3.connect(dst_path)
     try:
         src.backup(dst)
@@ -96,6 +100,11 @@ try:
         check = dst.execute("PRAGMA quick_check").fetchone()
         if not check or check[0] != "ok":
             raise RuntimeError(f"SQLite quick_check failed: {check!r}")
+        has_devices = dst.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
+        ).fetchone()
+        if not has_devices:
+            raise RuntimeError(f"Snapshot from {src_path} is missing the 'devices' table")
     finally:
         dst.close()
         src.close()
@@ -116,11 +125,16 @@ else
     fi
     log "Snapshotting ${DB_PATH} on host via sqlite3 backup API..."
     "${PYTHON_BIN}" - "${DB_PATH}" "${SNAPSHOT_DB}" <<'PY'
+import os
 import sqlite3
 import sys
+from urllib.parse import quote
 
 src_path, dst_path = sys.argv[1], sys.argv[2]
-src = sqlite3.connect(src_path, timeout=30.0)
+if not os.path.isfile(src_path):
+    raise FileNotFoundError(f"SQLite database not found at {src_path}")
+src_uri = f"file:{quote(os.path.abspath(src_path), safe='/')}?mode=ro"
+src = sqlite3.connect(src_uri, uri=True, timeout=30.0)
 dst = sqlite3.connect(dst_path)
 try:
     src.backup(dst)
@@ -128,6 +142,11 @@ try:
     check = dst.execute("PRAGMA quick_check").fetchone()
     if not check or check[0] != "ok":
         raise RuntimeError(f"SQLite quick_check failed: {check!r}")
+    has_devices = dst.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
+    ).fetchone()
+    if not has_devices:
+        raise RuntimeError(f"Snapshot from {src_path} is missing the 'devices' table")
 finally:
     dst.close()
     src.close()

@@ -47,7 +47,9 @@
 /installer-artifacts.json
   Cache-Control: public, max-age=300, stale-while-revalidate=3600
 
-# Unversioned USB web-flasher binaries (do not mark `immutable` unless paths
-# include a version or content hash).
+# Unversioned USB web-flasher binaries: require ETag revalidation (`no-cache`)
+# so returning users never mix a freshly updated `manifest.json` with stale
+# cached `.bin` files. Switch to `max-age=31536000, immutable` once binaries
+# are served from versioned paths (e.g. `/firmware/v0.3.8/*.bin`).
 /firmware/*
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, no-cache
