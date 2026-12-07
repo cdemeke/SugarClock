@@ -19,21 +19,29 @@ CACHE_TTL_SECONDS = 5.0
 
 _cache_lock = threading.Lock()
 _rollout_cache = {}
+_rollout_cache_gen = {}
+_rollout_cache_global_gen = 0
 
 
 def invalidate_cache(connection_or_path=None):
+    global _rollout_cache_global_gen
     with _cache_lock:
         if connection_or_path is None:
             _rollout_cache.clear()
+            _rollout_cache_global_gen += 1
             return
         if isinstance(connection_or_path, (str, os.PathLike)):
-            _rollout_cache.pop(resolve_db_path(connection_or_path), None)
+            path = resolve_db_path(connection_or_path)
+            _rollout_cache.pop(path, None)
+            _rollout_cache_gen[path] = _rollout_cache_gen.get(path, 0) + 1
             return
         path = connection_db_path(connection_or_path)
         if path is None:
             _rollout_cache.clear()
+            _rollout_cache_global_gen += 1
         else:
             _rollout_cache.pop(path, None)
+            _rollout_cache_gen[path] = _rollout_cache_gen.get(path, 0) + 1
 
 
 def _fetch_rollout_state(connection):
@@ -98,9 +106,11 @@ def _load_rollout_state(connection, *, use_cache=True):
         entry = _rollout_cache.get(db_path)
         if entry is not None and entry[0] > now_mono:
             return entry[1]
+        gen = (_rollout_cache_global_gen, _rollout_cache_gen.get(db_path, 0))
     state = _fetch_rollout_state(connection)
     with _cache_lock:
-        _rollout_cache[db_path] = (time.monotonic() + CACHE_TTL_SECONDS, state)
+        if (_rollout_cache_global_gen, _rollout_cache_gen.get(db_path, 0)) == gen:
+            _rollout_cache[db_path] = (time.monotonic() + CACHE_TTL_SECONDS, state)
     return state
 
 
