@@ -32,15 +32,11 @@ jobs:
           cache-dependency-path: |
             requirements-build.txt
             fleet/requirements.txt
-      - name: Cache PlatformIO toolchains and libraries
+      - name: Cache PlatformIO toolchains
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.platformio
-            .pio/libdeps
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'requirements-build.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pio-
+          path: ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'requirements-build.txt', 'scripts/patch_nimble.py') }}
       - run: pip install -r requirements-build.txt -r fleet/requirements.txt
       - name: Verify preview inputs and test
         env:

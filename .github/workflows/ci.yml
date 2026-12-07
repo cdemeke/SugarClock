@@ -54,7 +54,7 @@ jobs:
             exit 0
           fi
 
-          if ! changed_files="$(git -c core.quotepath=false diff --name-only "origin/${base_ref}...HEAD")"; then
+          if ! changed_files="$(git -c core.quotepath=false diff --no-renames --name-only "origin/${base_ref}...HEAD")"; then
             echo "git diff against origin/${base_ref}...HEAD failed; defaulting all CI jobs to true."
             set_all true
             exit 0
@@ -81,7 +81,7 @@ jobs:
             fi
 
             case "${path}" in
-              docs/*|web/*|ios/launch-kit/*|ios/SugarClock/Assets.xcassets/AppIcon.appiconset/*|data/www/companions.js|include/trend_arrows.h|src/weather_render.cpp|tests/test_site_analytics.cjs|tests/test_video_*.mjs)
+              docs/*|web/*|ios/launch-kit/*|ios/SugarClock/Assets.xcassets/AppIcon.appiconset/*|data/www/companions.js|include/trend_arrows.h|include/weather_render.h|include/display.h|src/weather_render.cpp|tests/test_site_analytics.cjs|tests/test_video_*.mjs)
                 site=true
                 ;;
             esac
@@ -148,13 +148,11 @@ jobs:
           cache-dependency-path: |
             requirements-build.txt
             fleet/requirements.txt
-      - name: Cache PlatformIO toolchains and libraries
+      - name: Cache PlatformIO toolchains
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.platformio
-            .pio/libdeps
-          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'requirements-build.txt') }}
+          path: ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'requirements-build.txt', 'scripts/patch_nimble.py') }}
           restore-keys: |
             ${{ runner.os }}-pio-
       - run: pip install -r requirements-build.txt
@@ -270,4 +268,5 @@ jobs:
         run: npx --prefix tests/browser playwright install-deps chromium
       - run: python scripts/build_i18n.py
       - run: git diff --exit-code
+      - run: python -m unittest tests.test_i18n -v
       - run: npm test --prefix tests/browser
