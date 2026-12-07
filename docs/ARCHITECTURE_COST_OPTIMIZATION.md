@@ -273,7 +273,7 @@ Moving the static marketing site, web flasher, and `js/device-locales/*.json` ca
    - **Important restrictions**:
      - `POST /admin/api/releases/sync` discovers only GitHub Releases assets—it will not crawl R2.
      - `POST /admin/api/releases/import` is **browser-session-only** (`@session_only` + `@csrf_required`; bearer API tokens return `403 session_auth_required`) and requires **both** `manifest_url` and the parsed `manifest` JSON object in the request body (it does not fetch `manifest_url` for you).
-     - Releases are immutable once imported: attempting to re-import an already-imported version with new R2 URLs returns `release_immutable_conflict`. Cut over on a **new** semver release from its very first import via the signed-in `/admin/releases` dashboard or using your signed-in browser session cookie and `X-CSRF-Token`:
+     - Releases are immutable once imported: attempting to re-import an already-imported version with new R2 URLs returns `release_immutable_conflict`. Cut over on a **new** semver release from its very first import using your signed-in browser `session` cookie and `X-CSRF-Token` (available as `window.fleetCsrf` in browser devtools on any signed-in `/admin/*` page):
        ```bash
        curl -X POST https://fleet.sugarclock.com/admin/api/releases/import \
          -b "session=${FLEET_SESSION_COOKIE}" \
