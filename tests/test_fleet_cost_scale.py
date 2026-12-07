@@ -1065,6 +1065,9 @@ class FleetCostScaleTests(unittest.TestCase):
         # Newer heartbeat arrives first, then stale older heartbeat arrives out of order.
         buf.enqueue(dev_id, now + 300, now + 300, 9000)
         buf.enqueue(dev_id, now + 100, now + 100, 1000)
+        # An immediate write with an older timestamp must NOT discard the newer buffered heartbeat.
+        self.assertFalse(buf.discard(dev_id, max_last_seen=now + 200))
+        self.assertEqual(buf.pending_count, 1)
         self.assertEqual(buf.flush(), 1)
         with app.app_context():
             row = get_db().execute(

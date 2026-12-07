@@ -407,11 +407,25 @@ class HeartbeatBuffer:
             self.flush(connection=connection, min_batch=self.max_batch)
         return True
 
-    def discard(self, device_id):
-        """Remove a buffered heartbeat superseded by an immediate in-transaction write."""
+    def discard(self, device_id, *, max_last_seen=None):
+        """Remove a buffered heartbeat superseded by a committed immediate write.
+
+        When ``max_last_seen`` is given, any newer buffered heartbeat for
+        ``device_id`` is preserved so overlapping fast-path check-ins are
+        never dropped.
+        """
         with self._pending_lock:
-            removed = self._pending.pop(device_id, None) is not None
-            if removed or device_id in self._inflight_ids:
+            entry = self._pending.get(device_id)
+            if entry is not None and (
+                max_last_seen is None or entry[0] <= max_last_seen
+            ):
+                self._pending.pop(device_id, None)
+                removed = True
+            else:
+                removed = False
+            if removed or (
+                max_last_seen is None and device_id in self._inflight_ids
+            ):
                 self._versions[device_id] = self._versions.get(device_id, 0) + 1
             return removed
 
@@ -583,11 +597,11 @@ def enqueue_heartbeat(
     )
 
 
-def discard_heartbeat(connection_or_path, device_id):
+def discard_heartbeat(connection_or_path, device_id, *, max_last_seen=None):
     buf = get_heartbeat_buffer(connection_or_path)
     if buf is None:
         return False
-    return buf.discard(device_id)
+    return buf.discard(device_id, max_last_seen=max_last_seen)
 
 
 def flush_heartbeats(connection, *, device_id=None):

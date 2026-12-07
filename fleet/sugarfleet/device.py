@@ -376,7 +376,6 @@ def check_in():
         f"UPDATE devices SET {assignments} WHERE id=?",
         (*updates.values(), locked["id"]),
     )
-    discard_heartbeat(connection, locked["id"])
 
     current_device = dict(locked)
     current_device.update(updates)
@@ -409,6 +408,7 @@ def check_in():
         )
 
     connection.commit()
+    discard_heartbeat(connection, locked["id"], max_last_seen=now)
     if not volatile_only:
         telemetry.invalidate_overview_cache(connection)
     _refresh_detected_location(current_device, now)
