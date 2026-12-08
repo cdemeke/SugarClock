@@ -105,7 +105,7 @@ jobs:
             esac
 
             case "${path}" in
-              web/*|docs/*|data/www/*|fleet/sugarfleet/*|fleet/requirements.txt|tests/browser/*|scripts/build_i18n.py)
+              web/*|docs/*|data/www/*|onboarding/*|fleet/sugarfleet/*|fleet/requirements.txt|tests/browser/*|scripts/build_i18n.py)
                 localization_browser=true
                 ;;
             esac
@@ -162,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if pio run && pio run -t buildfs; then
+            if pio run && pio run -e esp32dev_ble_coexist_test && pio run -t buildfs; then
               exit 0
             fi
             if [ "${attempt}" -eq 3 ]; then
