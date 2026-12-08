@@ -1,9 +1,14 @@
-# Place these fixed-size shared-memory zones in nginx's http {} block.
+# Place these fixed-size shared-memory zones and upstream block in nginx's http {} block.
 # Shared across workers: new registrations cannot consume the authenticated
 # heartbeat budget. Tune for expected simultaneous installs on shared networks.
 limit_req_zone $binary_remote_addr zone=sugarfleet_register:10m rate=30r/m;
 limit_req_zone $server_name zone=sugarfleet_register_global:1m rate=120r/m;
 limit_req_zone $binary_remote_addr zone=sugarfleet_admin_api:10m rate=60r/m;
+
+upstream sugarfleet {
+    server 127.0.0.1:8080;
+    keepalive 32;
+}
 
 server {
     listen 443 ssl http2;
@@ -16,34 +21,62 @@ server {
     client_max_body_size 32k;
     limit_req_status 429;
 
+    # Compress API and asset responses (text/html is compressed by default).
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 256;
+    gzip_types application/json text/css application/javascript text/plain image/svg+xml;
+
     # Configure ssl_certificate and ssl_certificate_key for this hostname.
 
+    # Reuse persistent HTTP/1.1 connections to Gunicorn.
     # This example is the public edge proxy: overwrite client-supplied forwarded
     # IPs. If using another trusted proxy/CDN, configure real_ip explicitly.
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+
+    # When fronted by Cloudflare (origin firewalled to Cloudflare IPs only),
+    # restore the real client IP so limit_req and registration_rate_allowed do
+    # not bucket all clocks behind Cloudflare edge IPs. Populate set_real_ip_from
+    # from https://www.cloudflare.com/ips-v4 and /ips-v6:
+    # set_real_ip_from 173.245.48.0/20;
+    # set_real_ip_from 103.21.244.0/22;
+    # ... (all published Cloudflare IPv4/IPv6 ranges)
+    # real_ip_header CF-Connecting-IP;
+    #
+    # Forward Cloudflare Managed Transform geolocation headers when origin
+    # access is restricted to Cloudflare (pair with FLEET_TRUST_PROXY_HEADERS=1
+    # and FLEET_GEOLOCATION_PROVIDER=cloudflare). If nginx is exposed directly
+    # to the public Internet, leave FLEET_TRUST_PROXY_HEADERS=0.
+    proxy_set_header CF-IPCountry $http_cf_ipcountry;
+    proxy_set_header CF-Region $http_cf_region;
+    proxy_set_header CF-Region-Code $http_cf_region_code;
+    proxy_set_header CF-IPCity $http_cf_ipcity;
+
+    location ^~ /static/ {
+        proxy_pass http://sugarfleet;
+        proxy_hide_header Cache-Control;
+        # Static asset URLs are not content-hashed yet: allow browser/edge caching
+        # with ETag revalidation (304) so admin JS/CSS updates take effect immediately.
+        add_header Cache-Control "public, no-cache";
+    }
+
     location = /device/v1/register {
         limit_req zone=sugarfleet_register burst=30 nodelay;
         limit_req zone=sugarfleet_register_global burst=60 nodelay;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_pass http://sugarfleet;
     }
 
     location ^~ /admin/api/ {
         limit_req zone=sugarfleet_admin_api burst=30 nodelay;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_pass http://sugarfleet;
     }
 
     location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_pass http://sugarfleet;
     }
 }

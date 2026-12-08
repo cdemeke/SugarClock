@@ -315,8 +315,11 @@ class FleetClient:
             raise FleetClientError("rollout_id must be a positive integer")
         return self.request("GET", f"/admin/api/rollouts/{rollout_id}")
 
-    def sync_releases(self) -> dict:
-        return self.request("POST", "/admin/api/releases/sync", body={})
+    def sync_releases(self, *, force: bool = False) -> dict:
+        if not isinstance(force, bool):
+            raise FleetClientError("force must be a boolean")
+        body = {"force": True} if force else {}
+        return self.request("POST", "/admin/api/releases/sync", body=body)
 
     def create_rollout(
         self,

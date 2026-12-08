@@ -35,6 +35,8 @@ def create_app(test_config=None):
         ),
         IP_GEOLOCATION_ENABLED=os.environ.get("FLEET_IP_GEOLOCATION_ENABLED", "")
         == "1",
+        GEOLOCATION_PROVIDER=os.environ.get("FLEET_GEOLOCATION_PROVIDER", "auto"),
+        TRUST_PROXY_HEADERS=os.environ.get("FLEET_TRUST_PROXY_HEADERS", "") == "1",
         IP_GEOLOCATION_REFRESH_SECONDS=int(
             os.environ.get("FLEET_IP_GEOLOCATION_REFRESH_SECONDS", str(7 * 86400))
         ),
@@ -102,6 +104,12 @@ def create_app(test_config=None):
             raise ValueError(f"{name} must be positive")
     if app.config["IP_GEOLOCATION_QUEUE_SIZE"] <= 0:
         raise ValueError("FLEET_IP_GEOLOCATION_QUEUE_SIZE must be positive")
+    geolocation_provider = (app.config.get("GEOLOCATION_PROVIDER") or "auto").strip().lower()
+    if geolocation_provider not in {"auto", "cloudflare", "ipwho", "off"}:
+        raise ValueError(
+            "FLEET_GEOLOCATION_PROVIDER must be one of: auto, cloudflare, ipwho, off"
+        )
+    app.config["GEOLOCATION_PROVIDER"] = geolocation_provider
 
     trusted_proxy_hops = app.config["TRUSTED_PROXY_HOPS"]
     if trusted_proxy_hops < 0 or trusted_proxy_hops > 3:
@@ -117,12 +125,23 @@ def create_app(test_config=None):
         )
     if (
         app.config["IP_GEOLOCATION_ENABLED"]
-        and not trusted_proxy_hops
+        and geolocation_provider != "off"
         and not app.config.get("TESTING")
     ):
-        raise ValueError(
-            "IP geolocation requires FLEET_TRUSTED_PROXY_HOPS behind the production proxy"
-        )
+        if geolocation_provider == "cloudflare":
+            if not app.config["TRUST_PROXY_HEADERS"]:
+                raise ValueError(
+                    "Cloudflare geolocation requires FLEET_TRUST_PROXY_HEADERS=1 behind a trusted proxy"
+                )
+        elif geolocation_provider == "ipwho":
+            if not trusted_proxy_hops:
+                raise ValueError(
+                    "IP geolocation requires FLEET_TRUSTED_PROXY_HOPS behind the production proxy"
+                )
+        elif not trusted_proxy_hops and not app.config["TRUST_PROXY_HEADERS"]:
+            raise ValueError(
+                "IP geolocation requires FLEET_TRUSTED_PROXY_HOPS or FLEET_TRUST_PROXY_HEADERS behind the production proxy"
+            )
 
     os.makedirs(os.path.dirname(os.path.abspath(app.config["DATABASE"])), exist_ok=True)
     app.extensions["admin_token_limiter"] = tokens.AuthRateLimiter(
