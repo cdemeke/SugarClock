@@ -126,7 +126,7 @@ particularly with VPNs and mobile networks. Access logging is disabled in the pr
 nginx/Gunicorn configuration; also review tunnel/provider logging and retention.
 Enabling lookup is a deployment choice, not enabled by default.
 
-Daily aggregate activity is refreshed hourly, with one row per day. Old device
+Daily aggregate activity is refreshed hourly by a background `MaintenanceWorker` thread (configurable via `FLEET_MAINTENANCE_WORKER_ENABLED`, `FLEET_MAINTENANCE_INTERVAL_SECONDS`, `FLEET_MAINTENANCE_INITIAL_DELAY_SECONDS`), with one row per day. Steady-state unchanged heartbeats coalesce in memory (`FLEET_HEARTBEAT_COALESCE_SECONDS=5`, `FLEET_HEARTBEAT_COALESCE_MAX_BATCH=500`) with automatic read-your-writes flushes before admin reads, state changes, rollouts, and maintenance, while SQLite keeps `PRAGMA synchronous=FULL` by default (configurable via `FLEET_SQLITE_SYNCHRONOUS=FULL|NORMAL`). `/admin/api/overview` responses are cached in memory for `FLEET_OVERVIEW_CACHE_SECONDS=30` and invalidated on mutations. Set `FLEET_DEVICE_IDLE_CHECKIN_SECONDS` (e.g., `600` for existing firmware or `1800`–`3600` for adaptive firmware) to slow idle check-ins while keeping `FLEET_DEVICE_CHECKIN_SECONDS=300` active during rollouts and commands. Old device
 feature/location snapshots are cleared after 90 days without contact. Aggregate
 history is retained for one year. Credentials remain for returning clocks. Completed commands expire after 90 days,
 audit records after 180 days, and obsolete rollouts after 180 days; current stable,

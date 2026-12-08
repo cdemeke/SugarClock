@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SugarClock Fleet — Online WAL-Safe SQLite Backup to Cloudflare R2 ($0 Egress)
+# =============================================================================
+#
+# Creates a consistent, WAL-safe snapshot of SugarFleet's SQLite database using
+# Python 3's standard-library sqlite3.Connection.backup() API (zero third-party
+# Python dependencies), verifies integrity with PRAGMA quick_check, compresses
+# with gzip, and uploads to a private Cloudflare R2 bucket via aws-cli or rclone.
+#
+# SETUP:
+#   1. Copy this template to /usr/local/bin/sugarfleet-backup-r2.sh and chmod 0750.
+#   2. Create a PRIVATE Cloudflare R2 bucket (e.g. "sugarclock-fleet-backups").
+#   3. Configure a 30-day Object Lifecycle Rule on the bucket for prefix "backups/"
+#      (R2 Dashboard -> Bucket -> Settings -> Object Lifecycle Rules -> Expire
+#      objects after 30 days). Server-side lifecycle expiration is strongly
+#      recommended so retention is enforced even with write-only credentials.
+#   4. Configure required environment variables (e.g. /etc/sugarfleet/backup-r2.env,
+#      chmod 0600) and schedule daily via cron/systemd timer (e.g. 04:30 UTC,
+#      outside peak US 03:00 AM OTA maintenance windows).
+#
+# REQUIRED ENVIRONMENT VARIABLES:
+#   R2_BUCKET              Target R2 bucket name (e.g. sugarclock-fleet-backups)
+#
+#   For UPLOAD_TOOL=aws (default):
+#     R2_ACCOUNT_ID        Cloudflare Account ID (for https://<id>.r2.cloudflarestorage.com)
+#     AWS_ACCESS_KEY_ID    R2 S3 API Access Key ID (scoped to R2_BUCKET only)
+#     AWS_SECRET_ACCESS_KEY R2 S3 API Secret Access Key
+#
+#   For UPLOAD_TOOL=rclone:
+#     RCLONE_REMOTE        Configured rclone remote name (default: r2)
+#
+# OPTIONAL ENVIRONMENT VARIABLES:
+#   DB_PATH                Path to sugarfleet.db (default: /data/sugarfleet.db)
+#   DOCKER_CONTAINER       If set (e.g. fleet-sugarfleet-1), runs the Python
+#                          SQLite backup inside that container and streams the
+#                          consistent snapshot out — handy for Docker volumes.
+#   R2_PREFIX              Object key prefix (default: backups/prod)
+#   UPLOAD_TOOL            "aws" (default) or "rclone"
+#   PYTHON_BIN             Python 3 binary on host (default: python3)
+#
+# RESTORE QUICK-CHECK:
+#   aws s3 cp "s3://${R2_BUCKET}/${R2_PREFIX}/sugarfleet-<ts>.db.gz" restore.db.gz \
+#     --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+#   gunzip -f restore.db.gz
+#   python3 -c 'import sqlite3; c=sqlite3.connect("restore.db"); print(c.execute("PRAGMA integrity_check").fetchone())'
+# =============================================================================
+
+set -euo pipefail
+umask 077
+
+DB_PATH="${DB_PATH:-/data/sugarfleet.db}"
+DOCKER_CONTAINER="${DOCKER_CONTAINER:-}"
+R2_BUCKET="${R2_BUCKET:?R2_BUCKET must be set (e.g. sugarclock-fleet-backups)}"
+R2_PREFIX="${R2_PREFIX:-backups/prod}"
+R2_PREFIX="${R2_PREFIX#/}"
+R2_PREFIX="${R2_PREFIX%/}"
+UPLOAD_TOOL="${UPLOAD_TOOL:-aws}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_NAME="sugarfleet-${TIMESTAMP}.db.gz"
+OBJECT_KEY="${R2_PREFIX:+${R2_PREFIX}/}${BACKUP_NAME}"
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sugarfleet-backup.XXXXXX")"
+SNAPSHOT_DB="${TMP_DIR}/sugarfleet.db"
+ARCHIVE_PATH="${TMP_DIR}/${BACKUP_NAME}"
+
+cleanup() {
+    rm -rf "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+log() {
+    printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
+}
+
+# 1. Take a WAL-safe online snapshot using Python stdlib sqlite3 backup API.
+if [[ -n "${DOCKER_CONTAINER}" ]]; then
+    log "Snapshotting ${DB_PATH} inside container ${DOCKER_CONTAINER} via sqlite3 backup API..."
+    docker exec -i "${DOCKER_CONTAINER}" python3 - "${DB_PATH}" > "${SNAPSHOT_DB}" <<'PY'
+import os
+import sqlite3
+import sys
+import tempfile
+from urllib.parse import quote
+
+src_path = sys.argv[1]
+if not os.path.isfile(src_path):
+    raise FileNotFoundError(f"SQLite database not found at {src_path}")
+fd, dst_path = tempfile.mkstemp(prefix="sugarfleet-snap-", suffix=".db")
+os.close(fd)
+try:
+    src_uri = f"file:{quote(os.path.abspath(src_path), safe='/')}?mode=ro"
+    src = sqlite3.connect(src_uri, uri=True, timeout=30.0)
+    dst = sqlite3.connect(dst_path)
+    try:
+        src.backup(dst)
+        dst.commit()
+        check = dst.execute("PRAGMA quick_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError(f"SQLite quick_check failed: {check!r}")
+        has_devices = dst.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
+        ).fetchone()
+        if not has_devices:
+            raise RuntimeError(f"Snapshot from {src_path} is missing the 'devices' table")
+    finally:
+        dst.close()
+        src.close()
+    with open(dst_path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            sys.stdout.buffer.write(chunk)
+finally:
+    if os.path.exists(dst_path):
+        os.unlink(dst_path)
+PY
+else
+    if [[ ! -f "${DB_PATH}" ]]; then
+        log "ERROR: SQLite database not found at ${DB_PATH}" >&2
+        exit 1
+    fi
+    log "Snapshotting ${DB_PATH} on host via sqlite3 backup API..."
+    "${PYTHON_BIN}" - "${DB_PATH}" "${SNAPSHOT_DB}" <<'PY'
+import os
+import sqlite3
+import sys
+from urllib.parse import quote
+
+src_path, dst_path = sys.argv[1], sys.argv[2]
+if not os.path.isfile(src_path):
+    raise FileNotFoundError(f"SQLite database not found at {src_path}")
+src_uri = f"file:{quote(os.path.abspath(src_path), safe='/')}?mode=ro"
+src = sqlite3.connect(src_uri, uri=True, timeout=30.0)
+dst = sqlite3.connect(dst_path)
+try:
+    src.backup(dst)
+    dst.commit()
+    check = dst.execute("PRAGMA quick_check").fetchone()
+    if not check or check[0] != "ok":
+        raise RuntimeError(f"SQLite quick_check failed: {check!r}")
+    has_devices = dst.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
+    ).fetchone()
+    if not has_devices:
+        raise RuntimeError(f"Snapshot from {src_path} is missing the 'devices' table")
+finally:
+    dst.close()
+    src.close()
+PY
+fi
+
+if [[ ! -s "${SNAPSHOT_DB}" ]]; then
+    log "ERROR: Snapshot file is empty; aborting upload." >&2
+    exit 1
+fi
+
+# 2. Compress the verified SQLite snapshot.
+gzip -9 -c "${SNAPSHOT_DB}" > "${ARCHIVE_PATH}"
+RAW_BYTES="$(wc -c < "${SNAPSHOT_DB}" | tr -d '[:space:]')"
+GZ_BYTES="$(wc -c < "${ARCHIVE_PATH}" | tr -d '[:space:]')"
+log "Snapshot verified (${RAW_BYTES} B raw -> ${GZ_BYTES} B gzip)."
+
+# 3. Upload to Cloudflare R2 ($0 egress; enforce 30-day retention via R2 Lifecycle Rule).
+case "${UPLOAD_TOOL}" in
+    aws)
+        R2_ACCOUNT_ID="${R2_ACCOUNT_ID:?R2_ACCOUNT_ID must be set when UPLOAD_TOOL=aws}"
+        R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+        log "Uploading s3://${R2_BUCKET}/${OBJECT_KEY} via aws-cli..."
+        AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}" \
+        aws s3 cp "${ARCHIVE_PATH}" "s3://${R2_BUCKET}/${OBJECT_KEY}" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/gzip" \
+            --no-progress
+        ;;
+    rclone)
+        RCLONE_REMOTE="${RCLONE_REMOTE:-r2}"
+        log "Uploading ${RCLONE_REMOTE}:${R2_BUCKET}/${OBJECT_KEY} via rclone..."
+        rclone copyto "${ARCHIVE_PATH}" "${RCLONE_REMOTE}:${R2_BUCKET}/${OBJECT_KEY}"
+        ;;
+    *)
+        log "ERROR: Unsupported UPLOAD_TOOL='${UPLOAD_TOOL}' (expected 'aws' or 'rclone')." >&2
+        exit 1
+        ;;
+esac
+
+log "Backup complete: ${OBJECT_KEY}"
