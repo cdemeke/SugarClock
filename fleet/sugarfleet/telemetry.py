@@ -16,6 +16,7 @@ from .geolocation import location_summary
 _overview_cache_lock = threading.Lock()
 _overview_cache = {}
 _overview_cache_gen = {}
+_overview_cache_global_gen = 0
 
 
 def _cache_db_path(connection_or_path):
@@ -27,16 +28,15 @@ def _cache_db_path(connection_or_path):
 
 
 def invalidate_overview_cache(connection_or_path=None):
+    global _overview_cache_global_gen
     with _overview_cache_lock:
         if connection_or_path is None:
-            for key in list(_overview_cache_gen):
-                _overview_cache_gen[key] = _overview_cache_gen.get(key, 0) + 1
+            _overview_cache_global_gen += 1
             _overview_cache.clear()
             return
         path = _cache_db_path(connection_or_path)
         if path is None:
-            for key in list(_overview_cache_gen):
-                _overview_cache_gen[key] = _overview_cache_gen.get(key, 0) + 1
+            _overview_cache_global_gen += 1
             _overview_cache.clear()
             return
         _overview_cache_gen[path] = _overview_cache_gen.get(path, 0) + 1
@@ -51,7 +51,7 @@ def overview_cache_generation(connection_or_path):
     if not path or path == ":memory:":
         return None
     with _overview_cache_lock:
-        return _overview_cache_gen.get(path, 0)
+        return (_overview_cache_global_gen, _overview_cache_gen.get(path, 0))
 
 
 def get_cached_overview(connection):
@@ -77,7 +77,8 @@ def set_cached_overview(connection, payload, ttl_seconds, *, expected_gen=None):
     snapshot = copy.deepcopy(payload)
     expires = time.monotonic() + float(ttl_seconds)
     with _overview_cache_lock:
-        if expected_gen is not None and _overview_cache_gen.get(path, 0) != expected_gen:
+        current_gen = (_overview_cache_global_gen, _overview_cache_gen.get(path, 0))
+        if expected_gen is not None and current_gen != expected_gen:
             return
         _overview_cache[path] = (expires, snapshot)
 
