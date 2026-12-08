@@ -285,6 +285,7 @@ class FleetServiceTests(unittest.TestCase):
                     "0006_fleet_rollouts.sql",
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
+                    "0009_cost_and_scale_indexes.sql",
                 ],
             )
 

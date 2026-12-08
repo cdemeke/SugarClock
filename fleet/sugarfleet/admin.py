@@ -386,6 +386,7 @@ def api_import_release():
         current_app.config["OTA_PUBLIC_KEYS_DIR"],
     )
     connection.commit()
+    rollouts.invalidate_cache(connection)
     return {
         "release_id": release_id,
         "status": "imported" if created else "unchanged",
@@ -422,7 +423,20 @@ def overview_page():
 @admin_required
 @scope_required("read")
 def api_overview():
-    return telemetry.overview(get_db())
+    connection = get_db()
+    now = now_epoch()
+    if telemetry.maintenance_needed(connection, now):
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            ran = bool(telemetry.maintenance(connection, now))
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+        if ran:
+            rollouts.invalidate_cache(connection)
+    return telemetry.overview(connection, now)
 
 
 def _require_create_rollout_permission(value):
