@@ -386,6 +386,7 @@ def api_import_release():
         current_app.config["OTA_PUBLIC_KEYS_DIR"],
     )
     connection.commit()
+    rollouts.invalidate_cache(connection)
     return {
         "release_id": release_id,
         "status": "imported" if created else "unchanged",
@@ -427,12 +428,14 @@ def api_overview():
     if telemetry.maintenance_needed(connection, now):
         connection.execute("BEGIN IMMEDIATE")
         try:
-            telemetry.maintenance(connection, now)
+            ran = bool(telemetry.maintenance(connection, now))
             connection.commit()
         except Exception:
             if connection.in_transaction:
                 connection.rollback()
             raise
+        if ran:
+            rollouts.invalidate_cache(connection)
     return telemetry.overview(connection, now)
 
 

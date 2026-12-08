@@ -225,6 +225,9 @@ def check_in():
     if locked["blocked_at"] is not None:
         connection.rollback()
         raise ApiError("device_blocked", "clock is blocked", 403)
+    if locked["retired_at"] is not None:
+        connection.rollback()
+        raise ApiError("device_retired", "device enrollment is retired", 403)
 
     updates = {
         "last_seen": now,
