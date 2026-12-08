@@ -710,6 +710,9 @@ static void handle_update_offer(FleetHttpSession* session, JsonObjectConst offer
         return;
     }
     pending_manual_install = manual;
+    // Release the keep-alive TLS context (~40 KB) before handing off to the
+    // OTA worker so pre-manifest heap checks never see overlapping TLS memory.
+    if (session) session->reset();
     OtaRequestResult queued = ota_request_managed_install(
         offer["manifest_url"] | "", version, offer["channel"] | "", offer["sha256"] | "");
     if (queued != OTA_REQUEST_QUEUED && !pending_outcome[0]) {

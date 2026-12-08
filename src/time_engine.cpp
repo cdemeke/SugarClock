@@ -202,7 +202,8 @@ bool time_is_network_synced() {
 
 bool time_network_synced_recently(unsigned long max_age_ms) {
     if (!sntp_time_received.load()) return false;
-    if ((millis() - last_sntp_sync_ms.load()) > max_age_ms) return false;
+    unsigned long sync_ms = last_sntp_sync_ms.load();
+    if ((millis() - sync_ms) > max_age_ms) return false;
     int64_t sync_epoch = last_sntp_sync_epoch.load();
     int64_t now_epoch = static_cast<int64_t>(time(nullptr));
     if (sync_epoch >= 1600000000 && now_epoch >= sync_epoch) {
