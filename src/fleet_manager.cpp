@@ -49,6 +49,7 @@
 
 static const char* FLEET_NAMESPACE = "sugarfleet";
 static const uint32_t INITIAL_DELAY_MS = 30000;
+static const uint32_t INITIAL_JITTER_MS = 60000;
 
 static char installation_id[37];
 static char credential[44];
@@ -74,6 +75,7 @@ static char pending_outcome_reason[32];
 static FleetManualIntent manual_intent;
 static portMUX_TYPE manual_intent_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool pending_manual_install = false;
+static FleetDeferredState deferred_state = {};
 
 static uint8_t maintenance_days = 0x7f;
 static uint16_t maintenance_start = 180;
@@ -164,18 +166,30 @@ static void load_identity() {
     prefs.end();
 }
 
-static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient& plain,
-                          const String& url, uint32_t timeout_ms = 5000) {
-    if (url.startsWith("https://")) {
-        secure.setCACert(OTA_TRUSTED_ROOTS_PEM);
-        secure.setHandshakeTimeout(timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
-        return http.begin(secure, url);
+// Reusable HTTP/1.1 keep-alive transport scoped to a single fleet_worker visit.
+// Heap-allocated so fleet_manager.cpp stack frames stay within the OTA budget
+// and all TLS buffers are freed as soon as the visit exits.
+struct FleetHttpSession {
+    WiFiClientSecure secure;
+    WiFiClient plain;
+    HTTPClient http;
+    String active_base;
+    bool ca_configured = false;
+
+    FleetHttpSession() { http.setReuse(true); }
+    ~FleetHttpSession() { reset(); }
+
+    bool connected() { return http.connected() || secure.connected() || plain.connected(); }
+
+    void reset() {
+        http.setReuse(false);
+        http.end();
+        secure.stop();
+        plain.stop();
+        active_base = "";
+        http.setReuse(true);
     }
-#if SUGARCLOCK_FLEET_ALLOW_INSECURE
-    if (url.startsWith("http://")) return http.begin(plain, url);
-#endif
-    return false;
-}
+};
 
 // Bound both decoded JSON and chunked/error responses on the ESP32 heap.
 class FleetResponseStream : public Stream {
@@ -194,14 +208,32 @@ private:
     String& output_;
 };
 
-static int post_json_to_base(const char* base_url, const char* path,
-                             const String& payload, String& response,
-                             uint32_t timeout_ms = 5000) {
-    String url = String(base_url) + path;
-    WiFiClientSecure secure;
-    WiFiClient plain;
-    HTTPClient http;
-    if (!begin_request(http, secure, plain, url, timeout_ms)) return -1;
+static int post_json_with_clients(HTTPClient& http, WiFiClientSecure& secure, WiFiClient& plain,
+                                  bool& ca_configured, const String& url, const String& payload,
+                                  String& response, uint32_t timeout_ms, bool reuse,
+                                  bool* transport_failed = nullptr) {
+    if (transport_failed) *transport_failed = false;
+    if (url.startsWith("https://")) {
+        if (!ca_configured) {
+            secure.setCACert(OTA_TRUSTED_ROOTS_PEM);
+            ca_configured = true;
+        }
+        secure.setHandshakeTimeout(timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
+        if (!http.begin(secure, url)) {
+            if (transport_failed) *transport_failed = true;
+            return -1;
+        }
+    } else {
+#if SUGARCLOCK_FLEET_ALLOW_INSECURE
+        if (!url.startsWith("http://") || !http.begin(plain, url)) {
+            if (transport_failed) *transport_failed = true;
+            return -1;
+        }
+#else
+        return -1;
+#endif
+    }
+    http.setReuse(reuse);
     http.setConnectTimeout(timeout_ms);
     http.setTimeout(timeout_ms);
     http.setUserAgent(String("SugarClock/") + SUGARCLOCK_VERSION);
@@ -209,20 +241,71 @@ static int post_json_to_base(const char* base_url, const char* path,
     http.addHeader("Authorization", String("Bearer ") + credential);
     int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(payload.c_str())),
                          payload.length());
-    if (code > 0) {
+    if (code <= 0) {
+        // Retry keep-alive reuse only on connection/send errors (-1..-5), never
+        // on read timeouts (-11) which would amplify load on a slow server.
+        bool retryable_socket =
+            code == HTTPC_ERROR_CONNECTION_REFUSED ||
+            code == HTTPC_ERROR_SEND_HEADER_FAILED ||
+            code == HTTPC_ERROR_SEND_PAYLOAD_FAILED ||
+            code == HTTPC_ERROR_NOT_CONNECTED ||
+            code == HTTPC_ERROR_CONNECTION_LOST;
+        if (transport_failed) *transport_failed = retryable_socket;
+        http.setReuse(false);
+    } else {
         FleetResponseStream bounded(response);
-        if (http.getSize() > 8192 || http.writeToStream(&bounded) < 0) code = -1;
+        if (http.getSize() > 8192 || http.writeToStream(&bounded) < 0) {
+            http.setReuse(false);
+            code = -1;
+        }
     }
     http.end();
     return code;
 }
 
-static int post_json(const char* path, const String& payload, String& response,
-                     uint32_t timeout_ms = 5000) {
-    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response, timeout_ms);
+static int post_json_to_base(const char* base_url, const char* path,
+                             const String& payload, String& response,
+                             uint32_t timeout_ms = 5000,
+                             FleetHttpSession* session = nullptr) {
+    String url = String(base_url) + path;
+    if (!session) {
+        WiFiClientSecure secure;
+        WiFiClient plain;
+        HTTPClient http;
+        bool ca_configured = false;
+        return post_json_with_clients(http, secure, plain, ca_configured,
+                                      url, payload, response, timeout_ms, false);
+    }
+    if (session->active_base.length() > 0 && session->active_base != base_url) {
+        session->reset();
+    }
+    session->active_base = base_url;
+    bool was_connected = session->connected();
+    bool transport_failed = false;
+    int code = post_json_with_clients(session->http, session->secure, session->plain,
+                                      session->ca_configured, url, payload, response,
+                                      timeout_ms, true, &transport_failed);
+    if (code <= 0) {
+        session->reset();
+        if (was_connected && transport_failed) {
+            // Reused keep-alive socket closed or errored; retry once on a fresh connection.
+            session->active_base = base_url;
+            response = "";
+            code = post_json_with_clients(session->http, session->secure, session->plain,
+                                          session->ca_configured, url, payload, response,
+                                          timeout_ms, true);
+            if (code <= 0) session->reset();
+        }
+    }
+    return code;
 }
 
-static bool post_result(const char* command_id, const char* status,
+static int post_json(const char* path, const String& payload, String& response,
+                     uint32_t timeout_ms = 5000, FleetHttpSession* session = nullptr) {
+    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response, timeout_ms, session);
+}
+
+static bool post_result(FleetHttpSession* session, const char* command_id, const char* status,
                         const char* reason = nullptr, const char* firmware_version = nullptr, bool target = false) {
     JsonDocument doc;
     doc["installation_id"] = installation_id;
@@ -233,7 +316,7 @@ static bool post_result(const char* command_id, const char* status,
     serializeJson(doc, payload);
     String response;
     String path = String(target ? "/device/v1/updates/" : "/device/v1/commands/") + command_id + "/result";
-    int code = post_json(path.c_str(), payload, response);
+    int code = post_json(path.c_str(), payload, response, 5000, session);
     // A target removed by bounded server retention cannot be reconciled; forget
     // its local ACK so a returning clock can accept its new authoritative target.
     return code == 200 || (target && code == 404);
@@ -281,7 +364,7 @@ static void clear_pending_ota() {
     }
 }
 
-static bool report_pending_ota() {
+static bool report_pending_ota(FleetHttpSession* session) {
     if (!pending_ota_command[0]) return true;
     OtaStatusSnapshot ota = {};
     ota_get_status(ota);
@@ -327,13 +410,24 @@ static bool report_pending_ota() {
         status = "deferred";
         reason = "local_safety";
     }
-    if (status && post_result(pending_ota_command, status, reason, SUGARCLOCK_VERSION,
+    if (status && post_result(session, pending_ota_command, status, reason, SUGARCLOCK_VERSION,
                               pending_is_target)) clear_pending_ota();
     // A lost result must not stop routine reporting; don't replace it with another offer.
     return true;
 }
 
-static bool register_device(uint32_t& next_seconds) {
+static void extract_fleet_error_code(const String& response, char* out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (response.isEmpty()) return;
+    JsonDocument err_doc;
+    if (deserializeJson(err_doc, response)) return;
+    const char* code = err_doc["error"]["code"] | "";
+    if (*code) snprintf(out, out_size, "%s", code);
+}
+
+static bool register_device(FleetHttpSession* session, uint32_t& next_seconds,
+                            int& last_http_code, char* last_error_code, size_t last_error_size) {
     JsonDocument doc;
     doc["installation_id"] = installation_id;
     doc["hardware"] = SUGARCLOCK_HARDWARE_ID;
@@ -343,7 +437,9 @@ static bool register_device(uint32_t& next_seconds) {
     String payload;
     serializeJson(doc, payload);
     String response;
-    int code = post_json("/device/v1/register", payload, response);
+    int code = post_json("/device/v1/register", payload, response, 5000, session);
+    last_http_code = code;
+    if (code == 403) extract_fleet_error_code(response, last_error_code, last_error_size);
     if (code != 200 && code != 201) return false;
 
     JsonDocument result;
@@ -378,22 +474,49 @@ static const char* signal_bucket() {
     return "poor";
 }
 
-static bool minute_in_window() {
+static bool maintenance_window_progress(uint16_t& elapsed_minutes, uint16_t& duration_minutes) {
     int hour = time_get_hour();
-    if (hour < 0) return false;
-    if (!maintenance_custom) return hour == config_get().auto_update_hour;
-    int day = time_get_weekday();
     int min = time_get_minute();
-    if (day < 0 || min < 0) return false;
-    int minute = hour * 60 + min;
-    if (maintenance_start == maintenance_end) return (maintenance_days & (1U << day)) != 0;
-    if (maintenance_start < maintenance_end) {
-        return (maintenance_days & (1U << day)) &&
-               minute >= maintenance_start && minute < maintenance_end;
+    if (hour < 0 || min < 0) return false;
+    if (!maintenance_custom) {
+        if (hour != config_get().auto_update_hour) return false;
+        elapsed_minutes = static_cast<uint16_t>(min);
+        duration_minutes = 60;
+        return true;
     }
-    if (minute >= maintenance_start) return (maintenance_days & (1U << day)) != 0;
+    int day = time_get_weekday();
+    if (day < 0) return false;
+    int minute = hour * 60 + min;
+    if (maintenance_start == maintenance_end) {
+        if ((maintenance_days & (1U << day)) == 0) return false;
+        elapsed_minutes = static_cast<uint16_t>(minute);
+        duration_minutes = 1440;
+        return true;
+    }
+    if (maintenance_start < maintenance_end) {
+        if ((maintenance_days & (1U << day)) == 0 ||
+            minute < maintenance_start || minute >= maintenance_end) return false;
+        elapsed_minutes = static_cast<uint16_t>(minute - maintenance_start);
+        duration_minutes = static_cast<uint16_t>(maintenance_end - maintenance_start);
+        return true;
+    }
+    duration_minutes = static_cast<uint16_t>((1440 - maintenance_start) + maintenance_end);
+    if (minute >= maintenance_start) {
+        if ((maintenance_days & (1U << day)) == 0) return false;
+        elapsed_minutes = static_cast<uint16_t>(minute - maintenance_start);
+        return true;
+    }
     int previous_day = (day + 6) % 7;
-    return minute < maintenance_end && (maintenance_days & (1U << previous_day));
+    if (minute < maintenance_end && (maintenance_days & (1U << previous_day))) {
+        elapsed_minutes = static_cast<uint16_t>((1440 - maintenance_start) + minute);
+        return true;
+    }
+    return false;
+}
+
+static bool minute_in_window() {
+    uint16_t elapsed = 0, duration = 0;
+    return maintenance_window_progress(elapsed, duration);
 }
 
 static bool save_maintenance(JsonObjectConst payload) {
@@ -483,14 +606,14 @@ static bool apply_config_patch(JsonObjectConst changes) {
     return settings_apply(*candidate);
 }
 
-static bool handle_command(JsonObjectConst command) {
+static bool handle_command(FleetHttpSession* session, JsonObjectConst command) {
     const char* id = command["id"] | "";
     const char* type = command["type"] | "";
     JsonObjectConst payload = command["payload"].as<JsonObjectConst>();
     if (strlen(id) != 36 || !*type || payload.isNull()) return false;
     time_t now = time(nullptr);
     if (command["expires_at"].is<long>() && command["expires_at"].as<long>() <= now) {
-        post_result(id, "failed", "command_expired");
+        post_result(session, id, "failed", "command_expired");
         return true;
     }
 
@@ -498,14 +621,14 @@ static bool handle_command(JsonObjectConst command) {
         const char* message = payload["message"] | "";
         int duration = payload["duration_seconds"] | 60;
         if (!*message || strlen(message) >= 64 || duration < 5 || duration > 120)
-            return post_result(id, "failed", "invalid_payload");
+            return post_result(session, id, "failed", "invalid_payload");
         notify_push(message, duration, false);
-        return post_result(id, "succeeded");
+        return post_result(session, id, "succeeded");
     }
     if (strcmp(type, "set_channel") == 0) {
         const char* value = payload["channel"] | "";
         if (strcmp(value, "stable") != 0 && strcmp(value, "preview") != 0)
-            return post_result(id, "failed", "invalid_channel");
+            return post_result(session, id, "failed", "invalid_channel");
         copy_text(channel, sizeof(channel), value);
         {
             DisplayFlashGuard display_guard;
@@ -515,58 +638,81 @@ static bool handle_command(JsonObjectConst command) {
                 prefs.end();
             }
         }
-        return post_result(id, "succeeded");
+        return post_result(session, id, "succeeded");
     }
     if (strcmp(type, "set_maintenance_window") == 0) {
         bool ok = save_maintenance(payload);
-        return post_result(id, ok ? "succeeded" : "failed", ok ? nullptr : "invalid_payload");
+        return post_result(session, id, ok ? "succeeded" : "failed", ok ? nullptr : "invalid_payload");
     }
     if (strcmp(type, "config_patch") == 0) {
+        // Release TLS buffers before allocating AppConfig / NVS flash write so
+        // peak heap with BLE active matches pre-keep-alive behavior.
+        if (session) session->reset();
         bool ok = payload["changes"].is<JsonObjectConst>() &&
                   apply_config_patch(payload["changes"].as<JsonObjectConst>());
-        return post_result(id, ok ? "succeeded" : "failed", ok ? nullptr : "unsupported_config_field");
+        return post_result(session, id, ok ? "succeeded" : "failed", ok ? nullptr : "unsupported_config_field");
     }
     if (strcmp(type, "ota_pause") == 0 && payload["paused"].is<bool>()) {
         { ConfigGuard guard;
         config_get().auto_update_enabled = !payload["paused"].as<bool>();
         config_save(); }
-        return post_result(id, "succeeded");
+        return post_result(session, id, "succeeded");
     }
     if (strcmp(type, "ota_check") == 0) {
         // The check-in itself obtains the current authoritative offer.
-        return post_result(id, "succeeded");
+        return post_result(session, id, "succeeded");
     }
     if (strcmp(type, "ota_install") == 0) {
         // Old queued JSON installs cannot bypass current rollout authorization.
-        return post_result(id, "failed", "requires_rollout_target");
+        return post_result(session, id, "failed", "requires_rollout_target");
     }
     if (strcmp(type, "restart") == 0) {
         bool override_window = payload["override_window"] | false;
-        if (!override_window && !minute_in_window()) return post_result(id, "deferred", "outside_maintenance_window");
-        bool posted = post_result(id, "succeeded");
+        if (!override_window && !minute_in_window()) return post_result(session, id, "deferred", "outside_maintenance_window");
+        bool posted = post_result(session, id, "succeeded");
         if (posted) restart_requested = true;
         return posted;
     }
-    return post_result(id, "failed", "unsupported_command");
+    return post_result(session, id, "failed", "unsupported_command");
 }
 
-static void handle_update_offer(JsonObjectConst offer, bool manual) {
-    if (offer.isNull() || pending_ota_command[0] || ota_is_busy()) return;
+static void handle_update_offer(FleetHttpSession* session, JsonObjectConst offer, bool manual) {
+    if (offer.isNull()) {
+        fleet_reset_deferred_state(deferred_state);
+        return;
+    }
+    if (pending_ota_command[0] || ota_is_busy()) return;
     const char* id = offer["target_id"] | "";
     const char* version = offer["version"] | "";
     if (strlen(id) != 36 || !*version || strlen(version) >= sizeof(pending_ota_version)) return;
+    uint16_t window_elapsed = 0, window_duration = 0;
+    bool in_window = maintenance_window_progress(window_elapsed, window_duration);
+    bool window_ready = in_window;
+    if (in_window && !manual) {
+        uint16_t stagger = fleet_maintenance_stagger_minutes(installation_id, id, window_duration);
+        if (window_elapsed < stagger) window_ready = false;
+    }
     const char* local_block = fleet_local_install_block(
-        manual, config_get().auto_update_enabled && maintenance_automatic, minute_in_window());
+        manual, config_get().auto_update_enabled && maintenance_automatic, window_ready);
     if (local_block) {
-        post_result(id, "deferred", local_block, nullptr, true);
+        uint32_t now_ms = millis();
+        if (fleet_should_post_deferred(deferred_state, id, local_block, now_ms)) {
+            if (post_result(session, id, "deferred", local_block, nullptr, true)) {
+                fleet_record_deferred_post(deferred_state, id, local_block, now_ms);
+            }
+        }
         return;
     }
+    fleet_reset_deferred_state(deferred_state);
     if (!save_pending_ota(id, version, offer["channel"] | "")) {
         clear_pending_ota();
-        post_result(id, "failed", "persistence_failed", nullptr, true);
+        post_result(session, id, "failed", "persistence_failed", nullptr, true);
         return;
     }
     pending_manual_install = manual;
+    // Release the keep-alive TLS context (~40 KB) before handing off to the
+    // OTA worker so pre-manifest heap checks never see overlapping TLS memory.
+    if (session) session->reset();
     OtaRequestResult queued = ota_request_managed_install(
         offer["manifest_url"] | "", version, offer["channel"] | "", offer["sha256"] | "");
     if (queued != OTA_REQUEST_QUEUED && !pending_outcome[0]) {
@@ -624,7 +770,9 @@ bool fleet_update_authorization_current() {
                                      pending_manual_install || minute_in_window());
 }
 
-static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
+static bool check_in(FleetHttpSession* session, uint32_t& next_seconds, bool manual,
+                     bool allow_offer, int& last_http_code,
+                     char* last_error_code, size_t last_error_size) {
     OtaStatusSnapshot ota = {};
     ota_get_status(ota);
     JsonDocument doc;
@@ -675,7 +823,9 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     String payload;
     serializeJson(doc, payload);
     String response;
-    int code = post_json("/device/v1/check-in", payload, response);
+    int code = post_json("/device/v1/check-in", payload, response, 5000, session);
+    last_http_code = code;
+    if (code == 403) extract_fleet_error_code(response, last_error_code, last_error_size);
     if (code == 401 || code == 404) {
         registered = false;
         DisplayFlashGuard display_guard;
@@ -693,11 +843,11 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     // Bound a fleet visit even if a server sends a large command batch. Remaining
     // commands stay retryable on the service, preserving time for core requests.
     for (JsonObjectConst command : result["commands"].as<JsonArrayConst>()) {
-        handle_command(command);
+        handle_command(session, command);
         break;
     }
     if (!restart_requested && allow_offer)
-        handle_update_offer(result["update_offer"].as<JsonObjectConst>(), manual);
+        handle_update_offer(session, result["update_offer"].as<JsonObjectConst>(), manual);
     return true;
 }
 
@@ -708,23 +858,43 @@ static void fleet_worker(void*) {
     bool manual = manual_intent.consume(millis());
     portEXIT_CRITICAL(&manual_intent_mux);
     uint32_t next_seconds = 300;
+    int last_http_code = 0;
+    char last_error_code[32] = "";
     bool had_pending_outcome = pending_ota_command[0] != '\0';
-    bool ok = report_pending_ota();
-    if (ok && !registered) ok = register_device(next_seconds);
-    // Reporting a transient outcome promptly must not immediately launch the
-    // same attempt again in a tight loop. Automatic retries wait one heartbeat;
-    // only a new explicit manual request may retry in this reporting visit.
-    if (ok && registered) ok = check_in(next_seconds, manual, !had_pending_outcome || manual);
+    bool ok = true;
+    {
+        // Reuse a single TLS/HTTP keep-alive connection across requests within
+        // this visit, freeing all socket/TLS buffers before vTaskDelete.
+        std::unique_ptr<FleetHttpSession> session(new (std::nothrow) FleetHttpSession());
+        FleetHttpSession* active_session = session.get();
+        ok = report_pending_ota(active_session);
+        if (ok && !registered) {
+            ok = register_device(active_session, next_seconds, last_http_code,
+                                 last_error_code, sizeof(last_error_code));
+        }
+        // Reporting a transient outcome promptly must not immediately launch the
+        // same attempt again in a tight loop. Automatic retries wait one heartbeat;
+        // only a new explicit manual request may retry in this reporting visit.
+        if (ok && registered) {
+            ok = check_in(active_session, next_seconds, manual, !had_pending_outcome || manual,
+                          last_http_code, last_error_code, sizeof(last_error_code));
+        }
+    }
     if (ok) {
         failure_count = 0;
         next_seconds = scnet::management_interval(next_seconds);
-        int jitter = static_cast<int>(esp_random() % 31U) - 15;
-        next_attempt_ms = millis() + (next_seconds + jitter) * 1000UL;
+        next_attempt_ms = millis() + fleet_checkin_jitter_ms(next_seconds, esp_random());
     } else {
         ++failure_count;
-        uint32_t delay_ms = fleet_retry_delay_ms(failure_count);
+        uint32_t base_delay_ms =
+            fleet_retry_delay_for_status_ms(failure_count, last_http_code, last_error_code);
+        uint32_t delay_ms = fleet_retry_delay_jittered_ms(base_delay_ms, esp_random());
         next_attempt_ms = millis() + delay_ms;
-        if (fleet_circuit_is_open(failure_count)) {
+        if (base_delay_ms >= 24UL * 60UL * 60UL * 1000UL) {
+            Serial.printf("[FLEET] Device %s (HTTP 403); backing off for %lu minutes\n",
+                          last_error_code[0] ? last_error_code : "denied",
+                          static_cast<unsigned long>(delay_ms / 60000UL));
+        } else if (fleet_circuit_is_open(failure_count)) {
             Serial.printf("[FLEET] Endpoint circuit open; probing again in %lu minutes\n",
                           static_cast<unsigned long>(delay_ms / 60000UL));
         } else {
@@ -757,8 +927,9 @@ void fleet_init() {
     memset(credential, 0, sizeof(credential));
     memset(pending_ota_command, 0, sizeof(pending_ota_command));
     memset(pending_ota_version, 0, sizeof(pending_ota_version));
+    fleet_reset_deferred_state(deferred_state);
     load_identity();
-    next_attempt_ms = millis() + INITIAL_DELAY_MS;
+    next_attempt_ms = millis() + INITIAL_DELAY_MS + (esp_random() % INITIAL_JITTER_MS);
     Serial.printf("[FLEET] Ready: %s via %s\n", installation_id, SUGARCLOCK_FLEET_BASE_URL);
 }
 

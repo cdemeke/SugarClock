@@ -457,6 +457,14 @@ static void run_ota_update() {
         return;
     }
 
+    // Pre-check local OTA safety before spending TLS handshakes downloading
+    // the manifest (re-checked again before authorization and pre-flash).
+    const char* pre_safety = ota_safety_failure(collect_safety_inputs());
+    if (pre_safety) {
+        set_state(OTA_DEFERRED, nullptr, pre_safety);
+        return;
+    }
+
     {
         // Keep the manifest off the task stack while TLS is using it. This
         // helper returns normally so allocation cleanup precedes vTaskDelete.

@@ -1,4 +1,5 @@
 #include "fleet_policy.h"
+#include <stdio.h>
 #include <string.h>
 
 uint32_t fleet_retry_delay_ms(unsigned consecutive_failures) {
@@ -8,8 +9,84 @@ uint32_t fleet_retry_delay_ms(unsigned consecutive_failures) {
     return 60UL * 60UL * 1000UL;
 }
 
+uint32_t fleet_retry_delay_for_status_ms(unsigned consecutive_failures, int http_status,
+                                         const char* error_code) {
+    // Only apply 24h backoff for explicit Fleet server device denial, never for
+    // edge/WAF HTTP 403 responses (e.g. Cloudflare Bot Fight Mode).
+    if (http_status == 403 && error_code &&
+        (strcmp(error_code, "device_blocked") == 0 ||
+         strcmp(error_code, "device_retired") == 0)) {
+        return 24UL * 60UL * 60UL * 1000UL;
+    }
+    return fleet_retry_delay_ms(consecutive_failures);
+}
+
+uint32_t fleet_retry_delay_jittered_ms(uint32_t base_delay_ms, uint32_t random_value) {
+    uint32_t span = base_delay_ms / 5U;
+    if (span == 0) return base_delay_ms;
+    uint32_t offset = random_value % (2U * span + 1U);
+    return base_delay_ms - span + offset;
+}
+
+uint32_t fleet_checkin_jitter_ms(uint32_t interval_seconds, uint32_t random_value) {
+    uint32_t max_jitter = interval_seconds / 10U;
+    if (max_jitter < 15U) max_jitter = 15U;
+    if (max_jitter > 300U) max_jitter = 300U;
+    if (max_jitter > interval_seconds) max_jitter = interval_seconds;
+    uint32_t offset = random_value % (2U * max_jitter + 1U);
+    return (interval_seconds - max_jitter + offset) * 1000UL;
+}
+
 bool fleet_circuit_is_open(unsigned consecutive_failures) {
     return consecutive_failures >= 3;
+}
+
+uint16_t fleet_maintenance_stagger_minutes(const char* installation_id,
+                                           const char* target_id,
+                                           uint16_t window_duration_minutes) {
+    if (window_duration_minutes <= 10U || window_duration_minutes >= 1440U) return 0;
+    uint16_t max_offset = static_cast<uint16_t>(window_duration_minutes - 10U);
+    if (max_offset > 50U) max_offset = 50U;
+    uint32_t hash = 2166136261UL;
+    if (installation_id) {
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(installation_id); *p; ++p) {
+            hash ^= *p;
+            hash *= 16777619UL;
+        }
+    }
+    hash ^= static_cast<uint8_t>(':');
+    hash *= 16777619UL;
+    if (target_id) {
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(target_id); *p; ++p) {
+            hash ^= *p;
+            hash *= 16777619UL;
+        }
+    }
+    return static_cast<uint16_t>(hash % (static_cast<uint32_t>(max_offset) + 1U));
+}
+
+bool fleet_should_post_deferred(const FleetDeferredState& state, const char* target_id,
+                                const char* reason, uint32_t now_ms, uint32_t refresh_ms) {
+    if (!target_id || !*target_id || !reason || !*reason) return false;
+    if (!state.recorded) return true;
+    if (strcmp(state.target_id, target_id) != 0) return true;
+    if (strcmp(state.reason, reason) != 0) return true;
+    return static_cast<uint32_t>(now_ms - state.last_post_ms) >= refresh_ms;
+}
+
+void fleet_record_deferred_post(FleetDeferredState& state, const char* target_id,
+                                const char* reason, uint32_t now_ms) {
+    snprintf(state.target_id, sizeof(state.target_id), "%s", target_id ? target_id : "");
+    snprintf(state.reason, sizeof(state.reason), "%s", reason ? reason : "");
+    state.last_post_ms = now_ms;
+    state.recorded = state.target_id[0] != '\0' && state.reason[0] != '\0';
+}
+
+void fleet_reset_deferred_state(FleetDeferredState& state) {
+    state.target_id[0] = '\0';
+    state.reason[0] = '\0';
+    state.last_post_ms = 0;
+    state.recorded = false;
 }
 
 FleetBootOutcome fleet_boot_outcome(bool target_version_running, bool image_valid,

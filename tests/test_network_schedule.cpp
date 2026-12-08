@@ -40,8 +40,15 @@ int main() {
  s={};assert(s.ready(0));
 
  assert(management_interval(120)==300);
+ assert(management_interval(300)==300);
  assert(management_interval(450)==450);
- assert(management_interval(UINT32_MAX)==600);
+ assert(management_interval(900)==900);
+ assert(management_interval(1800)==1800);
+ assert(management_interval(3600)==3600);
+ assert(management_interval(43200)==43200);
+ assert(management_interval(43201)==43200);
+ assert(management_interval(86400)==43200);
+ assert(management_interval(UINT32_MAX)==43200);
  // Existing pauses can be reused up to a minute early; idle radio waits a minute.
  assert(!management_ready(239999,300000,true,false));
  assert(management_ready(240000,300000,true,false));

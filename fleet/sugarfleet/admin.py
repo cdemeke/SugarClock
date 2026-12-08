@@ -30,10 +30,13 @@ from .releases import import_manifest, synchronize
 from .util import (
     ApiError,
     connectivity_state,
+    delayed_window_seconds,
+    effective_idle_checkin_seconds,
     error_response,
     json_body,
     json_text,
     now_epoch,
+    online_window_seconds,
 )
 from .validation import validate_command, validate_expiration
 
@@ -123,7 +126,14 @@ def _device_json(row, *, detail=False, now=None):
         "connectivity": (
             "blocked"
             if row["blocked_at"]
-            else connectivity_state(row["last_seen"], row["retired_at"], now=now)
+            else connectivity_state(
+                row["last_seen"],
+                row["retired_at"],
+                now=now,
+                expected_checkin_seconds=effective_idle_checkin_seconds(
+                    current_app.config
+                ),
+            )
         ),
         "blocked_at": row["blocked_at"],
         "retired_at": row["retired_at"],
@@ -259,6 +269,9 @@ def api_devices():
         where.append("channel = ?")
         params.append(channel)
     if state:
+        expected_checkin = effective_idle_checkin_seconds(current_app.config)
+        online_window = online_window_seconds(expected_checkin)
+        delayed_window = delayed_window_seconds(expected_checkin)
         if state == "blocked":
             where.append("blocked_at IS NOT NULL")
         elif state == "retired":
@@ -267,17 +280,17 @@ def api_devices():
             where.append(
                 "blocked_at IS NULL AND retired_at IS NULL AND last_seen > ?"
             )
-            params.append(now - 600)
+            params.append(now - online_window)
         elif state == "delayed":
             where.append(
                 "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ? AND last_seen > ?"
             )
-            params.extend((now - 600, now - 1800))
+            params.extend((now - online_window, now - delayed_window))
         elif state == "offline":
             where.append(
                 "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ? AND last_seen > ?"
             )
-            params.extend((now - 1800, now - 30 * 86400))
+            params.extend((now - delayed_window, now - 30 * 86400))
         elif state == "dormant":
             where.append(
                 "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ?"

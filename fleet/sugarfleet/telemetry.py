@@ -10,7 +10,13 @@ import time
 import weakref
 from flask import current_app
 from . import db, rollouts
-from .util import ApiError, json_text, now_epoch
+from .util import (
+    ApiError,
+    effective_idle_checkin_seconds,
+    json_text,
+    now_epoch,
+    online_window_seconds,
+)
 from .geolocation import location_summary
 
 _overview_cache_lock = threading.Lock()
@@ -159,11 +165,11 @@ def record(connection, device_id, value, now):
         )
 
 
-def _summary_counts(rows, now):
+def _summary_counts(rows, now, expected_checkin_seconds=300):
     active = [r for r in rows if r["retired_at"] is None and r["blocked_at"] is None]
     recent_cutoff = now - 30 * 86400
     week_cutoff = now - 7 * 86400
-    online_cutoff = now - 600
+    online_cutoff = now - online_window_seconds(expected_checkin_seconds)
     counts = {
         "total": len(rows),
         "active_30d": 0,
@@ -206,7 +212,10 @@ def overview(connection, now=None):
         "features_json, firmware_version, detected_city, detected_region, detected_country_code "
         "FROM devices"
     ).fetchall()
-    counts, active = _summary_counts(rows, now)
+    expected_checkin = effective_idle_checkin_seconds(current_app.config)
+    counts, active = _summary_counts(
+        rows, now, expected_checkin_seconds=expected_checkin
+    )
     windows = (
         ("7", now - 7 * 86400),
         ("30", now - 30 * 86400),
@@ -300,7 +309,7 @@ def maintenance_needed(connection, now):
     )
 
 
-def maintenance(connection, now):
+def maintenance(connection, now, expected_checkin_seconds=None):
     """Refresh hourly; store one row per UTC day, never every heartbeat."""
     day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
     if connection.execute(
@@ -320,7 +329,14 @@ def maintenance(connection, now):
     rows = connection.execute(
         "SELECT retired_at, blocked_at, last_checkin_at, capabilities_json, features_json FROM devices"
     ).fetchall()
-    counts, _ = _summary_counts(rows, now)
+    if expected_checkin_seconds is None:
+        try:
+            expected_checkin_seconds = effective_idle_checkin_seconds(current_app.config)
+        except RuntimeError:
+            expected_checkin_seconds = 300
+    counts, _ = _summary_counts(
+        rows, now, expected_checkin_seconds=expected_checkin_seconds
+    )
     connection.execute(
         "INSERT INTO daily_metrics VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET captured_at=excluded.captured_at,counts_json=excluded.counts_json",
         (day, now, json_text(counts)),
@@ -397,11 +413,13 @@ class MaintenanceWorker:
         *,
         interval_seconds=3600,
         initial_delay_seconds=5.0,
+        expected_checkin_seconds=300,
         start=True,
     ):
         self.database = database
         self.interval_seconds = max(0.05, float(interval_seconds))
         self.initial_delay_seconds = max(0.0, float(initial_delay_seconds))
+        self.expected_checkin_seconds = int(expected_checkin_seconds)
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -440,7 +458,13 @@ class MaintenanceWorker:
                 db.flush_heartbeats(connection)
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    ran = bool(maintenance(connection, ts))
+                    ran = bool(
+                        maintenance(
+                            connection,
+                            ts,
+                            expected_checkin_seconds=self.expected_checkin_seconds,
+                        )
+                    )
                     connection.commit()
                 except Exception:
                     if connection.in_transaction:
@@ -487,6 +511,7 @@ def init_maintenance_worker(app):
         app.config["DATABASE"],
         interval_seconds=app.config.get("MAINTENANCE_INTERVAL_SECONDS", 3600),
         initial_delay_seconds=app.config.get("MAINTENANCE_INITIAL_DELAY_SECONDS", 5.0),
+        expected_checkin_seconds=effective_idle_checkin_seconds(app.config),
         start=enabled,
     )
     app.extensions["maintenance_worker"] = worker

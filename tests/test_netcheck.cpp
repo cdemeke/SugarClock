@@ -5,9 +5,18 @@
 #include <cstdio>
 #include <cstring>
 
-constexpr unsigned long SETTLE_MS=4000, RERUN_INTERVAL_MS=900000;
+constexpr unsigned long SETTLE_MS=4000, RERUN_INTERVAL_MS=900000,
+                        RERUN_OK_INTERVAL_MS=3600000, NTP_FRESH_MS=21600000;
 unsigned long now=10000,generation=0;
 unsigned long millis() {return now;}
+bool sntpSynced=false;
+unsigned long sntpSyncAgeMs=0;
+uint32_t sntpSyncWifiGen=0;
+bool time_is_network_synced() {return sntpSynced;}
+bool time_network_synced_recently(unsigned long max_age_ms) {
+ return sntpSynced && sntpSyncAgeMs<=max_age_ms;
+}
+uint32_t time_last_network_sync_wifi_generation() {return sntpSyncWifiGen;}
 unsigned long http_fetch_generation() {return generation;}
 int responseCode=0;
 int http_get_last_response_code() {return responseCode;}
@@ -20,11 +29,11 @@ AppConfig& config_get() {return cfg;}
 bool connected=true;
 bool wifi_is_connected() {return connected;}
 bool dnsOk=true,dataOk=false,ntpOk=true,leaseAvailable=true;
-unsigned probes=0,leases=0,releases=0,hostsResolved=0;
+unsigned probes=0,ntpProbes=0,leases=0,releases=0,hostsResolved=0;
 void resolve_data_host() {++hostsResolved;}
 bool probe_dns() {return dnsOk;}
 bool probe_data() {++probes;return dataOk;}
-bool probe_ntp() {return ntpOk;}
+bool probe_ntp() {++ntpProbes;return ntpOk;}
 bool ble_acquire_network() {if(!leaseAvailable)return false;++leases;return true;}
 void ble_release_network() {++releases;}
 struct {template<class... T> void printf(const char*,T...) {}} Serial;
@@ -150,4 +159,36 @@ int main() {
  netcheck_loop();netcheck_loop();
  assert(!netcheck_running() && probes==before+1);
  assert(strstr(netcheck_summary(),"all reachable"));
+
+ // Recent SNTP sync (<6h) on the CURRENT Wi-Fi connection skips redundant UDP NTP probe.
+ sntpSynced=true;sntpSyncAgeMs=60000;sntpSyncWifiGen=wifi_connection_generation();
+ unsigned ntpBefore=ntpProbes;
+ netcheck_init();netcheck_loop();finish_probes();
+ assert(!netcheck_running() && netcheck_ntp()==NC_OK && ntpProbes==ntpBefore);
+ // Reconnecting to a new Wi-Fi network that blocks NTP must NOT trust the old sync!
+ ntpOk=false;
+ on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED,{});
+ on_wifi_event(ARDUINO_EVENT_WIFI_STA_GOT_IP,{});
+ netcheck_loop();finish_probes();
+ assert(!netcheck_running() && netcheck_ntp()==NC_FAIL && ntpProbes==ntpBefore+1);
+ ntpOk=true;
+ // Stale SNTP sync (>6h) on the current connection falls back to probing NTP directly.
+ sntpSyncWifiGen=wifi_connection_generation();
+ sntpSyncAgeMs=NTP_FRESH_MS+1;
+ netcheck_request();finish_probes();
+ assert(!netcheck_running() && netcheck_ntp()==NC_OK && ntpProbes==ntpBefore+2);
+
+ // Healthy network waits 60m before rerunning; degraded network reruns after 15m.
+ sntpSyncAgeMs=0;dataOk=true;ntpOk=true;
+ netcheck_init();netcheck_loop();finish_probes();
+ assert(!netcheck_running() && netcheck_dns()==NC_OK && netcheck_data()==NC_OK && netcheck_ntp()==NC_OK);
+ now+=RERUN_INTERVAL_MS+1000;netcheck_loop();
+ assert(!netcheck_running()); // 15m is not enough when healthy
+ now+=RERUN_OK_INTERVAL_MS;netcheck_loop();
+ assert(netcheck_running()); // 60m triggers rerun when healthy
+ finish_probes();
+ dataOk=false;netcheck_request();finish_probes();
+ assert(!netcheck_running() && netcheck_data()==NC_FAIL);
+ now+=RERUN_INTERVAL_MS+1000;netcheck_loop();
+ assert(netcheck_running()); // 15m still reruns when degraded
 }
