@@ -1,14 +1,86 @@
 """Latest allowlisted configuration snapshots and bounded daily fleet totals."""
 
 import atexit
+import copy
 import datetime
 import json
+import os
 import threading
+import time
 import weakref
 from flask import current_app
 from . import db, rollouts
 from .util import ApiError, json_text, now_epoch
 from .geolocation import location_summary
+
+_overview_cache_lock = threading.Lock()
+_overview_cache = {}
+_overview_cache_gen = {}
+_overview_cache_global_gen = 0
+
+
+def _cache_db_path(connection_or_path):
+    if connection_or_path is None:
+        return None
+    if isinstance(connection_or_path, (str, os.PathLike)):
+        return db.resolve_db_path(connection_or_path)
+    return db.connection_db_path(connection_or_path)
+
+
+def invalidate_overview_cache(connection_or_path=None):
+    global _overview_cache_global_gen
+    with _overview_cache_lock:
+        if connection_or_path is None:
+            _overview_cache_global_gen += 1
+            _overview_cache.clear()
+            return
+        path = _cache_db_path(connection_or_path)
+        if path is None:
+            _overview_cache_global_gen += 1
+            _overview_cache.clear()
+            return
+        _overview_cache_gen[path] = _overview_cache_gen.get(path, 0) + 1
+        _overview_cache.pop(path, None)
+
+
+clear_overview_cache = invalidate_overview_cache
+
+
+def overview_cache_generation(connection_or_path):
+    path = _cache_db_path(connection_or_path)
+    if not path or path == ":memory:":
+        return None
+    with _overview_cache_lock:
+        return (_overview_cache_global_gen, _overview_cache_gen.get(path, 0))
+
+
+def get_cached_overview(connection):
+    path = _cache_db_path(connection)
+    if not path or path == ":memory:":
+        return None
+    now_mono = time.monotonic()
+    with _overview_cache_lock:
+        entry = _overview_cache.get(path)
+        if entry is not None and entry[0] > now_mono:
+            return copy.deepcopy(entry[1])
+        if entry is not None:
+            _overview_cache.pop(path, None)
+    return None
+
+
+def set_cached_overview(connection, payload, ttl_seconds, *, expected_gen=None):
+    if ttl_seconds <= 0:
+        return
+    path = _cache_db_path(connection)
+    if not path or path == ":memory:":
+        return
+    snapshot = copy.deepcopy(payload)
+    expires = time.monotonic() + float(ttl_seconds)
+    with _overview_cache_lock:
+        current_gen = (_overview_cache_global_gen, _overview_cache_gen.get(path, 0))
+        if expected_gen is not None and current_gen != expected_gen:
+            return
+        _overview_cache[path] = (expires, snapshot)
 
 BOOLEAN_FEATURES = {
     "companion_enabled",
@@ -127,6 +199,7 @@ def _summary_counts(rows, now):
 
 
 def overview(connection, now=None):
+    db.flush_heartbeats(connection)
     now = now if now is not None else now_epoch()
     rows = connection.execute(
         "SELECT retired_at, blocked_at, last_checkin_at, capabilities_json, "
@@ -234,6 +307,7 @@ def maintenance(connection, now):
         "SELECT 1 FROM daily_metrics WHERE day=? AND captured_at>?", (day, now - 3600)
     ).fetchone():
         return False
+    db.flush_heartbeats(connection)
     cleanup(connection, now)
     prune_history(connection, now)
     connection.execute(
@@ -251,6 +325,7 @@ def maintenance(connection, now):
         "INSERT INTO daily_metrics VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET captured_at=excluded.captured_at,counts_json=excluded.counts_json",
         (day, now, json_text(counts)),
     )
+    invalidate_overview_cache(connection)
     return True
 
 
@@ -270,6 +345,7 @@ def cleanup(connection, now):
             ids,
         )
         connection.execute(f"DELETE FROM devices WHERE id IN ({placeholders})", ids)
+        invalidate_overview_cache(connection)
     return len(ids)
 
 
@@ -361,6 +437,7 @@ class MaintenanceWorker:
         ran = False
         try:
             if maintenance_needed(connection, ts):
+                db.flush_heartbeats(connection)
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     ran = bool(maintenance(connection, ts))
@@ -371,6 +448,7 @@ class MaintenanceWorker:
                     raise
                 if ran:
                     rollouts.invalidate_cache(self.database)
+                    invalidate_overview_cache(self.database)
             connection.execute("PRAGMA optimize")
             self.runs += 1
             self.last_run_at = ts

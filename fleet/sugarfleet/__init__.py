@@ -81,9 +81,30 @@ def create_app(test_config=None):
         MAINTENANCE_INITIAL_DELAY_SECONDS=float(
             os.environ.get("FLEET_MAINTENANCE_INITIAL_DELAY_SECONDS", "5")
         ),
+        HEARTBEAT_COALESCE_SECONDS=(
+            None
+            if "FLEET_HEARTBEAT_COALESCE_SECONDS" not in os.environ
+            else float(os.environ["FLEET_HEARTBEAT_COALESCE_SECONDS"])
+        ),
+        HEARTBEAT_COALESCE_MAX_BATCH=int(
+            os.environ.get("FLEET_HEARTBEAT_COALESCE_MAX_BATCH", "500")
+        ),
+        OVERVIEW_CACHE_SECONDS=(
+            None
+            if "FLEET_OVERVIEW_CACHE_SECONDS" not in os.environ
+            else float(os.environ["FLEET_OVERVIEW_CACHE_SECONDS"])
+        ),
     )
     if test_config:
         app.config.update(test_config)
+    if app.config["HEARTBEAT_COALESCE_SECONDS"] is None:
+        app.config["HEARTBEAT_COALESCE_SECONDS"] = (
+            0.0 if app.config.get("TESTING") else 5.0
+        )
+    if app.config["OVERVIEW_CACHE_SECONDS"] is None:
+        app.config["OVERVIEW_CACHE_SECONDS"] = (
+            0.0 if app.config.get("TESTING") else 30.0
+        )
     if not app.config["DEVICE_CREDENTIAL_PEPPER"]:
         app.config["DEVICE_CREDENTIAL_PEPPER"] = app.config["SECRET_KEY"]
     if len(app.config["SECRET_KEY"]) < 32:
@@ -104,6 +125,12 @@ def create_app(test_config=None):
             raise ValueError(f"{name} must be positive")
     if app.config["IP_GEOLOCATION_QUEUE_SIZE"] <= 0:
         raise ValueError("FLEET_IP_GEOLOCATION_QUEUE_SIZE must be positive")
+    if float(app.config["HEARTBEAT_COALESCE_SECONDS"]) < 0:
+        raise ValueError("FLEET_HEARTBEAT_COALESCE_SECONDS must be non-negative")
+    if int(app.config["HEARTBEAT_COALESCE_MAX_BATCH"]) <= 0:
+        raise ValueError("FLEET_HEARTBEAT_COALESCE_MAX_BATCH must be positive")
+    if float(app.config["OVERVIEW_CACHE_SECONDS"]) < 0:
+        raise ValueError("FLEET_OVERVIEW_CACHE_SECONDS must be non-negative")
     geolocation_provider = (app.config.get("GEOLOCATION_PROVIDER") or "auto").strip().lower()
     if geolocation_provider not in {"auto", "cloudflare", "ipwho", "off"}:
         raise ValueError(
@@ -168,6 +195,7 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.migrate()
+    db.init_heartbeat_buffer(app)
     location_worker.init_app(app)
     telemetry.init_maintenance_worker(app)
     return app

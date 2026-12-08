@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import weakref
 
 from flask import current_app, g
 
@@ -15,6 +16,8 @@ _thread_state = threading.local()
 _pool_lock = threading.Lock()
 _pool_generation = 0
 _connection_paths = {}
+_heartbeat_buffers_lock = threading.Lock()
+_heartbeat_buffers = {}
 
 
 def resolve_db_path(database):
@@ -166,12 +169,17 @@ def close_thread_connections(db_path=None):
 
 def reset_db_pool(db_path=None):
     global _pool_generation
+    if db_path is None:
+        flush_all_heartbeats()
+    else:
+        flush_heartbeats_for_db(db_path)
     close_thread_connections(db_path)
     with _pool_lock:
         _pool_generation += 1
-    from . import rollouts
+    from . import rollouts, telemetry
 
     rollouts.invalidate_cache(db_path)
+    telemetry.invalidate_overview_cache(db_path)
 
 
 def get_db():
@@ -269,13 +277,394 @@ def migrate():
         connection.rollback()
         raise
     connection.execute("PRAGMA optimize")
-    from . import rollouts
+    from . import rollouts, telemetry
 
     rollouts.invalidate_cache(resolved)
+    telemetry.invalidate_overview_cache(resolved)
+
+
+class HeartbeatBuffer:
+    """Thread-safe, DB-path-keyed write-coalescing buffer for steady-state heartbeats."""
+
+    _FLUSH_SQL = (
+        "UPDATE devices SET "
+        "last_seen = MAX(last_seen, ?), "
+        "last_checkin_at = CASE WHEN last_checkin_at IS NULL THEN ? ELSE MAX(last_checkin_at, ?) END, "
+        "uptime_seconds = CASE WHEN ? >= last_seen THEN ? ELSE uptime_seconds END, "
+        "features_reported_at = CASE WHEN features_json IS NULL OR ? IS NULL THEN features_reported_at "
+        "WHEN features_reported_at IS NULL THEN ? ELSE MAX(features_reported_at, ?) END "
+        "WHERE id = ?"
+    )
+
+    def __init__(
+        self,
+        database,
+        *,
+        flush_interval=5.0,
+        max_batch=500,
+        start=True,
+    ):
+        self.db_path = resolve_db_path(database)
+        self.flush_interval = max(0.0, float(flush_interval))
+        self.max_batch = max(1, int(max_batch))
+        self.enabled = self.flush_interval > 0.0 and self.db_path != ":memory:"
+        self._pending_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._pending = {}
+        self._versions = {}
+        self._inflight_ids = set()
+        self._stop_event = threading.Event()
+        self._thread_lock = threading.Lock()
+        self._thread = None
+        self.flushes = 0
+        self.flushed_rows = 0
+        self.coalesced_count = 0
+        self.last_error = None
+        if start and self.enabled:
+            self.start()
+
+    @property
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def pending_count(self):
+        with self._pending_lock:
+            return len(self._pending)
+
+    def start(self):
+        if not self.enabled:
+            return
+        with self._thread_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="fleet-heartbeat-flush", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self, timeout=5.0):
+        self._stop_event.set()
+        thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=timeout)
+        try:
+            return self.flush()
+        except Exception as error:
+            self.last_error = str(error)
+            return 0
+
+    def enqueue(
+        self,
+        device_id,
+        last_seen,
+        last_checkin_at,
+        uptime_seconds,
+        features_reported_at=None,
+        *,
+        connection=None,
+    ):
+        if not self.enabled:
+            return False
+        with self._pending_lock:
+            existing = self._pending.get(device_id)
+            if existing is not None:
+                self.coalesced_count += 1
+                ex_ls, ex_lca, ex_up, ex_fra = existing
+                if ex_ls > last_seen:
+                    # Keep the newer heartbeat's timestamp AND paired uptime.
+                    last_seen = ex_ls
+                    last_checkin_at = max(ex_lca, last_checkin_at)
+                    uptime_seconds = ex_up
+                elif ex_ls == last_seen:
+                    last_checkin_at = max(ex_lca, last_checkin_at)
+                    if ex_up is not None and (
+                        uptime_seconds is None or ex_up > uptime_seconds
+                    ):
+                        uptime_seconds = ex_up
+                else:
+                    last_checkin_at = max(ex_lca, last_checkin_at)
+                if ex_fra is not None:
+                    features_reported_at = (
+                        max(ex_fra, features_reported_at)
+                        if features_reported_at is not None
+                        else ex_fra
+                    )
+            self._pending[device_id] = (
+                last_seen,
+                last_checkin_at,
+                uptime_seconds,
+                features_reported_at,
+            )
+            self._versions[device_id] = self._versions.get(device_id, 0) + 1
+            should_flush = len(self._pending) >= self.max_batch
+        if should_flush:
+            self.flush(connection=connection, min_batch=self.max_batch)
+        return True
+
+    def discard(self, device_id, *, max_last_seen=None):
+        """Remove a buffered heartbeat superseded by a committed immediate write.
+
+        When ``max_last_seen`` is given, any newer buffered heartbeat for
+        ``device_id`` is preserved so overlapping fast-path check-ins are
+        never dropped.
+        """
+        with self._pending_lock:
+            entry = self._pending.get(device_id)
+            if entry is not None and (
+                max_last_seen is None or entry[0] <= max_last_seen
+            ):
+                self._pending.pop(device_id, None)
+                removed = True
+            else:
+                removed = False
+            if removed or (
+                max_last_seen is None and device_id in self._inflight_ids
+            ):
+                self._versions[device_id] = self._versions.get(device_id, 0) + 1
+            return removed
+
+    def _drain_locked(self, *, device_id=None, min_batch=1):
+        if device_id is not None:
+            entry = self._pending.pop(device_id, None)
+            if entry is None:
+                return {}
+            return {device_id: (entry, self._versions.get(device_id, 0))}
+        if len(self._pending) < min_batch:
+            return {}
+        batch = {
+            did: (entry, self._versions.get(did, 0))
+            for did, entry in self._pending.items()
+        }
+        self._pending.clear()
+        return batch
+
+    def _restore_locked(self, batch):
+        for did, (entry, ver) in batch.items():
+            if did not in self._pending and self._versions.get(did, 0) == ver:
+                self._pending[did] = entry
+
+    def _prune_versions_locked(self, batch):
+        for did, (_entry, ver) in batch.items():
+            if did not in self._pending and self._versions.get(did) == ver:
+                self._versions.pop(did, None)
+
+    def _execute_flush(self, connection, *, device_id=None, min_batch=1, managed_tx=True):
+        if not managed_tx:
+            # Caller already holds an open transaction. Apply the idempotent SQL
+            # without popping from _pending so a caller rollback can never lose
+            # already-accepted heartbeats; the next managed flush will drain them.
+            with self._pending_lock:
+                if device_id is not None:
+                    entry = self._pending.get(device_id)
+                    snapshot = {device_id: entry} if entry is not None else {}
+                elif len(self._pending) < min_batch:
+                    snapshot = {}
+                else:
+                    snapshot = dict(self._pending)
+            if not snapshot:
+                return 0
+            params = [
+                (ls, lca, lca, ls, up, fra, fra, fra, did)
+                for did, (ls, lca, up, fra) in snapshot.items()
+            ]
+            connection.executemany(self._FLUSH_SQL, params)
+            return len(snapshot)
+
+        with self._flush_lock:
+            with self._pending_lock:
+                if device_id is not None:
+                    if device_id not in self._pending:
+                        return 0
+                elif len(self._pending) < min_batch:
+                    return 0
+
+            batch = {}
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                with self._pending_lock:
+                    batch = self._drain_locked(device_id=device_id, min_batch=min_batch)
+                    self._inflight_ids = set(batch.keys())
+                if not batch:
+                    connection.rollback()
+                    return 0
+                params = [
+                    (ls, lca, lca, ls, up, fra, fra, fra, did)
+                    for did, ((ls, lca, up, fra), _ver) in batch.items()
+                ]
+                connection.executemany(self._FLUSH_SQL, params)
+                connection.commit()
+            except Exception as error:
+                if connection.in_transaction:
+                    connection.rollback()
+                with self._pending_lock:
+                    self._inflight_ids.clear()
+                    self._restore_locked(batch)
+                    self.last_error = str(error)
+                raise
+            with self._pending_lock:
+                self._inflight_ids.clear()
+                self._prune_versions_locked(batch)
+                self.flushes += 1
+                self.flushed_rows += len(batch)
+                self.last_error = None
+            return len(batch)
+
+    def flush(self, connection=None, *, device_id=None, min_batch=1):
+        with self._pending_lock:
+            if device_id is not None:
+                if (
+                    device_id not in self._pending
+                    and device_id not in self._inflight_ids
+                ):
+                    return 0
+            elif len(self._pending) < min_batch and not self._inflight_ids:
+                return 0
+        if connection is not None:
+            return self._execute_flush(
+                connection,
+                device_id=device_id,
+                min_batch=min_batch,
+                managed_tx=not connection.in_transaction,
+            )
+        if self.db_path == ":memory:" or not os.path.exists(self.db_path):
+            with self._pending_lock:
+                if device_id is not None:
+                    self._pending.pop(device_id, None)
+                    self._versions.pop(device_id, None)
+                else:
+                    self._pending.clear()
+                    self._versions.clear()
+            return 0
+        conn = open_connection(self.db_path)
+        try:
+            return self._execute_flush(
+                conn, device_id=device_id, min_batch=min_batch, managed_tx=True
+            )
+        finally:
+            conn.close()
+
+    def _loop(self):
+        try:
+            while not self._stop_event.wait(self.flush_interval):
+                try:
+                    if not os.path.exists(self.db_path):
+                        continue
+                    conn = get_pooled_connection(self.db_path)
+                    self.flush(connection=conn)
+                except Exception as error:
+                    self.last_error = str(error)
+        finally:
+            close_thread_connections(self.db_path)
+
+
+def get_heartbeat_buffer(connection_or_path):
+    if connection_or_path is None:
+        return None
+    if isinstance(connection_or_path, (str, os.PathLike)):
+        path = resolve_db_path(connection_or_path)
+    else:
+        path = connection_db_path(connection_or_path)
+    if not path or path == ":memory:":
+        return None
+    with _heartbeat_buffers_lock:
+        return _heartbeat_buffers.get(path)
+
+
+def enqueue_heartbeat(
+    connection,
+    device_id,
+    last_seen,
+    last_checkin_at,
+    uptime_seconds,
+    features_reported_at=None,
+):
+    buf = get_heartbeat_buffer(connection)
+    if buf is None or not buf.enabled:
+        return False
+    return buf.enqueue(
+        device_id,
+        last_seen,
+        last_checkin_at,
+        uptime_seconds,
+        features_reported_at,
+        connection=connection,
+    )
+
+
+def discard_heartbeat(connection_or_path, device_id, *, max_last_seen=None):
+    buf = get_heartbeat_buffer(connection_or_path)
+    if buf is None:
+        return False
+    return buf.discard(device_id, max_last_seen=max_last_seen)
+
+
+def flush_heartbeats(connection, *, device_id=None):
+    buf = get_heartbeat_buffer(connection)
+    if buf is None:
+        return 0
+    return buf.flush(connection=connection, device_id=device_id)
+
+
+def flush_heartbeats_for_db(db_path, *, device_id=None):
+    buf = get_heartbeat_buffer(db_path)
+    if buf is None:
+        return 0
+    return buf.flush(device_id=device_id)
+
+
+def flush_all_heartbeats(*, stop=False):
+    with _heartbeat_buffers_lock:
+        buffers = list(_heartbeat_buffers.values())
+    total = 0
+    for buf in buffers:
+        if stop:
+            total += buf.stop(timeout=2.0)
+        else:
+            total += buf.flush()
+    return total
+
+
+def _stop_weak_heartbeat_buffer(buffer_ref):
+    buf = buffer_ref()
+    if buf is not None:
+        buf.stop(timeout=2.0)
+
+
+def init_heartbeat_buffer(app):
+    db_path = resolve_db_path(app.config["DATABASE"])
+    interval = float(app.config.get("HEARTBEAT_COALESCE_SECONDS", 0.0))
+    max_batch = int(app.config.get("HEARTBEAT_COALESCE_MAX_BATCH", 500))
+    with _heartbeat_buffers_lock:
+        previous = _heartbeat_buffers.pop(db_path, None)
+    if previous is not None:
+        previous.stop(timeout=2.0)
+    buf = HeartbeatBuffer(
+        db_path,
+        flush_interval=interval,
+        max_batch=max_batch,
+        start=interval > 0.0,
+    )
+    app.extensions["heartbeat_buffer"] = buf
+    if buf.enabled:
+        with _heartbeat_buffers_lock:
+            _heartbeat_buffers[db_path] = buf
+        atexit.register(_stop_weak_heartbeat_buffer, weakref.ref(buf))
+    return buf
 
 
 def init_app(app):
     app.teardown_appcontext(close_db)
 
 
+def _atexit_flush_heartbeats():
+    flush_all_heartbeats(stop=True)
+
+
 atexit.register(close_thread_connections)
+atexit.register(_atexit_flush_heartbeats)

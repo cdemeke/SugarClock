@@ -412,22 +412,26 @@ def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str,
     channel = _optional_str(args, "channel")
     query = _optional_str(args, "query")
     limit = _optional_int(args, "limit", default=50, minimum=1, maximum=200)
-    data = client.list_devices(state=state, channel=channel)
+    data = client.list_devices(state=state, channel=channel, q=query, limit=limit)
     devices = data.get("devices", [])
-    if query:
-        needle = query.lower()
-        devices = [
-            item
-            for item in devices
-            if needle in (item.get("friendly_name") or "").lower()
-            or needle in (item.get("installation_id") or "").lower()
-            or needle in (item.get("firmware_version") or "").lower()
-        ]
+    total_matching = data.get("total")
+    if total_matching is None:
+        if query:
+            needle = query.lower()
+            devices = [
+                item
+                for item in devices
+                if needle in (item.get("friendly_name") or "").lower()
+                or needle in (item.get("installation_id") or "").lower()
+                or needle in (item.get("firmware_version") or "").lower()
+            ]
+        total_matching = len(devices)
+        devices = devices[:limit]
     return {
         "observed_at": _utc_now_iso(),
-        "total_matching": len(devices),
-        "returned": min(len(devices), limit),
-        "devices": [_summarize_device(item) for item in devices[:limit]],
+        "total_matching": total_matching,
+        "returned": len(devices),
+        "devices": [_summarize_device(item) for item in devices],
     }
 
 
@@ -440,7 +444,9 @@ def _handle_get_device(client: FleetClient, args: dict[str, Any]) -> dict[str, A
         needle = installation_id.lower()
         matches = [
             item
-            for item in client.list_devices().get("devices", [])
+            for item in client.list_devices(installation_id=installation_id).get(
+                "devices", []
+            )
             if (item.get("installation_id") or "").lower() == needle
         ]
         if not matches:
@@ -472,7 +478,7 @@ def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str
     limit = _optional_int(args, "limit", default=10, minimum=1, maximum=100)
     include_targets = bool(_optional_bool(args, "include_targets", default=False))
     target_status = _optional_str(args, "target_status")
-    rollouts = client.list_rollouts().get("rollouts", [])
+    rollouts = client.list_rollouts(include_targets=include_targets).get("rollouts", [])
     if kind:
         rollouts = [item for item in rollouts if item.get("kind") == kind]
     result = []
@@ -561,7 +567,7 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
     if percentage is None and paused is None:
         raise FleetClientError("Provide 'percentage' and/or 'paused'")
     if percentage is not None and not allow_expand_with_failures:
-        existing = client.get_rollout(rollout_id).get("rollout")
+        existing = client.get_rollout(rollout_id, include_targets=False).get("rollout")
         if not isinstance(existing, dict):
             raise FleetClientError(
                 f"Cannot expand rollout #{rollout_id}: unable to read current rollout health.",

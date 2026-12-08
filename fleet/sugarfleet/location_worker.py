@@ -95,6 +95,10 @@ class LocationWorker:
                         (checked_at, device_id),
                     )
                 connection.commit()
+                if location:
+                    from . import telemetry
+
+                    telemetry.invalidate_overview_cache(self.database)
             except Exception:
                 if connection.in_transaction:
                     connection.rollback()

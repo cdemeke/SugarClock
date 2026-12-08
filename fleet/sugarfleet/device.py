@@ -5,7 +5,15 @@ import sqlite3
 
 from flask import Blueprint, current_app, request
 
-from .db import get_db
+from .db import (
+    HeartbeatBuffer,
+    discard_heartbeat,
+    enqueue_heartbeat,
+    flush_heartbeats,
+    flush_heartbeats_for_db,
+    get_db,
+    get_heartbeat_buffer,
+)
 from .enrollment import registration_rate_allowed
 from . import telemetry, rollouts
 from .geolocation import geolocation_from_headers, public_ip
@@ -49,6 +57,7 @@ def _refresh_detected_location(device, now):
                     ),
                 )
                 connection.commit()
+                telemetry.invalidate_overview_cache(connection)
             except sqlite3.Error:
                 if connection.in_transaction:
                     connection.rollback()
@@ -149,6 +158,7 @@ def register():
             credential_hash = hash_device_credential(
                 credential, current_app.config["DEVICE_CREDENTIAL_PEPPER"]
             )
+        flush_heartbeats(connection, device_id=existing["id"])
         connection.execute(
             "UPDATE devices SET last_seen=?, hardware=?, firmware_version=?, timezone=?, management_protocol=?, "
             "credential_hash=? "
@@ -164,6 +174,7 @@ def register():
             ),
         )
         connection.commit()
+        telemetry.invalidate_overview_cache(connection)
         status = "already_registered"
         response_status = 200
     else:
@@ -206,6 +217,7 @@ def register():
                 ),
             )
             connection.commit()
+            telemetry.invalidate_overview_cache(connection)
         except Exception:
             connection.rollback()
             raise
@@ -223,14 +235,7 @@ def register():
     }, response_status
 
 
-@bp.post("/check-in")
-def check_in():
-    value = json_body()
-    validate_checkin(value)
-    telemetry.validate_telemetry(value)
-    device = _authenticated_device(value["installation_id"])
-    now = now_epoch()
-    connection = get_db()
+def _compute_checkin_updates(row, value, now):
     has_features = "features" in value
     capabilities_json = json_text(value.get("capabilities", []))
     features_json = json_text(value["features"]) if has_features else None
@@ -246,39 +251,20 @@ def check_in():
     )
     timezone = value.get("timezone")
 
-    # Acquire the write lock and re-read the row before diffing columns so two
-    # overlapping check-ins from the same clock can never mix stale/new fields.
-    connection.execute("BEGIN IMMEDIATE")
-    locked = connection.execute(
-        "SELECT * FROM devices WHERE id=?", (device["id"],)
-    ).fetchone()
-    if not locked:
-        connection.rollback()
-        raise ApiError("unauthorized", "unknown clock credential", 401)
-    if locked["blocked_at"] is not None:
-        connection.rollback()
-        raise ApiError("device_blocked", "clock is blocked", 403)
-    if locked["retired_at"] is not None:
-        connection.rollback()
-        raise ApiError("device_retired", "device enrollment is retired", 403)
-
     updates = {
         "last_seen": now,
         "last_checkin_at": now,
     }
-    if value["uptime_seconds"] != locked["uptime_seconds"]:
+    if value["uptime_seconds"] != row["uptime_seconds"]:
         updates["uptime_seconds"] = value["uptime_seconds"]
-    if capabilities_json != locked["capabilities_json"]:
+    if capabilities_json != row["capabilities_json"]:
         updates["capabilities_json"] = capabilities_json
 
     if has_features:
         updates["features_reported_at"] = now
-        if features_json != locked["features_json"]:
+        if features_json != row["features_json"]:
             updates["features_json"] = features_json
-    elif (
-        locked["features_json"] is not None
-        or locked["features_reported_at"] is not None
-    ):
+    elif row["features_json"] is not None or row["features_reported_at"] is not None:
         # Older firmware must not leave a misleading current snapshot after downgrade.
         updates["features_json"] = None
         updates["features_reported_at"] = None
@@ -300,12 +286,91 @@ def check_in():
         ("health_json", health_json),
     )
     for column, new_value in candidate_fields:
-        if new_value != locked[column]:
+        if new_value != row[column]:
             updates[column] = new_value
 
-    if timezone is not None and timezone != locked["timezone"]:
+    if timezone is not None and timezone != row["timezone"]:
         updates["timezone"] = timezone
+    return updates
 
+
+_VOLATILE_CHECKIN_COLUMNS = frozenset(
+    {"last_seen", "last_checkin_at", "uptime_seconds", "features_reported_at"}
+)
+
+
+@bp.post("/check-in")
+def check_in():
+    value = json_body()
+    validate_checkin(value)
+    telemetry.validate_telemetry(value)
+    device = _authenticated_device(value["installation_id"])
+    now = now_epoch()
+    connection = get_db()
+    has_features = "features" in value
+    pre_updates = _compute_checkin_updates(device, value, now)
+    first_checkin = device["last_checkin_at"] is None
+    buf = get_heartbeat_buffer(connection)
+    coalesce_candidate = (
+        buf is not None
+        and buf.enabled
+        and not first_checkin
+        and set(pre_updates).issubset(_VOLATILE_CHECKIN_COLUMNS)
+    )
+
+    if coalesce_candidate:
+        current_device = dict(device)
+        current_device.update(pre_updates)
+        update_offer = rollouts.offer(connection, current_device)
+        has_active_commands = connection.execute(
+            "SELECT 1 FROM commands WHERE device_id=? AND status IN ('queued','delivered') LIMIT 1",
+            (device["id"],),
+        ).fetchone()
+        if not connection.in_transaction and not has_active_commands:
+            if enqueue_heartbeat(
+                connection,
+                device["id"],
+                now,
+                now,
+                value["uptime_seconds"],
+                now if has_features else None,
+            ):
+                _refresh_detected_location(current_device, now)
+                return {
+                    "server_time": now,
+                    "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],
+                    "update_offer": update_offer,
+                    "commands": [],
+                }
+        # If rollouts.offer() opened an implicit transaction (e.g., setting
+        # offered_at or inserting a rollout target), commit it before falling
+        # through so the immediate path always flushes buffered heartbeats and
+        # takes BEGIN IMMEDIATE cleanly.
+        if connection.in_transaction:
+            connection.commit()
+
+    # Immediate write path: flush any buffered heartbeat for this device BEFORE
+    # taking BEGIN IMMEDIATE, then re-read the locked row so overlapping check-ins
+    # can never mix stale and fresh columns.
+    flush_heartbeats(connection, device_id=device["id"])
+    connection.execute("BEGIN IMMEDIATE")
+    locked = connection.execute(
+        "SELECT * FROM devices WHERE id=?", (device["id"],)
+    ).fetchone()
+    if not locked:
+        connection.rollback()
+        raise ApiError("unauthorized", "unknown clock credential", 401)
+    if locked["blocked_at"] is not None:
+        connection.rollback()
+        raise ApiError("device_blocked", "clock is blocked", 403)
+    if locked["retired_at"] is not None:
+        connection.rollback()
+        raise ApiError("device_retired", "device enrollment is retired", 403)
+
+    updates = _compute_checkin_updates(locked, value, now)
+    volatile_only = not (locked["last_checkin_at"] is None) and set(updates).issubset(
+        _VOLATILE_CHECKIN_COLUMNS
+    )
     assignments = ", ".join(f"{column}=?" for column in updates)
     connection.execute(
         f"UPDATE devices SET {assignments} WHERE id=?",
@@ -317,19 +382,19 @@ def check_in():
     update_offer = rollouts.offer(connection, current_device)
     has_active_commands = connection.execute(
         "SELECT 1 FROM commands WHERE device_id=? AND status IN ('queued','delivered') LIMIT 1",
-        (device["id"],),
+        (locked["id"],),
     ).fetchone()
     if has_active_commands:
         connection.execute(
             "UPDATE commands SET status='expired' WHERE device_id=? AND status IN ('queued','delivered') "
             "AND expires_at<=?",
-            (device["id"], now),
+            (locked["id"], now),
         )
         pending = connection.execute(
             "SELECT id, type, payload_json, created_at, expires_at FROM commands "
             "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "
             "ORDER BY created_at, id LIMIT 16",
-            (device["id"], now),
+            (locked["id"], now),
         ).fetchall()
     else:
         pending = []
@@ -341,7 +406,11 @@ def check_in():
             f"attempt_count=attempt_count+1 WHERE id IN ({placeholders})",
             (now, *command_ids),
         )
+
     connection.commit()
+    discard_heartbeat(connection, locked["id"], max_last_seen=now)
+    if not volatile_only:
+        telemetry.invalidate_overview_cache(connection)
     _refresh_detected_location(current_device, now)
     return {
         "server_time": now,
@@ -366,6 +435,7 @@ def command_result(command_id):
     validate_result(value)
     device = _authenticated_device(value["installation_id"])
     connection = get_db()
+    flush_heartbeats(connection, device_id=device["id"])
     command = connection.execute(
         "SELECT * FROM commands WHERE id=? AND device_id=?", (command_id, device["id"])
     ).fetchone()
@@ -405,7 +475,9 @@ def authorize_update(target_id):
     if not valid_uuid(installation_id):
         raise ApiError("invalid_installation_id", "installation_id must be a canonical UUID")
     device = _authenticated_device(installation_id)
-    return rollouts.authorize(get_db(), device, target_id)
+    connection = get_db()
+    flush_heartbeats(connection, device_id=device["id"])
+    return rollouts.authorize(connection, device, target_id)
 
 
 @bp.post("/updates/<target_id>/result")
@@ -415,4 +487,6 @@ def update_result(target_id):
     if not valid_uuid(installation_id):
         raise ApiError("invalid_installation_id", "installation_id must be a canonical UUID")
     device = _authenticated_device(installation_id)
-    return rollouts.result(get_db(), device, target_id, value)
+    connection = get_db()
+    flush_heartbeats(connection, device_id=device["id"])
+    return rollouts.result(connection, device, target_id, value)

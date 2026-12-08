@@ -22,7 +22,7 @@ from .auth import (
     scope_required,
     session_only,
 )
-from .db import get_db
+from .db import flush_heartbeats, get_db
 from . import telemetry, rollouts, tokens
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
@@ -45,7 +45,57 @@ def handle_api_error(error):
     return error_response(error)
 
 
-def _device_json(row, *, detail=False):
+def _parse_bool_arg(name, *, default=True):
+    raw = request.args.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    lowered = raw.strip().lower()
+    if lowered in {"1", "true", "yes", "on"}:
+        return True
+    if lowered in {"0", "false", "no", "off"}:
+        return False
+    raise ApiError("invalid_parameter", f"{name} must be 0 or 1")
+
+
+def _parse_int_arg(name, *, default=None, minimum=None, maximum=None, clamp=False):
+    raw = request.args.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as error:
+        raise ApiError("invalid_parameter", f"{name} must be an integer") from error
+    if clamp:
+        if minimum is not None and value < minimum:
+            value = minimum
+        if maximum is not None and value > maximum:
+            value = maximum
+        return value
+    if minimum is not None and value < minimum:
+        raise ApiError("invalid_parameter", f"{name} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ApiError("invalid_parameter", f"{name} must be <= {maximum}")
+    return value
+
+
+def _device_matches_query(device, needle):
+    if needle in (device.get("friendly_name") or "").lower():
+        return True
+    if needle in (device.get("installation_id") or "").lower():
+        return True
+    if needle in (device.get("firmware_version") or "").lower():
+        return True
+    if needle in (device.get("location_label") or "").lower():
+        return True
+    detected = device.get("detected_location")
+    if detected:
+        for field in ("label", "summary", "city", "region", "country_code"):
+            if needle in (detected.get(field) or "").lower():
+                return True
+    return False
+
+
+def _device_json(row, *, detail=False, now=None):
     detected_label = format_detected_location(
         row["detected_city"], row["detected_region"], row["detected_country_code"]
     )
@@ -73,7 +123,7 @@ def _device_json(row, *, detail=False):
         "connectivity": (
             "blocked"
             if row["blocked_at"]
-            else connectivity_state(row["last_seen"], row["retired_at"])
+            else connectivity_state(row["last_seen"], row["retired_at"], now=now)
         ),
         "blocked_at": row["blocked_at"],
         "retired_at": row["retired_at"],
@@ -144,6 +194,7 @@ def index():
 @admin_required
 def device_list_page():
     connection = get_db()
+    flush_heartbeats(connection)
     devices = [
         _device_json(row)
         for row in connection.execute("SELECT * FROM devices ORDER BY last_seen DESC")
@@ -155,6 +206,7 @@ def device_list_page():
 @admin_required
 def device_detail_page(device_id):
     connection = get_db()
+    flush_heartbeats(connection, device_id=device_id)
     device = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -187,17 +239,105 @@ def releases_page():
 @admin_required
 @scope_required("read")
 def api_devices():
-    state = request.args.get("state")
-    channel = request.args.get("channel")
-    devices = [
-        _device_json(row)
-        for row in get_db().execute("SELECT * FROM devices ORDER BY last_seen DESC")
-    ]
-    if state:
-        devices = [device for device in devices if device["connectivity"] == state]
+    connection = get_db()
+    flush_heartbeats(connection)
+    state = (request.args.get("state") or "").strip() or None
+    channel = (request.args.get("channel") or "").strip() or None
+    installation_id = (request.args.get("installation_id") or "").strip() or None
+    query = (request.args.get("q") or "").strip() or None
+    limit = _parse_int_arg("limit", default=None, minimum=1, maximum=10000, clamp=True)
+    offset = _parse_int_arg("offset", default=None, minimum=0)
+    paginated = limit is not None or offset is not None
+
+    now = now_epoch()
+    where = []
+    params = []
+    if installation_id:
+        where.append("lower(installation_id) = ?")
+        params.append(installation_id.lower())
     if channel:
-        devices = [device for device in devices if device["channel"] == channel]
-    return {"devices": devices}
+        where.append("channel = ?")
+        params.append(channel)
+    if state:
+        if state == "blocked":
+            where.append("blocked_at IS NOT NULL")
+        elif state == "retired":
+            where.append("blocked_at IS NULL AND retired_at IS NOT NULL")
+        elif state == "online":
+            where.append(
+                "blocked_at IS NULL AND retired_at IS NULL AND last_seen > ?"
+            )
+            params.append(now - 600)
+        elif state == "delayed":
+            where.append(
+                "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ? AND last_seen > ?"
+            )
+            params.extend((now - 600, now - 1800))
+        elif state == "offline":
+            where.append(
+                "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ? AND last_seen > ?"
+            )
+            params.extend((now - 1800, now - 30 * 86400))
+        elif state == "dormant":
+            where.append(
+                "blocked_at IS NULL AND retired_at IS NULL AND last_seen <= ?"
+            )
+            params.append(now - 30 * 86400)
+        else:
+            where.append("1 = 0")
+
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    if query is None:
+        if paginated:
+            total = connection.execute(
+                f"SELECT COUNT(*) FROM devices{where_sql}", params
+            ).fetchone()[0]
+            effective_offset = offset or 0
+            sql_limit = limit if limit is not None else -1
+            rows = connection.execute(
+                f"SELECT * FROM devices{where_sql} ORDER BY last_seen DESC LIMIT ? OFFSET ?",
+                (*params, sql_limit, effective_offset),
+            ).fetchall()
+            devices = [_device_json(row, now=now) for row in rows]
+            result = {
+                "devices": devices,
+                "total": total,
+                "offset": effective_offset,
+            }
+            if limit is not None:
+                result["limit"] = limit
+            return result
+        rows = connection.execute(
+            f"SELECT * FROM devices{where_sql} ORDER BY last_seen DESC", params
+        ).fetchall()
+        devices = [_device_json(row, now=now) for row in rows]
+        return {"devices": devices, "total": len(devices)}
+
+    needle = query.lower()
+    matched = []
+    for row in connection.execute(
+        f"SELECT * FROM devices{where_sql} ORDER BY last_seen DESC", params
+    ):
+        item = _device_json(row, now=now)
+        if _device_matches_query(item, needle):
+            matched.append(item)
+    total = len(matched)
+    if paginated:
+        effective_offset = offset or 0
+        sliced = (
+            matched[effective_offset : effective_offset + limit]
+            if limit is not None
+            else matched[effective_offset:]
+        )
+        result = {
+            "devices": sliced,
+            "total": total,
+            "offset": effective_offset,
+        }
+        if limit is not None:
+            result["limit"] = limit
+        return result
+    return {"devices": matched, "total": total}
 
 
 @bp.get("/api/devices/<int:device_id>")
@@ -205,6 +345,7 @@ def api_devices():
 @scope_required("read")
 def api_device(device_id):
     connection = get_db()
+    flush_heartbeats(connection, device_id=device_id)
     row = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -245,6 +386,7 @@ def update_device(device_id):
         normalized[field] = raw.strip()
 
     connection = get_db()
+    flush_heartbeats(connection, device_id=device_id)
     device = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -272,6 +414,7 @@ def update_device(device_id):
         ),
     )
     connection.commit()
+    telemetry.invalidate_overview_cache(connection)
     updated = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -296,6 +439,7 @@ def queue_command(device_id):
     now = now_epoch()
     expires_at = validate_expiration(value.get("expires_at"), now)
     connection = get_db()
+    flush_heartbeats(connection, device_id=device_id)
     device = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -387,6 +531,7 @@ def api_import_release():
     )
     connection.commit()
     rollouts.invalidate_cache(connection)
+    telemetry.invalidate_overview_cache(connection)
     return {
         "release_id": release_id,
         "status": "imported" if created else "unchanged",
@@ -405,9 +550,10 @@ def api_sync_releases():
         if not isinstance(raw_force, bool):
             raise ApiError("invalid_force", "force must be a boolean")
         force = raw_force
+    connection = get_db()
     try:
         result = synchronize(
-            get_db(),
+            connection,
             current_app.config["GITHUB_REPOSITORY"],
             current_admin_actor(),
             current_app.config["OTA_PUBLIC_KEYS_DIR"],
@@ -418,6 +564,7 @@ def api_sync_releases():
         raise ApiError(
             "github_unavailable", "GitHub release synchronization failed", 502
         ) from error
+    telemetry.invalidate_overview_cache(connection)
     return result
 
 
@@ -432,6 +579,12 @@ def overview_page():
 @scope_required("read")
 def api_overview():
     connection = get_db()
+    ttl = float(current_app.config.get("OVERVIEW_CACHE_SECONDS", 0.0))
+    if ttl > 0:
+        cached = telemetry.get_cached_overview(connection)
+        if cached is not None:
+            return cached
+    flush_heartbeats(connection)
     now = now_epoch()
     if telemetry.maintenance_needed(connection, now):
         connection.execute("BEGIN IMMEDIATE")
@@ -444,7 +597,13 @@ def api_overview():
             raise
         if ran:
             rollouts.invalidate_cache(connection)
-    return telemetry.overview(connection, now)
+    expected_gen = (
+        telemetry.overview_cache_generation(connection) if ttl > 0 else None
+    )
+    data = telemetry.overview(connection, now)
+    if ttl > 0:
+        telemetry.set_cached_overview(connection, data, ttl, expected_gen=expected_gen)
+    return data
 
 
 def _require_create_rollout_permission(value):
@@ -545,10 +704,18 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
 @scope_required("read")
 def api_rollouts():
     connection = get_db()
+    include_targets = _parse_bool_arg("include_targets", default=True)
+    limit = _parse_int_arg("limit", default=100, minimum=1, maximum=500, clamp=True)
+    if include_targets:
+        flush_heartbeats(connection)
     rows = connection.execute(
-        "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
+        "SELECT * FROM rollouts ORDER BY id DESC LIMIT ?", (limit,)
     ).fetchall()
-    return {"rollouts": rollouts.serialize_many(connection, rows)}
+    return {
+        "rollouts": rollouts.serialize_many(
+            connection, rows, include_targets=include_targets
+        )
+    }
 
 
 @bp.get("/api/rollouts/<int:rollout_id>")
@@ -556,12 +723,19 @@ def api_rollouts():
 @scope_required("read")
 def api_rollout(rollout_id):
     connection = get_db()
+    include_targets = _parse_bool_arg("include_targets", default=True)
+    if include_targets:
+        flush_heartbeats(connection)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
     if not row:
         raise ApiError("rollout_not_found", "rollout not found", 404)
-    return {"rollout": rollouts.serialize(connection, row)}
+    return {
+        "rollout": rollouts.serialize(
+            connection, row, include_targets=include_targets
+        )
+    }
 
 
 @bp.post("/api/rollouts")
@@ -597,6 +771,7 @@ def set_device_state(device_id):
     if state not in {"active", "retired", "blocked"}:
         raise ApiError("invalid_state", "state must be active, retired or blocked")
     connection = get_db()
+    flush_heartbeats(connection, device_id=device_id)
     row = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device_id,)
     ).fetchone()
@@ -633,6 +808,7 @@ def set_device_state(device_id):
         {"installation_id": row["installation_id"], "state": state},
     )
     connection.commit()
+    telemetry.invalidate_overview_cache(connection)
     return {"status": state}
 
 
@@ -642,6 +818,7 @@ def set_device_state(device_id):
 @csrf_required
 def cleanup_devices():
     connection = get_db()
+    flush_heartbeats(connection)
     count = telemetry.cleanup(connection, now_epoch())
     rollouts.audit(
         connection,
@@ -650,6 +827,7 @@ def cleanup_devices():
         {"deleted": count},
     )
     connection.commit()
+    telemetry.invalidate_overview_cache(connection)
     return {"deleted": count}
 
 

@@ -293,11 +293,29 @@ class FleetClient:
         return self.request("GET", "/admin/api/overview")
 
     def list_devices(
-        self, *, state: str | None = None, channel: str | None = None
+        self,
+        *,
+        state: str | None = None,
+        channel: str | None = None,
+        installation_id: str | None = None,
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
     ) -> dict:
-        return self.request(
-            "GET", "/admin/api/devices", params={"state": state or "", "channel": channel or ""}
-        )
+        params: dict[str, str] = {}
+        if state:
+            params["state"] = state
+        if channel:
+            params["channel"] = channel
+        if installation_id:
+            params["installation_id"] = installation_id
+        if q:
+            params["q"] = q
+        if limit is not None:
+            params["limit"] = str(limit)
+        if offset is not None:
+            params["offset"] = str(offset)
+        return self.request("GET", "/admin/api/devices", params=params or None)
 
     def get_device(self, device_id: int) -> dict:
         if type(device_id) is not int or device_id <= 0:
@@ -307,13 +325,21 @@ class FleetClient:
     def list_releases(self) -> dict:
         return self.request("GET", "/admin/api/releases")
 
-    def list_rollouts(self) -> dict:
-        return self.request("GET", "/admin/api/rollouts")
+    def list_rollouts(
+        self, *, include_targets: bool = False, limit: int | None = None
+    ) -> dict:
+        params: dict[str, str] = {}
+        if not include_targets:
+            params["include_targets"] = "0"
+        if limit is not None:
+            params["limit"] = str(limit)
+        return self.request("GET", "/admin/api/rollouts", params=params or None)
 
-    def get_rollout(self, rollout_id: int) -> dict:
+    def get_rollout(self, rollout_id: int, *, include_targets: bool = True) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
-        return self.request("GET", f"/admin/api/rollouts/{rollout_id}")
+        params = {"include_targets": "0"} if not include_targets else None
+        return self.request("GET", f"/admin/api/rollouts/{rollout_id}", params=params)
 
     def sync_releases(self, *, force: bool = False) -> dict:
         if not isinstance(force, bool):
