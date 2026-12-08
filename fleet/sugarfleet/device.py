@@ -55,6 +55,12 @@ def _refresh_detected_location(device, now):
             return
     if provider == "cloudflare":
         return
+    if (
+        provider == "auto"
+        and not current_app.config["TRUSTED_PROXY_HOPS"]
+        and not current_app.config.get("TESTING")
+    ):
+        return
     address = public_ip(request.remote_addr)
     if not address:
         return

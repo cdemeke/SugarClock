@@ -399,7 +399,7 @@ def api_import_release():
 @csrf_required
 def api_sync_releases():
     force = False
-    if request.content_length:
+    if request.get_data(cache=True):
         payload = json_body()
         raw_force = payload.get("force", False)
         if not isinstance(raw_force, bool):
