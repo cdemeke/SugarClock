@@ -111,7 +111,7 @@ bool queued=false,responsePending=false;
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint32_t> connectedAt{0},lastActivity{0},sessionEpoch{0};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0};
-std::atomic<bool> secure{false},networkLease{false},admittedPairing{false};
+std::atomic<bool> secure{false},networkLease{false},admittedPairing{false},hasBonds{false};
 scble::BondOrder bondOrder;
 #include "ble_session.inc"
 NimBLEServerCallbacks& callbacks=serverCallbacks;
@@ -122,7 +122,7 @@ void reset() {
  fakeServer.requestedParameters.clear();Serial.output.clear();
  connectedAt=lastActivity=0;sessionEpoch=0;now=1000;
  windowUntil=passkeyUntil=0;storedBond=true;ble_hs_cfg.sm_sc_only=true;
- admittedPairing=false;bondOrder=scble::BondOrder();storedBonds.clear();unpaired.clear();
+ admittedPairing=false;hasBonds=false;bondOrder=scble::BondOrder();storedBonds.clear();unpaired.clear();
  savedOrder.clear();orderWrites=0;
  clearMailbox();
 }
@@ -137,7 +137,7 @@ int main() {
  // timeout as if it had been accepted. This peer still has a 720ms timeout.
  assert(Serial.output.find("interval_us=15000 latency=0 timeout_ms=720 mtu=185")!=std::string::npos);
  callbacks.onAuthenticationComplete(peer);
- assert(allowed(peer));assert(sessionEpoch==1);
+ assert(allowed(peer));assert(sessionEpoch==1);assert(hasBonds.load());
  auto updated=peer;updated.interval=36;updated.timeout=600;
  callbacks.onConnParamsUpdate(updated);callbacks.onMTUChange(185,updated);
  assert(Serial.output.find("Link parameters handle=1 interval_us=45000 latency=0 timeout_ms=6000")!=std::string::npos);
