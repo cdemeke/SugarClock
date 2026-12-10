@@ -1,6 +1,7 @@
 #include "ble_manager.h"
 #include "ble_protocol.h"
 #include "ble_discovery.h"
+#include "ble_lifecycle_policy.h"
 #include "ble_memory_policy.h"
 #include "config_patch.h"
 #include "settings_apply.h"
@@ -16,6 +17,8 @@
 #include "notify_engine.h"
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#include <nvs.h>
+#include <esp_bt.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <atomic>
@@ -43,12 +46,12 @@ uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
 uint8_t lastHash[32]={};
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0},identifyUntil{0},connectedAt{0},lastActivity{0};
-std::atomic<bool> secure{false},admittedPairing{false};
+std::atomic<bool> secure{false},admittedPairing{false},hasBonds{false};
 scble::BondOrder bondOrder; // NimBLE host task only, after ble_init loads it.
-bool enabled=false,queued=false,working=false,suspended=false,responsePending=false;
+bool enabled=false,queued=false,working=false,suspended=false,dormant=false,responsePending=false;
 std::atomic<bool> networkLease{false};
 std::atomic<uint32_t> networkReleasedAt{0};
-uint32_t networkWaitingSince=0;
+uint32_t networkWaitingSince=0,startRetryAt=0,lastBondCheckMs=0;
 uint16_t workID=0,workLen=0;
 std::atomic<uint32_t> sessionEpoch{0};
 uint32_t workEpoch=0;
@@ -61,7 +64,13 @@ void allocationFailed(size_t size,uint32_t caps,const char*) {
  failedAllocationSize=size;failedAllocationCaps=caps;++failedAllocations;
 }
 #endif
-bool windowOpen() { uint32_t end=windowUntil;return end && int32_t(end-millis())>0; }
+bool windowOpen() {
+ uint32_t end=windowUntil.load();
+ if(!end) return false;
+ if(int32_t(end-millis())>0) return true;
+ windowUntil.compare_exchange_strong(end,0);
+ return false;
+}
 bool peerAuthorized(NimBLEConnInfo& c) {
  return scble::authorized(c.isEncrypted(),c.isAuthenticated(),c.isBonded(),ble_hs_cfg.sm_sc_only) && c.getSecKeySize()==16;
 }
@@ -151,7 +160,7 @@ class ServerCallbacks:public NimBLEServerCallbacks {
  uint32_t onPassKeyDisplay() override {
   if(!windowOpen()) { disconnect();return esp_random()%1000000; }
   admittedPairing=true; // Lets this pairing replace a bond even if the window expires.
-  uint32_t code=esp_random()%1000000;passkey=code;passkeyUntil=millis()+30000;return code;
+  uint32_t code=esp_random()%1000000;passkey=code;uint32_t end=millis()+30000;passkeyUntil=end?end:1;return code;
  }
  void onConfirmPassKey(NimBLEConnInfo& c,uint32_t) override { NimBLEDevice::injectConfirmPasskey(c,false); }
  void onAuthenticationComplete(NimBLEConnInfo& c) override {
@@ -161,7 +170,7 @@ class ServerCallbacks:public NimBLEServerCallbacks {
    rejectPeer(c,"authentication");return;
   }
   if(!beginSession(c)) return;
-  secure=true;passkeyUntil=0;windowUntil=0;
+  secure=true;passkeyUntil=0;windowUntil=0;hasBonds=true;
   recordBondUse(c);
   Serial.printf("[BLE] Phone authenticated handle=%u interval_us=%u latency=%u timeout_ms=%u mtu=%u\n",
    unsigned(c.getConnHandle()),unsigned(c.getConnInterval())*1250,unsigned(c.getConnLatency()),
@@ -290,6 +299,94 @@ void execute(JsonDocument& in,JsonDocument& out) {
  } else if(!strcmp(op,"bonds.reset")) { out["error"]="physical_action_required"; }
  else out["error"]="unsupported_operation";
 }
+bool hasStoredBondsInNvs() {
+ nvs_handle_t handle=0;
+ esp_err_t err=nvs_open("nimble_bond",NVS_READONLY,&handle);
+ if(err==ESP_ERR_NVS_NOT_FOUND) return false;
+ if(err!=ESP_OK) return true; // Fail open on unexpected NVS errors so bonded users keep BLE access.
+ bool found=false;
+ char key[16];
+ for(unsigned i=1;i<=scble::MaxBonds;++i) {
+  size_t len=0;
+  snprintf(key,sizeof(key),"our_sec_%u",i);
+  if(nvs_get_blob(handle,key,nullptr,&len)==ESP_OK && len>0) {found=true;break;}
+ }
+ nvs_close(handle);
+ return found;
+}
+void clearBondOrder() {
+ bondOrder=scble::BondOrder();
+ DisplayFlashGuard display_guard;
+ Preferences p;if(p.begin("scble_bonds",false)) {p.clear();p.end();}
+}
+void syncSleepIfBtIdle() {
+ if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_IDLE) wifi_sync_sleep(false);
+}
+bool ble_stop(bool toSuspended) {
+ if(!enabled) return true;
+ disconnect();NimBLEDevice::stopAdvertising();
+ bool ok=NimBLEDevice::deinit(true);
+ // deinit(true) deletes m_pServer/characteristics even if controller stop fails.
+ server=nullptr;tx=nullptr;connection=BLE_HS_CONN_HANDLE_NONE;secure=false;admittedPairing=false;passkeyUntil=0;
+ lastBondCheckMs=0;
+ if(mutex) {Guard g;clearMailbox();}
+ if(!ok) {
+  enabled=NimBLEDevice::isInitialized();
+  if(!enabled) { suspended=toSuspended;dormant=!toSuspended;syncSleepIfBtIdle(); }
+  return !enabled;
+ }
+ enabled=false;suspended=toSuspended;dormant=!toSuspended;
+ syncSleepIfBtIdle();
+ return true;
+}
+bool ble_start() {
+ if(enabled) return true;
+ if(!wifi_sync_sleep(true)) {
+  Serial.println("[BLE] Wi-Fi sleep sync failed; skipping BLE start");
+  return false;
+ }
+ admittedPairing=false;
+ auto failStart=[&](bool doDeinit) {
+  if(doDeinit) NimBLEDevice::deinit(true);
+  server=nullptr;tx=nullptr;enabled=false;
+  syncSleepIfBtIdle();
+  return false;
+ };
+ if(!NimBLEDevice::init(name)) {
+  Serial.println("[BLE] Unavailable; normal clock operation continues");
+  return failStart(false);
+ }
+ NimBLEDevice::setDeviceCallbacks(&deviceCallbacks);
+ if(config_bond_reset_pending() && NimBLEDevice::deleteAllBonds()) {
+  clearBondOrder();
+  config_bond_reset_finished();
+ }
+ hasBonds=NimBLEDevice::getNumBonds()>0;
+ uint32_t now=millis();lastBondCheckMs=now?now:1;
+ NimBLEDevice::setSecurityAuth(true,true,true);ble_hs_cfg.sm_sc_only=1;
+ NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID);
+ NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID);
+ NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);NimBLEDevice::setMTU(185);
+ server=NimBLEDevice::createServer();if(!server) return failStart(true);
+ server->setCallbacks(&serverCallbacks,false);server->advertiseOnDisconnect(false);
+ auto* service=server->createService(scble::Service);
+ if(!service) return failStart(true);
+ auto* rx=service->createCharacteristic(scble::Request,NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC|NIMBLE_PROPERTY::WRITE_AUTHEN,scble::MaxPacket);
+ tx=service->createCharacteristic(scble::Response,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|NIMBLE_PROPERTY::READ_AUTHEN,scble::MaxPacket);
+ if(!service || !rx || !tx) return failStart(true);
+ rx->setCallbacks(&characteristics);tx->setCallbacks(&characteristics);
+ if(!server->start()) return failStart(true);
+ auto* adv=NimBLEDevice::getAdvertising();
+ if(!scble::configure_advertisement(*adv,scble::Service,name)) {
+  Serial.println("[BLE] Advertisement unavailable; normal clock operation continues");
+  return failStart(true);
+ }
+ Serial.printf("[BLE MEM] free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+ enabled=true;suspended=false;dormant=false;
+ if(!config_has_wifi() && !hasBonds.load()) ble_pairing_window();
+ adv->start();
+ return true;
+}
 }
 // Called by the patched NimBLE server (scripts/patch_nimble.py) before it would
 // delete a bonded peer's keys for a new pairing. Only the owner's physical
@@ -307,36 +404,34 @@ void ble_init() {
  if(!mutex) {mutex=xSemaphoreCreateMutexStatic(&storage);bootID=esp_random();}
  snprintf(identity,sizeof(identity),"%012llX",ESP.getEfuseMac());scble::discovery_name(name,sizeof(name),identity);
  loadBondOrder();admittedPairing=false; // Before the NimBLE host task can call back.
- if(!NimBLEDevice::init(name)) { Serial.println("[BLE] Unavailable; normal clock operation continues");return; }
- NimBLEDevice::setDeviceCallbacks(&deviceCallbacks);
- if(config_bond_reset_pending() && NimBLEDevice::deleteAllBonds()) config_bond_reset_finished();
- NimBLEDevice::setSecurityAuth(true,true,true);ble_hs_cfg.sm_sc_only=1;
- NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID);
- NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID);
- NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);NimBLEDevice::setMTU(185);
- server=NimBLEDevice::createServer();if(!server) { NimBLEDevice::deinit(true);return; }
- server->setCallbacks(&serverCallbacks,false);server->advertiseOnDisconnect(false);
- auto* service=server->createService(scble::Service);
- if(!service) { NimBLEDevice::deinit(true);server=nullptr;return; }
- auto* rx=service->createCharacteristic(scble::Request,NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC|NIMBLE_PROPERTY::WRITE_AUTHEN,scble::MaxPacket);
- tx=service->createCharacteristic(scble::Response,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|NIMBLE_PROPERTY::READ_AUTHEN,scble::MaxPacket);
- if(!service || !rx || !tx) { NimBLEDevice::deinit(true);server=nullptr;return; }
- rx->setCallbacks(&characteristics);tx->setCallbacks(&characteristics);if(!server->start()) {NimBLEDevice::deinit(true);server=nullptr;return;}
- auto* adv=NimBLEDevice::getAdvertising();
- if(!scble::configure_advertisement(*adv,scble::Service,name)) {
-  Serial.println("[BLE] Advertisement unavailable; normal clock operation continues");
-  NimBLEDevice::deinit(true);server=nullptr;tx=nullptr;return;
+ hasBonds=hasStoredBondsInNvs();
+ switch(ble_boot_mode(config_has_wifi(),hasBonds.load(),config_bond_reset_pending(),wifi_is_connected())) {
+  case BleBootMode::StandbyDormant:
+   enabled=false;suspended=false;dormant=true;
+   wifi_sync_sleep(false);
+   Serial.println("[BLE] Standby (Wi-Fi configured, 0 bonds); hold middle button 3s to pair");
+   return;
+  case BleBootMode::WaitForWifi:
+   enabled=false;suspended=true;dormant=false;
+   wifi_sync_sleep(false);
+   Serial.println("[BLE] Deferred start until Wi-Fi connects (bonded clock)");
+   return;
+  case BleBootMode::StartActive:
+   if(ble_start() &&
+      ble_active_action(config_has_wifi(),hasBonds.load(),wifi_is_connected(),false,windowOpen(),false,false,false)==BleActiveAction::EnterDormant) {
+    ble_stop(false);
+    Serial.println("[BLE] Standby (Wi-Fi configured, 0 bonds); hold middle button 3s to pair");
+   }
+   return;
  }
- Serial.printf("[BLE MEM] free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
- enabled=true;if(!config_has_wifi() && NimBLEDevice::getNumBonds()==0) ble_pairing_window();adv->start();
 }
-void ble_pairing_window() { if(enabled || suspended) windowUntil=millis()+120000; }
+void ble_pairing_window() { if(enabled || suspended || dormant) { uint32_t end=millis()+120000; windowUntil=end?end:1; } }
 bool ble_is_connected() { return connection!=BLE_HS_CONN_HANDLE_NONE; }
-void ble_identify() { identifyUntil=millis()+3000; buzzer_beep(2,2400,100); }
+bool ble_is_active() { return enabled; }
+bool ble_is_pairing_open() { return windowOpen(); }
+void ble_identify() { uint32_t end=millis()+3000; identifyUntil=end?end:1; buzzer_beep(2,2400,100); }
 void ble_suspend_for_ota() {
- if(!enabled) return;
- disconnect();NimBLEDevice::stopAdvertising();
- if(NimBLEDevice::deinit(true)) {enabled=false;suspended=true;server=nullptr;tx=nullptr;connection=BLE_HS_CONN_HANDLE_NONE;secure=false;}
+ ble_stop(true);
 }
 bool ble_acquire_network() {
  if(networkLease) return false;
@@ -360,22 +455,68 @@ void ble_release_network() {
 #if SUGARCLOCK_BLE_COEXIST_TEST
  Serial.printf("[BLE TEST] Network end connected=%d free=%u largest=%u\n",int(ble_is_connected()),ESP.getFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 #endif
- networkReleasedAt=millis();networkLease=false;
+ uint32_t now=millis();networkReleasedAt=now?now:1;networkLease=false;
 }
 bool ble_network_is_busy() {return networkLease;}
 bool ble_network_batch_window() {
- return suspended && !enabled && !networkLease && millis()-networkReleasedAt<1500;
+ uint32_t released=networkReleasedAt.load();
+ return suspended && !enabled && !networkLease && released!=0 && uint32_t(millis()-released)<1500;
 }
 void ble_loop() {
 #if SUGARCLOCK_BLE_COEXIST_TEST
  uint32_t failures=failedAllocations.exchange(0);
  if(failures) Serial.printf("[BLE TEST] Allocation failures=%u last_size=%u caps=%u\n",failures,failedAllocationSize.load(),failedAllocationCaps.load());
 #endif
- if(suspended && !ota_is_busy() && !networkLease && millis()-networkReleasedAt>=1500) {ble_init();if(enabled) suspended=false;else networkReleasedAt=millis();}
- if(!enabled) return;
- // Keep pairing open continuously on unconfigured clocks until Wi-Fi or a phone bond is saved.
- if(!config_has_wifi() && NimBLEDevice::getNumBonds()==0 && !ble_is_connected() && !windowOpen()) ble_pairing_window();
  uint32_t now=millis();
+ if(!enabled) {
+  if(startRetryAt && int32_t(now-startRetryAt)>=0) startRetryAt=0;
+  uint32_t released=networkReleasedAt.load();
+  if(released && uint32_t(now-released)>=1500) {
+   networkReleasedAt.compare_exchange_strong(released,0);
+   released=0;
+  }
+  bool retryReady=(startRetryAt==0);
+  bool batchReady=(!suspended || released==0);
+  bool cooldownReady=retryReady && batchReady;
+  switch(ble_inactive_action(suspended,dormant,config_has_wifi(),hasBonds.load(),wifi_is_connected(),windowOpen(),ota_is_busy(),networkLease.load(),cooldownReady)) {
+   case BleInactiveAction::EnterDormant:
+    suspended=false;dormant=true;startRetryAt=0;
+    wifi_sync_sleep(false);
+    Serial.println("[BLE] Standby (Wi-Fi configured, 0 bonds)");
+    return;
+   case BleInactiveAction::StartBle: {
+    if(ble_start()) {
+     startRetryAt=0;
+     if(released) networkReleasedAt.compare_exchange_strong(released,0);
+    } else {
+     uint32_t retry=now+1500;startRetryAt=retry?retry:1;
+    }
+    break;
+   }
+   case BleInactiveAction::StayInactive:
+    return;
+  }
+  if(!enabled) return;
+ }
+ if(lastBondCheckMs==0 || uint32_t(now-lastBondCheckMs)>=1000) {
+  lastBondCheckMs=now?now:1;
+  hasBonds=NimBLEDevice::getNumBonds()>0;
+ }
+ bool transfer=false;
+ if(mutex) {Guard g;transfer=queued || working || receiver.used || responsePending;}
+ switch(ble_active_action(config_has_wifi(),hasBonds.load(),wifi_is_connected(),ble_is_connected(),windowOpen(),admittedPairing.load(),transfer,networkLease.load())) {
+  case BleActiveAction::EnterDormant:
+   if(ble_stop(false)) { Serial.println("[BLE] Standby (Wi-Fi configured, 0 bonds)"); return; }
+   break;
+  case BleActiveAction::SuspendForWifi:
+   if(ble_stop(true)) { Serial.println("[BLE] Suspended while Wi-Fi is disconnected"); return; }
+   break;
+  case BleActiveAction::StayActive:
+   break;
+ }
+ // Keep pairing open continuously on unconfigured clocks until Wi-Fi or a phone bond is saved.
+ if(!config_has_wifi() && !hasBonds.load() && !ble_is_connected() && !windowOpen()) ble_pairing_window();
+ now=millis();
  if(ble_is_connected() && ((!secure && now-connectedAt>45000) || now-lastActivity>60000 || now-connectedAt>600000)) disconnect();
  if(!ble_is_connected()) {
   if(tx && tx->getValue().size()) tx->setValue("");
@@ -399,7 +540,7 @@ void ble_loop() {
  memset(work,0,sizeof(work));
 }
 void ble_render() {
- if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
+ if((!enabled && !suspended && !dormant) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
  // Urgent lows still preempt pairing, while urgent highs allow pairing and passkey display.
  // Match the engine's freshness rules so a stale urgent low cannot hide pairing.
  if(engine_urgent_low_active()) return;
@@ -412,13 +553,17 @@ void ble_render() {
     if(hexGlyphs[v] & (1 << (14-y*3-x))) display_draw_pixel(4+d*4+x,1+y,col);
   }
  };
- uint32_t until=passkeyUntil;
- if(enabled && until && int32_t(until-millis())>0) {
+ uint32_t now=millis();
+ uint32_t until=passkeyUntil.load();
+ if(until && int32_t(until-now)<=0) { passkeyUntil.compare_exchange_strong(until,0); until=0; }
+ uint32_t idUntil=identifyUntil.load();
+ if(idUntil && int32_t(idUntil-now)<=0) { identifyUntil.compare_exchange_strong(idUntil,0); idUntil=0; }
+ if(enabled && until) {
   // Six 3x5 digits fit in 24 pixels; no scrolling or truncation of the pairing code.
   char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));display_clear();display_set_transition_level(255);
   drawHex6(code,display_color(0,220,220));
   display_show();
- } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
+ } else if(idUntil) {
   display_clear();display_set_transition_level(255);
   display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();

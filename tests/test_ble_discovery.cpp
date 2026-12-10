@@ -1,5 +1,6 @@
 #include "ble_discovery.h"
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <string>
 // Model legacy advertisement budgets and NimBLE's name destination selection.
@@ -18,7 +19,7 @@ struct Advertisement {
   payload+=strlen(value)+2;advertisedName=value;return true;
  }
 };
-static bool enabled=true,suspended=false;
+static bool enabled=true,suspended=false,dormant=false;
 static unsigned now=1000,windowUntil=0;
 unsigned millis() {return now;}
 #include "ble_admission.inc"
@@ -35,6 +36,13 @@ int main() {
  // A physical gesture during a network pause must survive radio reinitialization.
  enabled=false;suspended=true;now=2000;ble_pairing_window();
  assert(windowUntil==122000);
- suspended=false;now=3000;ble_pairing_window();
- assert(windowUntil==122000);
+ // A physical gesture while dormant on a configured 0-bond clock wakes BLE on demand.
+ suspended=false;dormant=true;now=2500;ble_pairing_window();
+ assert(windowUntil==122500);
+ // Unavailable BLE (never initialized) ignores pairing gestures.
+ dormant=false;now=3000;ble_pairing_window();
+ assert(windowUntil==122500);
+ // Deadline wrapping to 0 clamps to 1 so 0 remains the "closed" sentinel.
+ enabled=true;now=0u-120000u;ble_pairing_window();
+ assert(windowUntil==1);
 }
