@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include "ble_memory_policy.h"
@@ -15,7 +16,8 @@ bool queued=false,working=false,responsePending=false;
 void* mutex=nullptr;
 struct Guard {};
 struct {unsigned used=0;} receiver;
-uint32_t lastActivity=1000,connectedAt=1000,networkWaitingSince=0,networkReleasedAt=0;
+uint32_t lastActivity=1000,connectedAt=1000,networkWaitingSince=0;
+std::atomic<uint32_t> networkReleasedAt{0};
 unsigned suspensions=0;
 bool ble_is_connected() {return connected;}
 void ble_suspend_for_ota() {++suspensions;enabled=false;connected=false;suspended=true;}
@@ -40,4 +42,17 @@ int main() {
  assert(ble_acquire_network());assert(responsePending);
  assert(enabled==bool(SUGARCLOCK_BLE_COEXIST_TEST));
  ble_release_network();assert(!networkLease);
+
+ // Dormant BLE (configured clock, 0 bonds): leases still serialize network
+ // workers without invoking BLE suspend or activating the batch window.
+ enabled=false;suspended=false;connected=false;responsePending=false;
+ unsigned beforeSuspensions=suspensions;
+ assert(ble_acquire_network());
+ assert(networkLease);
+ assert(!ble_acquire_network());
+ assert(suspensions==beforeSuspensions);
+ assert(!enabled && !suspended);
+ ble_release_network();
+ assert(!networkLease);
+ assert(!ble_network_batch_window());
 }
