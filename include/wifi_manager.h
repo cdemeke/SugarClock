@@ -63,6 +63,11 @@ void wifi_init();
 // Non-blocking WiFi loop - handles connection/reconnection, the setup AP and trials
 void wifi_loop();
 
+// Synchronize Wi-Fi modem sleep with Bluetooth controller state.
+// ESP-IDF requires modem sleep while BT is active; disable it when BT is off.
+// Returns true if the requested sleep mode is active (or safely deferred while Wi-Fi is off).
+bool wifi_sync_sleep(bool ble_active);
+
 // Check if currently connected
 bool wifi_is_connected();
 
