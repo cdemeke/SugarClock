@@ -121,7 +121,9 @@ struct BloodSugarView: View {
         let value = useMMOL ? String(format: "%.1f", Double(g) / 18) : "\(g)"
         var change: String?
         if model.draftBool("show_delta", fallback: false),
-           model.status["delta_valid"] as? Bool == true, let delta = model.status["delta"] as? Int {
+           model.status["delta_valid"] as? Bool == true,
+           let delta = model.status["delta"] as? Int,
+           (1...999).contains(g), abs(delta) <= 999 {
             change = useMMOL ? String(format: "%+.1f", Double(delta) / 18) : String(format: "%+d", delta)
         }
         return .glucose(value, model.status["trend"] as? String, change)

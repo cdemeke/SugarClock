@@ -186,7 +186,7 @@ fun BloodSugarScreen(
         val g = glucoseVal!!
         val value = if (useMMOL) String.format(Locale.US, "%.1f", g / 18.0) else "$g"
         val delta = state.status["delta"].asIntOrNull()
-        val change = if (state.draftBool("show_delta", false) && state.status["delta_valid"] == true && delta != null) {
+        val change = if (state.draftBool("show_delta", false) && state.status["delta_valid"] == true && delta != null && g in 1..999 && delta in -999..999) {
             if (useMMOL) String.format(Locale.US, "%+.1f", delta / 18.0) else String.format(Locale.US, "%+d", delta)
         } else null
         LedSegment.Glucose(value, state.status["trend"] as? String, change)

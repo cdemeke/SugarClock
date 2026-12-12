@@ -63,9 +63,14 @@ const directions = {
 };
 function readingText(g) {
   const format = (n) => g.mmol ? (n / 18).toFixed(1) : String(n);
-  const value = format(Math.round(clampNumber(g.value, 112)));
-  const delta = Number.isFinite(g.delta) && Math.abs(g.delta) <= 999 && g.showDelta !== false
-    ? (g.delta >= 0 ? "+" : "") + format(Math.round(g.delta)) : "";
+  const roundedValue = Math.round(clampNumber(g.value, 112));
+  const value = format(roundedValue);
+  const roundedDelta = Number.isFinite(g.delta) ? Math.round(g.delta) : NaN;
+  const delta =
+    roundedValue >= 1 && roundedValue <= 999 &&
+    Number.isFinite(roundedDelta) && Math.abs(roundedDelta) <= 999 &&
+    g.showDelta !== false
+      ? (roundedDelta >= 0 ? "+" : "") + format(roundedDelta) : "";
   return { value, delta };
 }
 const clampNumber = (value, fallback = 0) =>
@@ -135,8 +140,11 @@ export function renderFrame(state, now = Date.now()) {
     const columns = [];
     const append = (str, font) => {
       for (const c of str) {
-        if (c === "." && font !== "large") columns[columns.length - 1] = font === "small" ? 64 : 128;
-        else columns.push(...glucoseColumns[font + c], 0);
+        if (c === "." && font !== "large") {
+          if (columns.length > 0) columns[columns.length - 1] = font === "small" ? 64 : 128;
+        } else if (glucoseColumns[font + c]) {
+          columns.push(...glucoseColumns[font + c], 0);
+        }
       }
     };
     append(value, !delta ? "large" : tight ? "narrow" : "tall");

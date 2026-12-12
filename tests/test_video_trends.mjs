@@ -30,4 +30,8 @@ test('a missing delta keeps large digits, a real zero is signed, and stale frame
   assert.notDeepEqual(frame({}), frame({delta: 0}));
   assert.deepEqual(frame({delta: -50, age: 8}), frame({delta: -50}).map(c => c && '#390e3b'));
   assert.deepEqual(frame({valid: false, delta: 4}), frame({valid: false, delta: -50}));
+  assert.deepEqual(frame({delta: -0.1}), frame({delta: 0}));
+  assert.deepEqual(frame({delta: 1000}), frame({}));
+  assert.deepEqual(frame({value: 1000, delta: -50}), frame({value: 1000}));
+  assert.doesNotThrow(() => frame({value: -5, delta: -50}));
 });
