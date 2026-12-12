@@ -102,8 +102,11 @@ int display_draw_glucose(int value, uint16_t color, bool) {
 uint16_t display_color(uint8_t r, uint8_t g, uint8_t b) {
     return ((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3);
 }
-void display_draw_glucose_delta(int, int, uint16_t color, bool) { trend_color = color; }
-void glucose_render_delta_flash(int, uint16_t, bool) { ++delta_frames; }
+void glucose_draw_reading(const GlucoseReading& r, const AppConfig& config, uint16_t color) {
+    drawn_glucose = r.glucose;
+    drawn_color = trend_color = color;
+    if (config.show_delta && r.delta_valid && r.delta == -5) ++delta_frames;
+}
 void glucose_render_stale(const GlucoseReading&, const AppConfig&, uint8_t) {}
 
 static void tick(unsigned long elapsed = 50) { now_ms += elapsed; engine_loop(); }
@@ -114,7 +117,7 @@ static void assert_low_frame() {
     assert(engine_get_state() == STATE_GLUCOSE_DISPLAY);
     assert(drawn_glucose == reading.glucose);
     assert(frame_level == 255);
-    assert(delta_frames == 0);
+    assert(delta_frames == 1);
 }
 
 int main() {
@@ -125,6 +128,7 @@ int main() {
     cfg.ambient_enabled = true; cfg.sysmon_enabled = true; cfg.countdown_enabled = true;
     cfg.notify_enabled = true; cfg.show_delta = true; cfg.default_mode = 1;
     cfg.color_low = 0xFFAA00; cfg.color_stale = 0x808080;
+    reading.delta_valid = true; reading.delta = -5;
     reading.valid = true; reading.glucose = 75; reading.force_mode = -1;
     engine_init(); tick(6000); settle();
     // Off by default: low readings don't change normal screen selection.
@@ -134,10 +138,8 @@ int main() {
 
     cfg.glucose_only_when_low = true;
     cfg.auto_cycle_enabled = true;
-    // Enter during a partially completed fade and delta flash.
+    // Enter during a partial fade. The change must stay alongside the low.
     transition_phase = TRANSITION_FADE_OUT; transition_level = 80;
-    delta_flash_active = true; delta_flash_start_ms = now_ms;
-    last_seen_glucose = 100;
     engine_force_state(STATE_WEATHER_DISPLAY);
     reading.force_mode = STATE_AMBIENT_CREATURE_DISPLAY;
     strcpy(reading.message, "hello");
@@ -292,7 +294,7 @@ int main() {
     for (int provider : {0, 1}) {
         cfg.data_source = provider;
         for (unsigned long age : {300000UL, 360000UL, 419999UL, 420000UL, 420001UL, 600000UL}) {
-            age_ms = age; delta_flash_active = false; last_seen_glucose = 112;
+            age_ms = age;
             render_state(STATE_GLUCOSE_DISPLAY);
             assert(drawn_glucose == 112);
             assert(drawn_color == (age > 420000UL ? gray : green));
@@ -301,10 +303,9 @@ int main() {
             render_state(STATE_TREND_DISPLAY);
             assert(trend_color == drawn_color);
         }
-        delta_flash_active = true; delta_flash_start_ms = now_ms;
         delta_frames = 0; age_ms = 420001;
         render_state(STATE_GLUCOSE_DISPLAY);
-        assert(!delta_flash_active && delta_frames == 0 && drawn_glucose == 112);
+        assert(delta_frames == 1 && drawn_glucose == 112);
         age_ms = 0; render_state(STATE_GLUCOSE_DISPLAY);
         assert(drawn_color == green && trend_color == green);
     }

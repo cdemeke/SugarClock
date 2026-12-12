@@ -21,3 +21,17 @@ test('all seven demo arrows match the firmware bitmap and placement', () => {
     }
   }
 });
+
+test('a missing delta keeps large digits, a real zero is signed, and stale frames keep all pixels', () => {
+  const frame = patch => renderFrame({mode: 'glucose', glucose: {
+    value: 150, trend: 'down', status: 'range', ...patch,
+  }});
+  assert.deepEqual(frame({}), frame({delta: -50, showDelta: false}));
+  assert.notDeepEqual(frame({}), frame({delta: 0}));
+  assert.deepEqual(frame({delta: -50, age: 8}), frame({delta: -50}).map(c => c && '#390e3b'));
+  assert.deepEqual(frame({valid: false, delta: 4}), frame({valid: false, delta: -50}));
+  assert.deepEqual(frame({delta: -0.1}), frame({delta: 0}));
+  assert.deepEqual(frame({delta: 1000}), frame({}));
+  assert.deepEqual(frame({value: 1000, delta: -50}), frame({value: 1000}));
+  assert.doesNotThrow(() => frame({value: -5, delta: -50}));
+});

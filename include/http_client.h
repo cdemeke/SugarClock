@@ -16,6 +16,8 @@ struct GlucoseReading {
     // with unsigned subtraction: millis() - received_at_ms, never by ordering.
     unsigned long received_at_ms;
     bool valid;                 // true if successfully parsed
+    int delta;                  // published atomically with this reading
+    bool delta_valid;           // two distinct samples, including a real +0
 };
 
 // History entry for graph

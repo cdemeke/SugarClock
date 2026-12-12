@@ -88,28 +88,27 @@ class LiveDisplayPoller(
 
     fun loadSamplePreviewFrame() {
         val frame = ByteArray(BYTE_COUNT)
-        val glyphs = mapOf(
-            '1' to intArrayOf(0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111),
-            '8' to intArrayOf(0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110),
+        // Firmware fixture: 150 ↓ -50 mg/dL.
+        val rows = listOf(
+            "..#..####..##....#..............",
+            ".##..#....#..#...#.......###.###",
+            "..#..#....#..#...#.......#...#.#",
+            "..#..###..#..#...#...###.##..#.#",
+            "..#.....#.#..#.#.#.#.......#.#.#",
+            "..#.....#.#..#..###......##..###",
+            ".###.###...##....#..............",
+            "................................",
         )
-        fun plot(x: Int, y: Int, r: Int, g: Int, b: Int) {
-            if (x !in 0 until COLUMNS || y !in 0 until ROWS) return
-            val i = (y * COLUMNS + x) * 3
-            frame[i] = r.toByte()
-            frame[i + 1] = g.toByte()
-            frame[i + 2] = b.toByte()
-        }
-        val r = 108; val g = 247; val b = 160
-        for ((ch, ox, w) in listOf(Triple('1', 5, 3), Triple('1', 10, 3), Triple('8', 15, 5))) {
-            val rows = glyphs[ch] ?: continue
-            rows.forEachIndexed { dy, bits ->
-                for (dx in 0 until w) {
-                    if ((bits and (1 shl (w - 1 - dx))) != 0) plot(ox + dx, dy, r, g, b)
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, pixel ->
+                if (pixel == '#') {
+                    val i = (y * COLUMNS + x) * 3
+                    frame[i] = 52
+                    frame[i + 1] = 168.toByte()
+                    frame[i + 2] = 83
                 }
             }
         }
-        for (x in 22..26) plot(x, 3, r, g, b)
-        plot(24, 1, r, g, b); plot(25, 2, r, g, b); plot(25, 4, r, g, b); plot(24, 5, r, g, b)
         _state.value = LiveDisplayState(rgb = frame, hasFrame = true, modeName = "Blood Sugar", live = true)
     }
 

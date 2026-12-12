@@ -182,11 +182,15 @@ fun BloodSugarScreen(
     }
     val glucoseVal = state.status["glucose"].asIntOrNull()
     val hasReading = state.status["data_received"] != false && glucoseVal != null && glucoseVal > 0
-    val liveReadingText = if (hasReading) {
+    val readingPreview = if (hasReading) {
         val g = glucoseVal!!
-        val v = if (useMMOL) String.format(Locale.US, "%.1f", g / 18.0) else "$g"
-        "$v >"
-    } else "---"
+        val value = if (useMMOL) String.format(Locale.US, "%.1f", g / 18.0) else "$g"
+        val delta = state.status["delta"].asIntOrNull()
+        val change = if (state.draftBool("show_delta", false) && state.status["delta_valid"] == true && delta != null && g in 1..999 && delta in -999..999) {
+            if (useMMOL) String.format(Locale.US, "%+.1f", delta / 18.0) else String.format(Locale.US, "%+d", delta)
+        } else null
+        LedSegment.Glucose(value, state.status["trend"] as? String, change)
+    } else LedSegment.Text("---")
 
     val statusSubtitle = when {
         !enabled -> "Off. Alarms are paused too."
@@ -217,7 +221,7 @@ fun BloodSugarScreen(
         onBack = onBack,
         heroArt = {
             PixelMatrixPreview(
-                text = liveReadingText,
+                segments = listOf(readingPreview),
                 tone = LedTone.ON,
                 dim = !enabled || !hasReading,
                 modifier = Modifier.width(244.dp),
@@ -337,7 +341,7 @@ fun BloodSugarScreen(
                         )
                     }
                     SugarGroup {
-                        SugarListRow(icon = Icons.Rounded.NorthEast, title = "Show change (delta)") {
+                        SugarListRow(icon = Icons.Rounded.NorthEast, title = "Show change beside glucose") {
                             SugarSwitch(
                                 checked = state.draftBool("show_delta", false),
                                 onCheckedChange = { coordinator.updateDraftBool(it, "show_delta") },

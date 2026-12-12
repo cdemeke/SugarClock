@@ -77,6 +77,7 @@ enum class LedTone(val color: Color) {
 
 sealed interface LedSegment {
     data class Text(val value: String, val tone: LedTone? = null) : LedSegment
+    data class Glucose(val value: String, val trend: String?, val delta: String?) : LedSegment
     data object Sun : LedSegment
     data class Pet(val artwork: PixelPetArtwork, val frame: Int? = null) : LedSegment
     data class Bar(val percent: Int, val tone: LedTone = LedTone.ON) : LedSegment
@@ -235,6 +236,32 @@ private fun buildLedColumns(segments: List<LedSegment>, defaultTone: LedTone): L
                         }
                         if (i < seg.value.length - 1) gap()
                     }
+                }
+            }
+            is LedSegment.Glucose -> {
+                val tight = seg.value.count { it.isDigit() } == 3 && seg.delta?.count { it.isDigit() } == 3
+                val masks = CompanionSpec.glucoseColumns
+                fun column(mask: Int) {
+                    cols.add(Array<Color?>(8) { if ((mask and (1 shl it)) != 0) defaultTone.color else null })
+                }
+                fun append(text: String, font: String) {
+                    for (ch in text) {
+                        if (ch == '.' && font != "large") {
+                            cols.last()[if (font == "small") 6 else 7] = defaultTone.color
+                        } else {
+                            masks[font + ch]?.forEach(::column)
+                            gap()
+                        }
+                    }
+                }
+                append(seg.value, if (seg.delta == null) "large" else if (tight) "narrow" else "tall")
+                if (seg.delta == null) gap()
+                val arrow = masks[(if (tight) "tight" else "") + seg.trend]
+                (arrow ?: if (seg.delta == null) List(5) { 0 } else emptyList()).forEach(::column)
+                if (seg.delta != null) {
+                    gap()
+                    append(seg.delta, "small")
+                    cols.removeAt(cols.lastIndex)
                 }
             }
             LedSegment.Sun -> {
@@ -533,6 +560,12 @@ private fun FallbackMatrixPlaceholder(
                     val arrow = FriendlyLabels.trendArrow(state.status["trend"] as? String)
                     if (arrow.isNotEmpty()) {
                         Text(text = arrow, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = fg)
+                    }
+                    val delta = state.status["delta"].asIntOrNull()
+                    if (state.settings["show_delta"] == true && state.status["delta_valid"] == true && delta != null) {
+                        val change = if (useMMOL) String.format(Locale.US, "%+.1f", delta / 18.0)
+                                     else String.format(Locale.US, "%+d", delta)
+                        Text(text = change, fontSize = 18.sp, fontFamily = FontFamily.Monospace, color = fg)
                     }
                 }
                 if (!isFreshLive) {

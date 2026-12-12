@@ -12,7 +12,7 @@ Open http://127.0.0.1:8765/demo/ in a current browser. Serve over HTTP; JavaScri
 
 ## Recording walkthrough
 
-1. Start on glucose; try the three presets and switch Dexcom to Libre for a brief identifier.
+1. Start on glucose. Enter 150 for the reading and -50 for the change, then select the down arrow. Both inputs use mg/dL. Switch the display to mmol/L to see `8.3 ↓ -2.8`. The three presets also set the change. Switching Dexcom to Libre briefly shows the provider name.
 2. Select Pixel companion. Try each of the seven pets, greeting, and nap. High/Low replaces the pet with the glucose number; In Range restores it.
 3. Select Weather and try all ten firmware visuals: clear, partly cloudy, cloudy, drizzle, rain, sleet, snow, thunderstorm, tornado, and the static cloud fallback, plus °F/°C conversion.
 4. Choose included displays under Display rotation. Extra services includes all three timers. Enable auto-cycle at three or five seconds, or use Next.
