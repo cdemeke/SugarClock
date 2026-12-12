@@ -1,3 +1,4 @@
+import { glucoseColumns } from "./glucose-columns.js";
 import { renderCompanionFrame } from "./companion-renderer.js";
 import { renderWeather, WEATHER_CONDITIONS } from "./weather-renderer.js";
 /** Virtual 32×8 LED renderer. Weather and companions follow the production renderers. */
@@ -56,23 +57,17 @@ const FONT = {
   "°": [6, 9, 9, 6, 0],
   "!": [0, 0, 95, 0, 0],
 };
-const ARROWS = {
-  flat: [".....", "..X..", "...X.", "XXXXX", "...X.", "..X..", "....."],
-  up: ["..X..", ".XXX.", "X.X.X", "..X..", "..X..", "..X..", "..X.."],
-  down: ["..X..", "..X..", "..X..", "..X..", "X.X.X", ".XXX.", "..X.."],
-  "up-right": ["XXXXX", "...XX", "..X.X", ".X..X", "X...X", ".....", "....."],
-  "down-right": [".....", ".....", "X...X", ".X..X", "..X.X", "...XX", "XXXXX"],
-  "double-up": [".X.X.", "XXXXX", ".X.X.", ".X.X.", ".X.X.", ".X.X.", ".X.X."],
-  "double-down": [
-    ".X.X.",
-    ".X.X.",
-    ".X.X.",
-    ".X.X.",
-    ".X.X.",
-    "XXXXX",
-    ".X.X.",
-  ],
+const directions = {
+  "double-up": "RisingFast", up: "Rising", "up-right": "FortyFiveUp", flat: "Flat",
+  "down-right": "FortyFiveDown", down: "Falling", "double-down": "FallingFast",
 };
+function readingText(g) {
+  const format = (n) => g.mmol ? (n / 18).toFixed(1) : String(n);
+  const value = format(Math.round(clampNumber(g.value, 112)));
+  const delta = Number.isFinite(g.delta) && Math.abs(g.delta) <= 999 && g.showDelta !== false
+    ? (g.delta >= 0 ? "+" : "") + format(Math.round(g.delta)) : "";
+  return { value, delta };
+}
 const clampNumber = (value, fallback = 0) =>
   Number.isFinite(Number(value)) ? Number(value) : fallback;
 export function formatDuration(ms, roundUp = false) {
@@ -130,19 +125,33 @@ export function renderFrame(state, now = Date.now()) {
     text(value, -shift, 0, color);
     text(value, width + 12 - shift, 0, color);
   };
-  const sprite = (rows, x, y, color) =>
-    rows.forEach((row, dy) =>
-      [...row].forEach((key, dx) => {
-        if (key !== "." && key !== "0") put(x + dx, y + dy, color);
-      }),
-    );
   const glucose = () => {
     const g = state.glucose || {};
-    const color = g.status === "range" ? "#34a853" : "#fbbc04";
-    const value = String(Math.round(clampNumber(g.value, 112)));
-    const x = Math.floor((32 - value.length * 6 - 6) / 2);
-    text(value, x, 0, color);
-    sprite(ARROWS[g.trend] || ARROWS.flat, x + value.length * 6 + 1, 0, color);
+    const color = g.age > 7 ? "#390e3b" : g.value < 70 || g.value > 250
+      ? "#ea4335" : g.status === "range" ? "#34a853" : "#fbbc04";
+    if (g.valid === false) return center("---", "#646464");
+    const { value, delta } = readingText(g);
+    const tight = value.replace(".", "").length === 3 && delta.replace(".", "").length === 4;
+    const columns = [];
+    const append = (str, font) => {
+      for (const c of str) {
+        if (c === "." && font !== "large") columns[columns.length - 1] = font === "small" ? 64 : 128;
+        else columns.push(...glucoseColumns[font + c], 0);
+      }
+    };
+    append(value, !delta ? "large" : tight ? "narrow" : "tall");
+    if (!delta) columns.push(0);
+    const arrow = glucoseColumns[(tight ? "tight" : "") + directions[g.trend]];
+    columns.push(...(arrow || (delta ? [] : [0, 0, 0, 0, 0])));
+    if (delta) {
+      columns.push(0);
+      append(delta, "small");
+      columns.pop();
+    }
+    const x = Math.floor((32 - columns.length) / 2);
+    columns.forEach((bits, dx) => {
+      for (let y = 0; y < 8; ++y) if (bits & (1 << y)) put(x + dx, y, color);
+    });
   };
   if (state.providerLabel && state.mode !== "ip") {
     center(state.glucose?.provider === "libre" ? "LIBRE" : "DEX", C.blue);
@@ -217,7 +226,8 @@ export function renderFrame(state, now = Date.now()) {
 
 export function describeFrame(state, now = Date.now()) {
   const g = state.glucose || {};
-  const glucose = `${g.provider === "libre" ? "FreeStyle Libre" : "Dexcom"} glucose ${g.value} mg/dL, ${g.status === "range" ? "in range" : g.status}, trend ${g.trend}${g.age ? `, reading ${g.age} minutes old` : ""}`;
+  const { value, delta } = readingText(g);
+  const glucose = `${g.provider === "libre" ? "FreeStyle Libre" : "Dexcom"} glucose ${value} ${g.mmol ? "mmol/L" : "mg/dL"}${delta ? ", change " + delta : ""}, ${g.status === "range" ? "in range" : g.status}, trend ${g.trend}${g.age ? `, reading ${g.age} minutes old` : ""}`;
   if (state.providerLabel && state.mode !== "ip")
     return `${g.provider === "libre" ? "FreeStyle Libre" : "Dexcom"} connected`;
   switch (state.mode) {

@@ -181,7 +181,7 @@
     "wifi_security": "Wi-Fi security",
     "poll_interval": "Check every (seconds)",
     "stale_timeout_min": "Stale timeout (minutes)",
-    "show_delta": "Show change (delta)",
+    "show_delta": "Show change beside glucose",
     "auto_brightness": "Auto brightness",
     "thresh_urgent_low": "Urgent low",
     "thresh_low": "Low",

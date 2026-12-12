@@ -18,6 +18,7 @@ enum LEDTone {
 
 enum LEDSegment {
     case text(String, LEDTone? = nil)
+    case glucose(String, String?, String?)
     case sun
     case pet(PixelPetArtwork)
     case bar(Int, LEDTone = .on)
@@ -101,6 +102,32 @@ struct PixelMatrixPreview: View {
                     if i < chars.count - 1 { gap() }
                 }
 
+            case .glucose(let value, let trend, let delta):
+                let tight = value.filter(\.isNumber).count == 3 && delta?.filter(\.isNumber).count == 3
+                let masks = CompanionSpec.glucoseColumns
+                func append(_ text: String, font: String) {
+                    for ch in text {
+                        if ch == ".", font != "large" {
+                            cols[cols.count - 1][font == "small" ? 6 : 7] = tone.color
+                        } else if let bits = masks[font + String(ch)] {
+                            for mask in bits {
+                                cols.append((0..<8).map { mask & (1 << $0) != 0 ? tone.color : nil })
+                            }
+                            gap()
+                        }
+                    }
+                }
+                append(value, font: delta == nil ? "large" : tight ? "narrow" : "tall")
+                if delta == nil { gap() }
+                let arrow = masks[(tight ? "tight" : "") + (trend ?? "")] ?? (delta == nil ? [0,0,0,0,0] : [])
+                for mask in arrow {
+                    cols.append((0..<8).map { mask & (1 << $0) != 0 ? tone.color : nil })
+                }
+                if let delta {
+                    gap()
+                    append(delta, font: "small")
+                    cols.removeLast()
+                }
             case .sun:
                 let sunColor = Color(red: 1.0, green: 0.784, blue: 0.341)
                 let rows = Self.sunSprite

@@ -122,9 +122,14 @@
             /></label>
           </div>
           <div class="pair">
+            <label>Change · mg/dL<input id="delta" type="number" min="-600" max="600" value="0" /></label>
+            <label>Display in mmol/L<input id="mmol" type="checkbox" /></label>
+          </div>
+          <div class="pair">
             <label
               >Trend<select id="trend">
-                <option value="flat">→ Steady</option>
+                <option value="unknown">Unknown</option>
+                <option selected value="flat">→ Steady</option>
                 <option value="up-right">↗ Rising</option>
                 <option value="up">↑ Up</option>
                 <option value="double-up">↑↑ Quickly rising</option>

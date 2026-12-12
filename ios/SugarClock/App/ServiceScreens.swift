@@ -116,12 +116,15 @@ struct BloodSugarView: View {
         model.status["data_received"] as? Bool != false && (model.status["glucose"] as? Int ?? 0) > 0
     }
 
-    private var liveReadingText: String {
-        if hasReading, let g = model.status["glucose"] as? Int {
-            let val = useMMOL ? String(format: "%.1f", Double(g) / 18.0) : "\(g)"
-            return "\(val) >"
+    private var readingPreview: LEDSegment {
+        guard hasReading, let g = model.status["glucose"] as? Int else { return .text("---") }
+        let value = useMMOL ? String(format: "%.1f", Double(g) / 18) : "\(g)"
+        var change: String?
+        if model.draftBool("show_delta", fallback: false),
+           model.status["delta_valid"] as? Bool == true, let delta = model.status["delta"] as? Int {
+            change = useMMOL ? String(format: "%+.1f", Double(delta) / 18) : String(format: "%+d", delta)
         }
-        return "---"
+        return .glucose(value, model.status["trend"] as? String, change)
     }
 
     private var statusSubtitle: String {
@@ -148,7 +151,7 @@ struct BloodSugarView: View {
 
     var body: some View {
         AppHeroShell(hero: .compact, tone: .night, showBack: true, settingsDock: true) {
-            PixelMatrixPreview(text: liveReadingText, tone: .on, dim: !enabled || !hasReading)
+            PixelMatrixPreview(segments: [readingPreview], tone: .on, dim: !enabled || !hasReading)
                 .frame(width: 244)
         } topRight: {
             EmptyView()
@@ -283,7 +286,7 @@ struct BloodSugarView: View {
                         }
 
                         AppGroup {
-                            AppListRow(symbol: "arrow.up.right", title: "Show change (delta)") {
+                            AppListRow(symbol: "arrow.up.right", title: "Show change beside glucose") {
                                 Toggle("", isOn: Binding(
                                     get: { model.draftBool("show_delta", fallback: false) },
                                     set: { model.updateDraftBool($0, key: "show_delta") }

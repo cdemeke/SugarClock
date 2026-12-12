@@ -351,6 +351,7 @@ public enum LocalClockSchema {
         if let rssi = clock["wifi_rssi"] as? Int { status["wifi_rssi"] = rssi }
         if let glucose = clock["glucose"] as? Int { status["glucose"] = glucose }
         if let delta = clock["delta"] as? Int { status["delta"] = delta }
+        if let valid = Self.reportedBool(clock["delta_valid"]) { status["delta_valid"] = valid }
         if let trend = clock["trend"] as? String { status["trend"] = trend }
         if let displayState = clock["state"] as? String { status["display_state"] = displayState }
         if let ip = clock["wifi_ip"] as? String, !ip.isEmpty { status["wifi_ip"] = ip }

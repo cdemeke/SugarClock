@@ -281,20 +281,6 @@ int display_draw_glucose(int value, uint16_t color, bool use_mmol) {
     return x + text_width + 1;
 }
 
-void display_draw_glucose_delta(int delta, int trend, uint16_t color, bool use_mmol) {
-    char buf[8];
-    format_glucose_delta(buf, sizeof(buf), delta, use_mmol);
-    // Omit the trailing glyph spacing when fitting and centering, as on pets.
-    int width = display_text_width(buf) - 1;
-    bool show_arrow = width <= MATRIX_WIDTH - 8;
-    if (show_arrow) {
-        display_draw_trend(trend, 1, 0, color);
-        display_draw_text(buf, 8, 0, color);
-    } else {
-        display_draw_centered_text(buf, 0, color);
-    }
-}
-
 void display_draw_trend(int trend, int x, int y, uint16_t color) {
     if (trend < 0 || trend >= TREND_UNKNOWN) return;
 
