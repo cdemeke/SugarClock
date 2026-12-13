@@ -98,8 +98,8 @@ jobs:
             --verify-tag \
             --prerelease \
             --latest=false \
-            --generate-notes \
-            --title "SugarClock ${tag}"
+            --notes "Dev test only. This recovery preview uses v0.2.15 polling and display behavior with provider response redaction. It lacks Bluetooth app control, the glucose off switch and newer alarms. Do not install on production clocks." \
+            --title "SugarClock ${tag} (v0.2.15 recovery test only)"
       - name: Verify legacy Latest tag and manifest were preserved
         if: ${{ always() }}
         env:
