@@ -45,3 +45,6 @@ android/keystore.properties
 *.jks
 *.keystore
 *.p12
+
+# Private hardware bench state and captures
+.hil-local/

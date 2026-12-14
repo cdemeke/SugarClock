@@ -8,3 +8,5 @@ __pycache__/
 *.db-*
 fleet/.env
 simulator-state.json
+
+.hil-local
