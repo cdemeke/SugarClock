@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+import sys
+import tempfile
 from argparse import Namespace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,13 +26,26 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _cleanup(action, *, completed, writing):
+    # Never mask an identity/transfer failure or retry a verified operation.
+    try:
+        action()
+    except (OSError, esptool.FatalError):
+        if completed and writing:
+            raise BenchError(
+                "Transfer verified but USB reset or close failed. Check boot."
+            ) from None
+        print("Warning: USB cleanup failed. Check the clock's boot state.", file=sys.stderr)
+
+
 def with_loader(device, operation, *, writing=False):
     partial = False
     for baud in (460800, 115200):
         completed = False
         print(f"Entering USB loader at {device.usb_location}, transfer baud {baud}", flush=True)
         try:
-            with open_port(device) as port:
+            port = open_port(device)
+            try:
                 port.timeout = 3
                 rom = esptool.ESP32ROM(port, baud=115200)
                 try:
@@ -57,12 +72,10 @@ def with_loader(device, operation, *, writing=False):
                 finally:
                     # Do not intentionally boot an unverified or incomplete restore.
                     if not partial:
-                        rom.hard_reset()
+                        _cleanup(rom.hard_reset, completed=completed, writing=writing)
+            finally:
+                _cleanup(port.close, completed=completed, writing=writing)
         except (serial.SerialException, esptool.FatalError) as error:
-            if completed:
-                raise BenchError(
-                    "Transfer verified but USB reset or close failed. Check boot."
-                ) from None
             if baud == 115200:
                 if partial:
                     break
@@ -131,7 +144,7 @@ def backup(device, status):
     image, nvs = with_loader(device, read_images)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     directory = BACKUPS / device.name / stamp
-    directory.mkdir(parents=True, mode=0o700)
+    directory.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     manifest = {
         "identity": binding(device),
         "usb_location": device.usb_location,
@@ -139,10 +152,15 @@ def backup(device, status):
         "created_utc": stamp,
         "sha256": {"flash.bin": digest(image), "nvs.bin": digest(nvs)},
     }
-    (directory / "flash.bin").write_bytes(image)
-    (directory / "nvs.bin").write_bytes(nvs)
-    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    verify_backup(device, directory)
+    # Publish the entire snapshot atomically, only after verifying it on disk.
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
+        staged = Path(temp) / stamp
+        staged.mkdir(mode=0o700)
+        (staged / "flash.bin").write_bytes(image)
+        (staged / "nvs.bin").write_bytes(nvs)
+        (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        verify_backup(device, staged)
+        staged.rename(directory)
     return directory
 
 

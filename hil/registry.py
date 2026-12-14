@@ -25,6 +25,10 @@ class Device:
     local_only: bool = False
 
     def __post_init__(self):
+        try:
+            canonical_id = str(UUID(self.installation_id))
+        except (TypeError, ValueError, AttributeError):
+            raise BenchError("Invalid Fleet installation UUID") from None
         paired = self.usb_location is not None or self.usb_session is not None
         if paired and (
             type(self.usb_session) is not int
@@ -38,7 +42,7 @@ class Device:
             or (self.local_only and not paired)
             or not re.fullmatch(r"clock-[a-z]+", self.name)
             or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", self.mac)
-            or str(UUID(self.installation_id)) != self.installation_id
+            or canonical_id != self.installation_id
             or type(self.fleet_id) is not int
             or self.fleet_id < 1
         ):
@@ -52,9 +56,12 @@ class Device:
 
 
 def check_ip(ip: str):
+    try:
+        address = IPv4Address(ip)
+    except ValueError:
+        raise BenchError("Invalid LAN IPv4 address") from None
     if not isinstance(ip, str) or not any(
-        IPv4Address(ip) in IPv4Network(net)
-        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        address in IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
     ):
         raise BenchError("Expected a private LAN IPv4 address")
 

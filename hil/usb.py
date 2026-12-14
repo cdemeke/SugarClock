@@ -20,13 +20,16 @@ def sessions(node):
     if (node.get("idVendor"), node.get("idProduct")) == CH340:
         # Match pyserial's macOS location_to_string, including downstream hubs.
         location = node["locationID"]
+        session = node.get("sessionID")
+        if type(location) is not int or type(session) is not int or session <= 0:
+            raise BenchError("Missing or invalid USB location or session from ioreg")
         ports = []
         for bit in range(20, -1, -4):
             number = (location >> bit) & 15
             if not number:
                 break
             ports.append(str(number))
-        yield f"{location >> 24}-" + ".".join(ports), node.get("sessionID")
+        yield f"{location >> 24}-" + ".".join(ports), session
     for child in node.get("IORegistryEntryChildren", []):
         yield from sessions(child)
 

@@ -1,5 +1,5 @@
 #!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-cd "$root"
-exec "$root/.hil-local/venv/bin/python" -m hil "$@"
+export PYTHONPATH="$root"
+exec "$root/.hil-local/venv/bin/python" -P -m hil "$@"

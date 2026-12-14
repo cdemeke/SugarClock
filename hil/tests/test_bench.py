@@ -165,6 +165,25 @@ class IdentityTest(LocalTest):
         self.assertEqual(locate(A).ip, A.ip)
         self.assertEqual([call.args[0].ip for call in identity.call_args_list], [B.ip, A.ip])
 
+    @patch("hil.clock.cached_ips", return_value=["192.168.0.999"])
+    @patch.object(Clock, "identity")
+    def test_malformed_arp_candidate_is_skipped(self, identity, cached):
+        from dataclasses import replace
+
+        self.assertEqual(locate(A).ip, A.ip)
+        identity.assert_called_once_with(A)
+        with self.assertRaisesRegex(BenchError, "UUID"):
+            replace(A, installation_id="bad")
+
+    @patch("hil.clock.HTTPConnection")
+    def test_lan_request_limits_response_size(self, connection):
+        response = connection.return_value.getresponse.return_value
+        response.read.return_value = bytes(65537)
+        with self.assertRaisesRegex(BenchError, "Oversized"):
+            Clock(A.ip).get("debug")
+        response.read.assert_called_once_with(65537)
+        connection.return_value.close.assert_called_once()
+
     @patch(
         "hil.__main__.verify_fleet", return_value={"connectivity": "online", "channel": "stable"}
     )
@@ -191,6 +210,11 @@ class SerialTest(unittest.TestCase):
             output.return_value = data
             with self.assertRaisesRegex(BenchError, "ioreg"):
                 usb.adapters()
+        output.return_value = plistlib.dumps(
+            {"idVendor": 0x1A86, "idProduct": 0x7523, "locationID": 1}
+        )
+        with self.assertRaisesRegex(BenchError, "session"):
+            usb.adapters()
 
     @patch("hil.usb.adapters")
     def test_topology_and_session(self, adapters):
@@ -304,6 +328,16 @@ class ImprovTest(unittest.TestCase):
         with self.assertRaises(BenchError):
             improv.provision(stream, "A", "B")
 
+    def test_timeout_and_malformed_rpc_result(self):
+        stream = Mock()
+        with self.assertRaisesRegex(BenchError, "timed out"):
+            improv.provision(stream, "A", "B", timeout=0)
+        stream.write.assert_not_called()
+        stream.write.side_effect = len
+        stream.read.side_effect = [improv.packet(1, b"\x02"), improv.packet(4, b"\x01\x01\x08bad")]
+        with self.assertRaisesRegex(BenchError, "Invalid Improv"):
+            improv.provision(stream, "A", "B")
+
 
 class FlashTest(LocalTest):
     def setUp(self):
@@ -332,6 +366,16 @@ class FlashTest(LocalTest):
             flash.verify_backup(A, directory, firmware="2")
         self.assertEqual(flash.verify_backup(A, directory, firmware="1"), self.image)
 
+    def test_unverified_snapshot_does_not_replace_latest(self):
+        previous = self.save()
+        with (
+            patch("hil.flash.verify_backup", side_effect=BenchError("verification failed")),
+            self.assertRaises(BenchError),
+        ):
+            self.save()
+        self.assertEqual(flash.latest(A), previous)
+        self.assertEqual(list(previous.parent.iterdir()), [previous])
+
     def test_snapshot_matches_independent_read_and_digest(self):
         loader = Mock()
         loader.flash_md5sum.return_value = flash.hashlib.md5(self.image).hexdigest()
@@ -350,8 +394,11 @@ class FlashTest(LocalTest):
         rom = esp32.return_value
         rom.read_mac.return_value = bytes.fromhex(B.efuse_id)[::-1]
         operation = Mock()
-        with self.assertRaises(BenchError):
+        rom.hard_reset.side_effect = serial.SerialException()
+        opening.return_value.close.side_effect = OSError()
+        with self.assertRaisesRegex(BenchError, "eFuse MAC mismatch"):
             flash.with_loader(A, operation)
+        opening.assert_called_once_with(A)
         rom.run_stub.assert_not_called()
         operation.assert_not_called()
         rom.hard_reset.assert_called_once()
@@ -391,6 +438,9 @@ class FlashTest(LocalTest):
         with self.assertRaisesRegex(BenchError, "reset or close failed"):
             flash.with_loader(A, write, writing=True)
         write.assert_called_once()
+        read = Mock(return_value=self.image)
+        self.assertEqual(flash.with_loader(A, read), self.image)
+        read.assert_called_once()
 
     @patch("hil.flash.with_loader")
     def test_recovery_gates(self, loader):
@@ -400,6 +450,8 @@ class FlashTest(LocalTest):
             flash.recover(A, path, True, B.mac)
         with self.assertRaises(BenchError):
             flash.verify_backup(B, path)
+        with self.assertRaisesRegex(BenchError, "directory for this clock"):
+            flash.recover(A, self.root, True, A.mac)
         (path / "nvs.bin").write_bytes(b"bad")
         with self.assertRaises(BenchError):
             flash.recover(A, path, True, A.mac)
