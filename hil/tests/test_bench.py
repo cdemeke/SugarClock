@@ -1,0 +1,450 @@
+import json
+import struct
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import serial
+from PIL import Image
+
+from hil import HARDWARE, BenchError, checks, flash, improv, usb
+from hil.clock import Clock
+from hil.framebuffer import Framebuffer
+from hil.registry import Device, devices, verify_fleet
+
+A = Device(
+    "clock-a",
+    "2-1",
+    123,
+    "00:11:22:33:44:55",
+    "192.168.0.5",
+    10,
+    "11111111-1111-4111-8111-111111111111",
+    True,
+)
+B = Device(
+    "clock-b",
+    "2-2.3",
+    456,
+    "00:11:22:33:44:66",
+    "192.168.0.6",
+    12,
+    "22222222-2222-4222-8222-222222222222",
+    True,
+)
+TAG = '"frame-abcdef12-7"'
+HEADERS = {"ETag": TAG, "X-Device-Id": "554433221100"}
+
+
+class LocalTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for target in ("hil.flash.BACKUPS", "hil.checks.LOCAL"):
+            swap = patch(target, self.root)
+            swap.start()
+            self.addCleanup(swap.stop)
+
+
+class IdentityTest(LocalTest):
+    def test_registry(self):
+        path = self.root / "devices.json"
+        path.write_text(json.dumps([vars(A), vars(B)]))
+        self.assertEqual(devices(path), {"clock-a": A, "clock-b": B})
+        for field, value in [
+            ("name", "../clock"),
+            ("ip", "example.com"),
+            ("dev_test_confirmed", 1),
+            ("local_only", 1),
+            ("usb_session", None),
+            ("ip", "127.0.0.1"),
+            ("installation_id", "bad"),
+            *[(k, v) for k, v in vars(A).items() if k not in ("dev_test_confirmed", "local_only")],
+        ]:
+            path.write_text(json.dumps([vars(A), dict(vars(B), **{field: value})]))
+            with self.subTest(field=field), self.assertRaises(BenchError):
+                devices(path)
+
+    @patch("hil.registry.load_token")
+    @patch("hil.registry.FleetClient")
+    def test_fleet_is_get_only_and_fails_closed(self, client, token):
+        row = {
+            "id": A.fleet_id,
+            "installation_id": A.installation_id,
+            "hardware": HARDWARE,
+            "friendly_name": "Dev Test",
+            "verification_state": "verified",
+            "blocked_at": None,
+            "retired_at": None,
+        }
+        request = client.return_value.request
+        request.return_value = {"device": row}
+        self.assertEqual(verify_fleet(A), row)
+        request.assert_called_once_with("GET", "/admin/api/devices/10")
+        for change in (
+            {"id": 99},
+            {"installation_id": B.installation_id},
+            {"friendly_name": "Office"},
+            {"friendly_name": ""},
+            {"verification_state": "pending"},
+            {"blocked_at": 1},
+            {"retired_at": 1},
+            {"hardware": "other"},
+        ):
+            request.return_value = {"device": {**row, **change}}
+            with self.assertRaises(BenchError):
+                verify_fleet(A)
+
+    @patch("hil.registry.load_token")
+    @patch("hil.registry.FleetClient")
+    def test_local_only_requires_confirmed_usb_and_exact_unnamed_installation(self, client, token):
+        from dataclasses import replace
+
+        with self.assertRaises(BenchError):
+            replace(A, local_only=True, usb_location=None, usb_session=None)
+        with self.assertRaises(BenchError):
+            replace(A, local_only=True, dev_test_confirmed=False)
+        device = replace(A, local_only=True)
+        row = {
+            "id": A.fleet_id,
+            "installation_id": A.installation_id,
+            "hardware": HARDWARE,
+            "friendly_name": "",
+            "verification_state": "verified",
+            "blocked_at": None,
+            "retired_at": None,
+        }
+        request = client.return_value.request
+        request.return_value = {"device": row}
+        self.assertEqual(verify_fleet(device), row)
+        for change in (
+            {"friendly_name": "Office"},
+            {"installation_id": B.installation_id},
+            {"blocked_at": 1},
+            {"id": B.fleet_id},
+            {"friendly_name": None},
+        ):
+            request.return_value = {"device": {**row, **change}}
+            with self.assertRaises(BenchError):
+                verify_fleet(device)
+
+    def test_arp_mac_and_lan_identity(self):
+        status = {
+            "installation_id": A.installation_id,
+            "wifi_ip": A.ip,
+            "firmware_version": "1",
+            "hardware": HARDWARE,
+        }
+        clock = Clock(A.ip)
+        with (
+            patch.object(clock, "get", side_effect=[status, {"mac": B.mac}]),
+            self.assertRaises(BenchError),
+        ):
+            clock.identity(A)
+        with patch("hil.clock.subprocess.run") as arp:
+            from hil.clock import cached_ips
+
+            arp.return_value.stdout = "? (192.168.0.2) at 0:11:22:33:44:55 on en0"
+            self.assertEqual(cached_ips(A.mac), ["192.168.0.2"])
+
+    def test_busy_ota_blocks(self):
+        clock = Clock(A.ip)
+        with (
+            patch.object(clock, "identity"),
+            patch.object(clock, "get", return_value={"state": "busy"}),
+            self.assertRaises(BenchError),
+        ):
+            clock.ready(A)
+
+
+class SerialTest(unittest.TestCase):
+    @patch("hil.usb.adapters")
+    def test_topology_and_session(self, adapters):
+        node = {"idVendor": 0x1A86, "idProduct": 0x7523, "locationID": 0x02230000, "sessionID": 456}
+        self.assertEqual(dict(usb.sessions({"IORegistryEntryChildren": [node]})), {"2-2.3": 456})
+        a = SimpleNamespace(device="second", location=A.usb_location)
+        b = SimpleNamespace(device="first", location=B.usb_location)
+        adapters.return_value = [(b, 456), (a, 123)]
+        self.assertEqual(usb.port_for(A), "second")
+        for values in ([(a, 123)] * 2, [(a, 999)], []):
+            adapters.return_value = values
+            with self.assertRaises(BenchError):
+                usb.port_for(A)
+
+    @patch("hil.usb.port_for", return_value="/dev/fake")
+    def test_lines_deasserted_before_open(self, resolve):
+        with patch.object(usb.ClockSerial, "open", autospec=True) as opening:
+            port = usb.open_port(A)
+            opening.assert_called_once_with(port)
+            self.assertFalse(port.dtr or port.rts or port.is_open)
+            self.assertEqual(port.baudrate, 115200)
+            port.fd = 44
+            with patch("hil.usb.fcntl.ioctl") as ioctl:
+                port._update_dtr_state()
+                ioctl.assert_called_once_with(44, usb.termios.TIOCMBIC, struct.pack("I", 6))
+
+    @patch("hil.checks.open_port")
+    @patch("hil.checks.time")
+    def test_uptime_and_epoch(self, timer, opening):
+        port = opening.return_value.__enter__.return_value
+        port.read.return_value = b"ready"
+        for values, new_epoch, ok in [
+            ([40, 43, 44], "a", True),
+            ([40, 0, 1], "a", False),
+            ([40, 43, 0], "a", False),
+            ([1, 2, 3], "b", False),
+        ]:
+            timer.monotonic.side_effect = [0, 1, 4]
+            clock, visual = Mock(), Mock()
+            clock.identity.side_effect = [{"uptime_sec": s} for s in values]
+            visual.capture.side_effect = [Mock(epoch="a"), Mock(epoch=new_epoch)]
+            if ok:
+                checks.observe(clock, A, visual)
+            else:
+                with self.assertRaises(BenchError):
+                    checks.observe(clock, A, visual)
+        port.write.assert_not_called()
+
+
+class FrameTest(LocalTest):
+    @patch("hil.framebuffer.time.sleep")
+    def test_lazy_capture_etag_and_png(self, sleep):
+        clock = Mock()
+        rgb = bytearray(768)
+        rgb[96:99] = b"\x01\x02\xff"
+        clock.request.side_effect = [
+            (204, HEADERS, b""),
+            (200, HEADERS, bytes(rgb)),
+            (304, HEADERS, b""),
+        ]
+        camera = Framebuffer(clock, A)
+        first = camera.capture()
+        self.assertIs(camera.capture(), first)
+        clock.request.assert_called_with("display/frame", etag=TAG)
+        path = self.root / "preview.png"
+        first.render(path)
+        with Image.open(path) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertEqual(image.size, (768, 192))
+            self.assertEqual(image.getpixel((12, 36)), (1, 2, 255))
+
+    def test_corrupt_foreign_or_unexpected_frame(self):
+        for code, headers, data in [
+            (304, HEADERS, b""),
+            (200, HEADERS, b""),
+            (200, {}, bytes(768)),
+            (200, {"X-Device-Id": A.efuse_id}, bytes(768)),
+        ]:
+            clock = Mock()
+            clock.request.return_value = code, headers, data
+            with self.assertRaises(BenchError):
+                Framebuffer(clock, A).capture()
+
+
+class ImprovTest(unittest.TestCase):
+    def test_golden_framing_and_noisy_stream(self):
+        wifi = bytes.fromhex("494d50524f5601030601040141014294")
+        self.assertEqual(improv.wifi_settings("A", "B"), wifi)
+        ready = bytes.fromhex("494d50524f560101010205")
+        decoder = improv.Decoder()
+        frames = []
+        for b in b"root\r\n" + wifi[:-1] + b"\x00" + ready + wifi:
+            frames.extend(decoder.feed(bytes([b])))
+        self.assertEqual(frames, [(1, b"\x02"), (3, b"\x01\x04\x01A\x01B")])
+
+    def test_wifi_limits(self):
+        for name, key in [("", ""), ("é" * 17, ""), ("x", "x" * 64), ("x\0", "y")]:
+            with self.assertRaises(BenchError):
+                improv.wifi_settings(name, key)
+        self.assertIn(b"\x20", improv.wifi_settings("é" * 16, ""))
+
+    def test_trial(self):
+        stream = Mock()
+        stream.write.side_effect = len
+        ready = improv.packet(1, b"\x02")
+        url = b"http://192.168.0.5"
+        stream.read.side_effect = [ready, ready, improv.packet(4, bytes([1, 1, len(url)]) + url)]
+        self.assertEqual(improv.provision(stream, "A", "B"), url.decode())
+        stream.write.assert_called_once()
+        stream.read.side_effect = [ready, improv.packet(2, b"\x03")]
+        with self.assertRaises(BenchError):
+            improv.provision(stream, "A", "B")
+
+
+class FlashTest(LocalTest):
+    def setUp(self):
+        super().setUp()
+        data = bytearray(b"\xff" * flash.FLASH_SIZE)
+        struct.pack_into(
+            "<HBBII16sI", data, 0x8000, 0x50AA, 1, 2, flash.NVS, flash.NVS_SIZE, b"nvs", 0
+        )
+        self.image = bytes(data)
+        self.nvs = self.image[flash.NVS : flash.NVS + flash.NVS_SIZE]
+
+    def save(self):
+        with patch("hil.flash.with_loader", return_value=(self.image, self.nvs)):
+            return flash.backup(A, {"firmware_version": "1"})
+
+    def test_snapshot_matches_independent_read_and_digest(self):
+        loader = Mock()
+        loader.flash_md5sum.return_value = flash.hashlib.md5(self.image).hexdigest()
+        loader.read_flash.side_effect = [self.image, self.nvs, self.image, b"wrong"]
+        self.assertEqual(flash.read_images(loader), (self.image, self.nvs))
+        with self.assertRaises(BenchError):
+            flash.read_images(loader)
+        loader.read_flash.side_effect = [self.image, self.nvs]
+        loader.flash_md5sum.return_value = "bad"
+        with self.assertRaises(BenchError):
+            flash.read_images(loader)
+
+    @patch("hil.flash.open_port")
+    @patch("hil.flash.esptool.ESP32ROM")
+    def test_wrong_efuse_never_reaches_stub(self, esp32, opening):
+        rom = esp32.return_value
+        rom.read_mac.return_value = bytes.fromhex(B.efuse_id)[::-1]
+        operation = Mock()
+        with self.assertRaises(BenchError):
+            flash.with_loader(A, operation)
+        rom.run_stub.assert_not_called()
+        operation.assert_not_called()
+        rom.hard_reset.assert_called_once()
+
+    @patch("hil.flash.open_port")
+    @patch("hil.flash.esptool.ESP32ROM")
+    def test_fallback_rechecks_mac(self, esp32, opening):
+        rom = esp32.return_value
+        rom.read_mac.return_value = bytes.fromhex(A.efuse_id)[::-1]
+        stub = rom.run_stub.return_value
+        stub.secure_download_mode = False
+        stub.flash_id.return_value = 0x164000
+        work = Mock(side_effect=[serial.SerialException(), "ok"])
+        self.assertEqual(flash.with_loader(A, work), "ok")
+        self.assertEqual(rom.read_mac.call_count, 2)
+        self.assertEqual(rom.hard_reset.call_count, 2)
+        stub.change_baud.assert_called_once_with(460800)
+        self.assertEqual(stub.WRITE_FLASH_ATTEMPTS, 1)
+
+    @patch("hil.flash.with_loader")
+    def test_recovery_gates(self, loader):
+        path = self.save()
+        flash.recover(A, path)
+        with self.assertRaises(BenchError):
+            flash.recover(A, path, True, B.mac)
+        with self.assertRaises(BenchError):
+            flash.verify_backup(B, path)
+        (path / "nvs.bin").write_bytes(b"bad")
+        with self.assertRaises(BenchError):
+            flash.recover(A, path, True, A.mac)
+        loader.assert_not_called()
+
+    def test_real_esptool_write_to_simulated_stub(self):
+        import zlib
+
+        path = self.save()
+        stub = Mock(
+            CHIP_NAME="ESP32",
+            secure_download_mode=False,
+            IS_STUB=True,
+            FLASH_SECTOR_SIZE=4096,
+            FLASH_WRITE_SIZE=16384,
+            WRITE_FLASH_ATTEMPTS=1,
+        )
+        stub.get_secure_boot_enabled.return_value = False
+        stub.get_encrypted_download_disabled.return_value = False
+        stub.flash_id.return_value = 0x164000
+        stub.flash_defl_begin.return_value = 1
+        stub.flash_md5sum.return_value = flash.hashlib.md5(self.image).hexdigest()
+        with patch("hil.flash.with_loader", side_effect=lambda d, op: op(stub)):
+            flash.recover(A, path, True, A.mac)
+        stub.flash_defl_begin.assert_called_once_with(flash.FLASH_SIZE, unittest.mock.ANY, 0)
+        sent = b"".join(c.args[0] for c in stub.flash_defl_block.call_args_list)
+        self.assertEqual(zlib.decompress(sent), self.image)
+        stub.erase_flash.assert_not_called()
+
+
+class ConfigTest(LocalTest):
+    def test_roundtrip_and_lost_response(self):
+        for start, temp in [(40, 41), (255, 254)]:
+            for timeout in (False, True):
+                clock = Mock()
+                clock.brightness.side_effect = [start, temp]
+                if timeout:
+                    clock.set_brightness.side_effect = [BenchError("timeout"), None]
+                    with self.assertRaises(BenchError):
+                        checks.roundtrip(clock, A)
+                else:
+                    checks.roundtrip(clock, A)
+                self.assertEqual(
+                    [c.args[1] for c in clock.set_brightness.call_args_list], [temp, start]
+                )
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    @patch("hil.checks.time.sleep")
+    def test_failed_restore_leaves_original_value_and_blocks_retry(self, sleep):
+        clock = Mock()
+        clock.brightness.return_value = 42
+        clock.identity.side_effect = BenchError("offline")
+        with self.assertRaisesRegex(BenchError, "RESTORE UNVERIFIED"):
+            checks.roundtrip(clock, A)
+        with self.assertRaisesRegex(BenchError, "prior restoration"):
+            checks.roundtrip(clock, A)
+        self.assertIn("42", (self.root / "clock-a-restore.txt").read_text())
+
+
+class CliSafetyTest(LocalTest):
+    def run_cli(self, device, *args):
+        import os
+
+        from hil import __main__ as cli
+
+        old = os.umask(0o077)
+        try:
+            with (
+                patch.object(cli, "LOCAL", self.root),
+                patch.object(cli, "devices", return_value={device.name: device}),
+                patch.object(cli, "verify_fleet"),
+                patch("sys.argv", ["hil", *args, "--device", device.name]),
+            ):
+                cli.main()
+        finally:
+            os.umask(old)
+
+    @patch("hil.__main__.roundtrip")
+    @patch("hil.flash.open_port")
+    @patch("hil.usb.adapters")
+    def test_unpaired_commands_cannot_touch_hardware(self, adapters, opening, configure):
+        from dataclasses import replace
+
+        device = replace(A, usb_location=None, usb_session=None)
+        for args in [
+            ("backup",),
+            ("recover", "--write", "--confirm-mac", A.mac),
+            ("config-roundtrip",),
+        ]:
+            with self.assertRaisesRegex(BenchError, "No confirmed USB"):
+                self.run_cli(device, *args)
+        adapters.assert_not_called()
+        opening.assert_not_called()
+        configure.assert_not_called()
+
+    @patch("hil.__main__.roundtrip")
+    @patch("hil.__main__.locate")
+    @patch("hil.__main__.port_for")
+    def test_no_change_without_backup(self, connected, locate, configure):
+        with self.assertRaisesRegex(BenchError, "No backup"):
+            self.run_cli(A, "config-roundtrip")
+        configure.assert_not_called()
+
+    @patch("hil.checks.open_port")
+    def test_partial_doctor_produces_evidence_and_fails(self, opening):
+        from dataclasses import replace
+
+        clock = Mock()
+        clock.request.side_effect = [(200, HEADERS, bytes(768)), (304, HEADERS, b"")]
+        with self.assertRaisesRegex(BenchError, "Serial check blocked"):
+            checks.doctor(clock, replace(A, usb_location=None, usb_session=None))
+        self.assertEqual(len(list(self.root.glob("frames/*.png"))), 1)
+        opening.assert_not_called()
