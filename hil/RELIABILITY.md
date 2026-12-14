@@ -138,7 +138,8 @@ interface, restricts peers to the validated IP and uses a random URL.
 On macOS, if direct binding to the private address on port 443 is denied,
 the fallback scopes the socket to that interface with IP_BOUND_IF, verifies
 the index and binds INADDR_ANY on that interface only. Both peer and local
-addresses must match before TLS. No privilege escalation.
+addresses must match before TLS. The fallback requires the interface’s
+primary IPv4 address. No privilege escalation.
 The self-signed certificate is ephemeral. No upstream proxy or request logs.
 Keep future provider adapters separate from the generic response builder.
 The [synthetic scorecard](example.html) uses simulated time and loopback
@@ -150,7 +151,8 @@ TLS. Its timings say nothing about physical recovery.
 clock may have Dexcom configured, but its display and alerts will be synthetic
 or unavailable during testing. Review the completed baseline first. The gate
 requires a 24-hour window and at least 23 h 50 min of verified LAN samples
-with uptime and provider counters. Review gaps, incidents and resets yourself. Require explicit owner approval for settings saves, exclusive access
+with uptime and provider counters. Review gaps, incidents and resets yourself.
+Require explicit owner approval for settings saves, exclusive access
 through restoration and a confirmed local-only clock-a. Stock
 [settings_apply](../src/settings_apply.cpp) saves to NVS. If no persistent
 writes are allowed, remain passive. No command schedules the next phase.
@@ -175,13 +177,16 @@ Use an isolated, credential-free lab clock or a future volatile lab override
 when these preconditions fail. No flash restore is part of this workflow.
 
 An exception, timeout or Ctrl-C attempts verified restoration. The CLI
-ignores additional SIGINT and SIGTERM during rollback. It retries LAN
+ignores SIGINT, SIGTERM and SIGHUP during rollback. It retries LAN
 verification with backoff for up to 330 s of waits plus network time, with
 at most three inverse POSTs. A lost USB session does not block this inverse.
-The recovery command still requires the verified backup and Fleet match.
-Preserve
-the journal if readback fails. Recover rechecks binding, backup, OTA and
-the visible config before retrying. If another editor changed settings,
+The separate recovery command requires the same explicit approval and
+device lock, a matching interrupted run and journal, verified backup,
+live LAN identity, firmware, idle OTA and matching config fingerprint.
+It can only reverse that pending transaction. A stale monitor pointer or
+unavailable Fleet cannot block this inverse. Starting a new exercise
+always requires the baseline, live Fleet verification and USB pairing.
+Preserve the journal if readback fails. If another editor changed settings,
 stop and reconcile with the owner. The API cannot compare-and-swap,
 distinguish two different nonempty hidden URLs or prove byte equality of
 unmodified secrets. Exact restoration applies to the two changed settings

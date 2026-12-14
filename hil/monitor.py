@@ -33,11 +33,13 @@ class FirmwareChanged(BenchError):
 def preflight(device, *, restoring=False):
     if not restoring:
         port_for(device)
-    fleet = verify_fleet(device)
+    fleet = None if restoring else verify_fleet(device)
     clock = locate(device)
     status = clock.ready(device)
     version = status["firmware_version"]
-    if version != "0.3.10" or fleet.get("firmware_version") != version:
+    if version != "0.3.10" or (
+        not restoring and fleet.get("firmware_version") != version
+    ):
         raise FirmwareChanged("Expected matching LAN and Fleet firmware 0.3.10")
     flash.verify_backup(device, flash.latest(device), firmware=version)
     config = clock.get("config")

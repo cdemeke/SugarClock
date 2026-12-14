@@ -251,6 +251,36 @@ class MonitoringTests(PrivateTest):
             )
             preflight.assert_not_called()
 
+    def test_changed_firmware_or_settings_end_resume(self):
+        for state in ("firmware_changed", "settings_changed", "identity_mismatch"):
+            root = self.root / state
+            root.mkdir()
+            args = Mock(interval=30, duration=86400, resume=RUN)
+            observer = Mock(firmware="0.3.10", cfg=settings(CONFIG))
+            with (
+                self.subTest(state=state),
+                patch.object(monitor, "LOCAL", root),
+                patch.object(monitor, "RUNS", root),
+                patch.object(evidence, "RUNS", root),
+                patch.object(
+                    monitor, "preflight", return_value=(observer, {})
+                ) as preflight,
+            ):
+                monitor.reserve(DEVICE, args, RUN, observer)
+                if state == "firmware_changed":
+                    preflight.side_effect = monitor.FirmwareChanged("changed")
+                observer.cfg = {**observer.cfg, "poll_s": 120}
+                device = (
+                    replace(DEVICE, fleet_id=999)
+                    if state == "identity_mismatch"
+                    else DEVICE
+                )
+                monitor.monitor(device, args)
+                self.assertEqual(
+                    evidence.load(root / RUN / "report.json")["state"], state
+                )
+                observer.sample.assert_not_called()
+
     def test_worker_resume_preserves_gap_and_deadline(self):
         args = Mock(interval=30, duration=86400, resume=RUN)
         observer = Mock(firmware="0.3.10", cfg=settings(CONFIG))
@@ -590,9 +620,11 @@ class SafetyTests(PrivateTest):
                 "interval_s": 30,
             }
             evidence.atomic(folder / "run.json", meta)
-            for action in ("run", "recover"):
-                with self.assertRaisesRegex(BenchError, "running"):
-                    scenario.authorized(d, d.installation_id, action)
+            with self.assertRaisesRegex(BenchError, "running"):
+                scenario.authorized(d, d.installation_id, "run")
+            with self.assertRaisesRegex(BenchError, "approval"):
+                scenario.authorized(d, None, "recover")
+            scenario.authorized(d, d.installation_id, "recover")
             evidence.atomic(folder / "run.json", {**meta, "state": "complete"})
             with self.assertRaisesRegex(BenchError, "Insufficient"):
                 scenario.authorized(d, d.installation_id, "run")
@@ -653,6 +685,7 @@ class SafetyTests(PrivateTest):
         def retry(device):
             self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
             self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
             if ready.call_count < 7:
                 raise BenchError("OTA busy")
             return {"firmware_version": "0.3.10"}
@@ -674,6 +707,7 @@ class SafetyTests(PrivateTest):
             {
                 "identity": flash.binding(DEVICE),
                 "scenario": "provider-outage",
+                "firmware": "0.3.10",
                 "run": RUN,
                 "state": "running",
                 "assertions": {},
@@ -692,7 +726,15 @@ class SafetyTests(PrivateTest):
             patch.object(scenario, "LOCAL", self.root),
             patch.object(evidence, "RUNS", self.root),
             patch.object(cli, "devices", return_value={"clock-a": DEVICE}),
-            patch.object(scenario, "preflight", return_value=(self.lab, {})) as check,
+            patch.object(
+                monitor, "verify_fleet", side_effect=BenchError("unavailable")
+            ) as fleet,
+            patch.object(
+                monitor, "port_for", side_effect=BenchError("unpaired")
+            ) as port,
+            patch.object(monitor, "locate", return_value=self.lab.clock),
+            patch.object(flash, "latest", return_value="snapshot"),
+            patch.object(flash, "verify_backup") as check,
         ):
             for command in (["recover", "--write"], ["monitor"], ["config-roundtrip"]):
                 with (
@@ -713,7 +755,9 @@ class SafetyTests(PrivateTest):
                 ],
             ):
                 cli.main()
-            check.assert_called_once_with(DEVICE, restoring=True)
+            check.assert_called_once_with(DEVICE, "snapshot", firmware="0.3.10")
+            fleet.assert_not_called()
+            port.assert_not_called()
             result = evidence.load(folder / "report.json")
             self.assertEqual(result["restoration"], "verified")
             self.assertEqual(result["state"], "interrupted")

@@ -37,6 +37,10 @@ def authorized(device, confirm, action):
         raise BenchError(
             "Requires explicit approval and the local-only clock-a installation ID"
         )
+    # Recovery still owns the device lock and needs an approved, bound
+    # journal. An abandoned monitor pointer must not strand that transaction.
+    if action == "recover":
+        return
     pointer = LOCAL / "monitor.json"
     if pointer.exists():
         folder = directory(load(pointer)["run"])
@@ -45,7 +49,7 @@ def authorized(device, confirm, action):
             raise BenchError("Baseline still running")
     else:
         baseline = {}
-    if action == "run" and (
+    if (
         baseline.get("state") != "complete"
         or baseline.get("identity") != flash.binding(device)
         or baseline.get("scenario") != "baseline"
@@ -56,15 +60,14 @@ def authorized(device, confirm, action):
         or time.time() < baseline["deadline"]
     ):
         raise BenchError("Complete a 24-hour baseline on this installation first")
-    if action == "run":
-        observed = sum(
-            row.get("lan") == "ok"
-            and row.get("uptime_s") is not None
-            and row.get("failures") is not None
-            for row in samples(folder)
-        )
-        if observed * baseline["interval_s"] < 86400 - 600:
-            raise BenchError("Insufficient verified telemetry for the baseline")
+    observed = sum(
+        row.get("lan") == "ok"
+        and row.get("uptime_s") is not None
+        and row.get("failures") is not None
+        for row in samples(folder)
+    )
+    if observed * baseline["interval_s"] < 86400 - 600:
+        raise BenchError("Insufficient verified telemetry for the baseline")
 
 
 def local_address(peer):
@@ -242,15 +245,23 @@ def scenario(device, args):
         raise BenchError("Unresolved restoration marker")
     if args.action == "recover":
         try:
-            folder = directory(load(journal)["run"])
+            pending = load(journal)
+            folder = directory(pending["run"])
             meta = load(folder / "run.json")
         except (OSError, ValueError, KeyError, TypeError):
             raise BenchError(
                 "Missing or invalid provider journal or run metadata"
             ) from None
         if (
-            meta["identity"] != flash.binding(device)
-            or meta["scenario"] != "provider-outage"
+            not isinstance(meta, dict)
+            or pending.get("identity") != flash.binding(device)
+            or pending.get("firmware") != "0.3.10"
+            or meta.get("run") != pending["run"]
+            or meta.get("identity") != flash.binding(device)
+            or meta.get("firmware") != "0.3.10"
+            or meta.get("state") not in ("running", "failed")
+            or meta.get("scenario") != "provider-outage"
+            or not isinstance(meta.get("assertions"), dict)
         ):
             raise BenchError("Invalid scenario binding")
         observer, _ = preflight(device, restoring=True)
@@ -280,6 +291,7 @@ def scenario(device, args):
         "restoration": "pending",
     }
     print("Scenario", run, flush=True)
+    signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
         execute(observer, origin, tx, folder, meta)

@@ -60,7 +60,7 @@ def protect_restore():
     # CLI runs on the main thread. A second interrupt must not interrupt rollback.
     previous = {}
     try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous[sig] = signal.signal(sig, signal.SIG_IGN)
         yield
     finally:

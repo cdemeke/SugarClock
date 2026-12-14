@@ -59,11 +59,13 @@ snapshot directory on encrypted, unsynced storage before worktree cleanup.
 ]
 ```
 
-The registry is the local allowlist. For each live operation the CLI also
+The registry is the local allowlist. For each new live operation the CLI also
 requires a verified, unblocked, non-retired Fleet record matching the numeric
 ID, installation UUID and TC001 hardware. The usual Fleet nicknames are
 `Dev Test`, `AI Dev Test` or `Dev Test A` (for clock-a). A nickname alone
 cannot authorize a clock. Version and channel can change during testing.
+The sole exception for interrupted work is the journal-bound two-field
+provider rollback in [the reliability guide](RELIABILITY.md).
 
 For an **unnamed** installation that the owner explicitly designates for
 local AI testing, record `"local_only": true` in that confirmed entry.
