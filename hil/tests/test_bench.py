@@ -420,6 +420,21 @@ class FlashTest(LocalTest):
 
     @patch("hil.flash.open_port")
     @patch("hil.flash.esptool.ESP32ROM")
+    def test_partial_write_then_wrong_mac_reports_both_failures(self, esp32, opening):
+        rom = esp32.return_value
+        rom.read_mac.side_effect = [bytes.fromhex(d.efuse_id)[::-1] for d in (A, B)]
+        stub = rom.run_stub.return_value
+        stub.secure_download_mode = False
+        stub.flash_id.return_value = 0x164000
+        write = Mock(side_effect=serial.SerialException())
+        with self.assertRaisesRegex(BenchError, "eFuse MAC mismatch.*partially written"):
+            flash.with_loader(A, write, writing=True)
+        write.assert_called_once_with(stub)
+        rom.run_stub.assert_called_once()
+        rom.hard_reset.assert_not_called()
+
+    @patch("hil.flash.open_port")
+    @patch("hil.flash.esptool.ESP32ROM")
     def test_incomplete_writes_warn_and_never_force_boot(self, esp32, opening):
         rom = esp32.return_value
         rom.read_mac.return_value = bytes.fromhex(A.efuse_id)[::-1]

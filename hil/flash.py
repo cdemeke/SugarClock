@@ -39,7 +39,10 @@ def _cleanup(action, *, completed, writing):
 
 
 def with_loader(device, operation, *, writing=False):
+    # An interrupted write remains a hazard throughout the fallback attempt,
+    # even when that attempt stops before reaching the write operation.
     partial = False
+    detail = ""
     for baud in (460800, 115200):
         completed = False
         print(f"Entering USB loader at {device.usb_location}, transfer baud {baud}", flush=True)
@@ -81,12 +84,15 @@ def with_loader(device, operation, *, writing=False):
                     break
                 raise BenchError(f"Loader failed at both speeds ({type(error).__name__})") from None
             print(f"Transfer failed ({type(error).__name__}), retrying at 115200", flush=True)
-        except (Exception, KeyboardInterrupt):
+        except (Exception, KeyboardInterrupt) as error:
             if not partial:
                 raise
+            # Preserve safety failures without exposing raw transport data.
+            if isinstance(error, BenchError):
+                detail = f"{error} "
             break
     raise BenchError(
-        "Flash may be partially written. Keep USB connected, confirm the same clock "
+        f"{detail}Flash may be partially written. Keep USB connected, confirm the same clock "
         "and retry recover --write with the same verified backup."
     )
 
