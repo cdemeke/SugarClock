@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
@@ -95,6 +96,8 @@ def verify_fleet(device: Device):
     try:
         client = FleetClient(DEFAULT_BASE_URL, load_token(), timeout=8)
         row = client.request("GET", f"/admin/api/devices/{device.fleet_id}")["device"]
+    except subprocess.TimeoutExpired:
+        raise BenchError("Fleet token lookup timed out. Check macOS Keychain access.") from None
     except (FleetClientError, KeyError, TypeError, ValueError):
         raise BenchError("Fleet device lookup failed. Check Fleet read access.") from None
     # Nicknames are mutable display metadata. An explicitly enrolled local

@@ -39,7 +39,11 @@ def adapters():
         tree = plistlib.loads(
             subprocess.check_output(["ioreg", "-p", "IOUSB", "-a", "-l"], timeout=5)
         )
-        connections = dict(sessions(tree))
+        connections = {}
+        for location, session in sessions(tree):
+            if location in connections:
+                raise BenchError(f"Ambiguous CH340 location {location} in ioreg")
+            connections[location] = session
     except (
         OSError,
         subprocess.SubprocessError,

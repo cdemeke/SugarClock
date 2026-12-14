@@ -1,5 +1,6 @@
 import json
 import struct
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,6 +51,13 @@ class LocalTest(unittest.TestCase):
 
 
 class IdentityTest(LocalTest):
+    @patch("hil.registry.load_token", side_effect=subprocess.TimeoutExpired("security", 5))
+    @patch("hil.registry.FleetClient")
+    def test_keychain_timeout_stops_before_fleet_request(self, client, token):
+        with self.assertRaisesRegex(BenchError, "Keychain"):
+            verify_fleet(A)
+        client.assert_not_called()
+
     def test_registry(self):
         path = self.root / "devices.json"
         path.write_text(json.dumps([vars(A), vars(B)]))
@@ -202,6 +210,20 @@ class IdentityTest(LocalTest):
 
 
 class SerialTest(unittest.TestCase):
+    @patch("hil.usb.subprocess.check_output")
+    @patch("hil.usb.ClockSerial.open")
+    def test_duplicate_usb_locations_never_open_serial(self, opening, output):
+        import plistlib
+
+        nodes = [
+            {"idVendor": 0x1A86, "idProduct": 0x7523, "locationID": 0x02100000, "sessionID": s}
+            for s in (456, A.usb_session)
+        ]
+        output.return_value = plistlib.dumps({"IORegistryEntryChildren": nodes})
+        with self.assertRaisesRegex(BenchError, "Ambiguous CH340 location"):
+            usb.open_port(A)
+        opening.assert_not_called()
+
     @patch("hil.usb.subprocess.check_output")
     def test_invalid_ioreg_fails_closed(self, output):
         import plistlib
