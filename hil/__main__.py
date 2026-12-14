@@ -65,6 +65,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     LOCAL.mkdir(exist_ok=True, mode=0o700)
+    if LOCAL.is_symlink() or LOCAL.stat().st_uid != os.getuid() or LOCAL.stat().st_mode & 0o077:
+        raise BenchError("Use a private .hil-local directory owned by you with mode 0700")
     registry = devices()
     if args.command == "inventory":
         return inventory(registry)
@@ -72,7 +74,10 @@ def main():
         raise BenchError("Device not enrolled")
     device = registry[args.device]
     with (LOCAL / f"{device.name}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BenchError(f"Another hil command is running for {device.name}") from None
         if args.command == "recover":
             if args.write:
                 verify_fleet(device)
@@ -86,10 +91,11 @@ def main():
         status = clock.ready(device)
         if args.command == "backup":
             print("Verified backup", flash.backup(device, status))
+            print("Keep a private copy outside this worktree before removing it. Avoid cloud sync.")
         elif args.command == "doctor":
             doctor(clock, device)
         elif args.command == "config-roundtrip":
-            flash.verify_backup(device, flash.latest(device))
+            flash.verify_backup(device, flash.latest(device), firmware=status["firmware_version"])
             roundtrip(clock, device)
 
 

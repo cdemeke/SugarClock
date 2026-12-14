@@ -19,7 +19,10 @@ Use the existing Fleet client and macOS Keychain profile `prod` or set
 local credential files, captures, registry and snapshots under `.hil-local/`
 with directory mode 0700 and file mode 0600. Backups contain plaintext secrets
 and frames can show private readings. Never publish them, attach them to a PR
-or force-add them to Git. Preserve the private backup before deleting a worktree.
+or force-add them to Git. Use a checkout outside cloud-synced locations,
+including Desktop and Documents when iCloud sync is enabled. Removing a
+worktree also removes its ignored backups. Keep a private copy of the complete
+snapshot directory on encrypted, unsynced storage before worktree cleanup.
 
 ## Pairing
 
@@ -110,7 +113,8 @@ hil recover --device clock-a
   frame. A 200 must contain 768 logical row-major RGB bytes. PNGs under
   `.hil-local/frames/` show the 32×8 drawing buffer before LED brightness
   correction. They cannot establish physical LED output.
-- **Config roundtrip** requires a matching verified backup. Only the brightness
+- **Config roundtrip** requires a verified backup of the current firmware
+  version. Take a fresh backup after settings changes. Only the brightness
   field is patched, by one step. GET /api/config verifies the change and the
   restored value even when automatic brightness is enabled. Avoid concurrent
   settings edits. If interrupted, check `.hil-local/clock-a-restore.txt`,
@@ -124,7 +128,9 @@ hil recover --device clock-a
   It checks the hashes before opening serial and verifies the device digest
   after writing. Keep power connected. Both loader commands try 460800 and
   fall back to 115200 on transfer errors, rechecking the socket and MAC.
-  After a restore, verify normal boot and rerun doctor.
+  If a write is interrupted, the image may be incomplete. Keep USB connected,
+  confirm the device identity and retry with the same verified source. After a
+  restore, verify normal boot and rerun doctor.
 - **Improv** is a library only. `improv.provision` takes an authorized stream
   with a short read timeout and in-memory credentials. The firmware announces
   READY when unconfigured or during the first two minutes after boot. Test

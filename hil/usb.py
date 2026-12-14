@@ -5,6 +5,7 @@ import plistlib
 import struct
 import subprocess
 import termios
+from xml.parsers.expat import ExpatError
 
 import serial
 from serial.tools.list_ports import comports
@@ -31,8 +32,22 @@ def sessions(node):
 
 
 def adapters():
-    tree = plistlib.loads(subprocess.check_output(["ioreg", "-p", "IOUSB", "-a", "-l"]))
-    connections = dict(sessions(tree))
+    try:
+        tree = plistlib.loads(
+            subprocess.check_output(["ioreg", "-p", "IOUSB", "-a", "-l"], timeout=5)
+        )
+        connections = dict(sessions(tree))
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        plistlib.InvalidFileException,
+        ExpatError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        ValueError,
+    ):
+        raise BenchError("Unable to read USB topology from macOS ioreg") from None
     return [(p, connections.get(p.location)) for p in comports() if (p.vid, p.pid) == CH340]
 
 
