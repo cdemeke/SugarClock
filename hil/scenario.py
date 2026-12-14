@@ -4,6 +4,7 @@ import secrets
 import signal
 import socket
 import time
+from datetime import datetime
 
 from . import LOCAL, BenchError, flash
 from .evidence import append, atomic, directory, load, report, stamp
@@ -49,6 +50,9 @@ def authorized(device, confirm, action):
         or baseline.get("scenario") != "baseline"
         or baseline.get("firmware") != "0.3.10"
         or baseline.get("count", 0) * baseline.get("interval_s", 0) < 86400 - 600
+        or baseline["deadline"] - datetime.fromisoformat(baseline["start"]).timestamp()
+        < 86400
+        or time.time() < baseline["deadline"]
     ):
         raise BenchError("Complete a 24-hour baseline on this installation first")
 

@@ -162,8 +162,7 @@ class Observer:
             status = self.clock.get("status")
             row["latency_ms"] = round(1000 * (time.monotonic() - start))
             row["lan"] = "incomplete"
-            debug = self.clock.get("debug")
-            self.clock.validate(self.device, status, debug)
+            debug = self.clock.verified_debug(self.device, status)
             if status["firmware_version"] != self.firmware:
                 row["lan"] = "firmware_changed"
                 return row

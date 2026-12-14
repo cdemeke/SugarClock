@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import LOCAL, BenchError
-from .monitor import new_run, preflight
+from .monitor import new_run, preflight, reserve
 
 
 def launch(device, args):
@@ -18,7 +18,7 @@ def launch(device, args):
         10 <= args.interval <= 600 and args.interval <= args.duration <= 172800
     ):
         raise BenchError("Start a new run with 10s–10m sampling, up to 48h")
-    preflight(device)
+    observer, _ = preflight(device)
     run = new_run()
     root = Path(__file__).resolve().parents[1]
     runtime = LOCAL / "jobs" / run
@@ -33,6 +33,7 @@ def launch(device, args):
             dest = runtime / src.relative_to(root)
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(src, dest)
+    reserve(device, args, run, observer)
     child = subprocess.Popen(
         [
             sys.executable,
@@ -63,7 +64,7 @@ def launch(device, args):
 def supervise(device, run, duration, interval):
     # A detached parent owns the idle sleep assertion and retries abnormal exits.
     # Give the submitting CLI time to release its exclusive device lock.
-    from .evidence import atomic, directory
+    from .evidence import atomic
 
     time.sleep(1)
     command = [
@@ -90,8 +91,6 @@ def supervise(device, run, duration, interval):
             Path.cwd() / "failure.json",
             {"at": int(time.time()), "exit": result.returncode},
         )
-        if not directory(run).exists() and time.time() > deadline - int(duration):
-            return
         time.sleep(30)
 
 

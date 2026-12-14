@@ -111,16 +111,49 @@ def repair_tail(folder):
                 f.truncate(data.rfind(b"\n") + 1)
 
 
+def reserve(device, args, run, observer):
+    folder = directory(run)
+    pointer = LOCAL / "monitor.json"
+    if (
+        pointer.exists()
+        and load(directory(load(pointer)["run"]) / "run.json")["state"] == "running"
+    ):
+        raise BenchError("A monitor is pending. Resume or stop it first.")
+    now = int(time.time())
+    meta = {
+        "run": run,
+        "scenario": "baseline",
+        "identity": flash.binding(device),
+        "device": device.name,
+        "firmware": observer.firmware,
+        "parameters": observer.cfg,
+        "interval_s": args.interval,
+        "start": stamp(now),
+        "deadline": now + args.duration,
+        "state": "running",
+        "heartbeat": now,
+        "count": 0,
+        "restoration": "unchanged",
+    }
+    RUNS.mkdir(exist_ok=True)
+    folder.mkdir()
+    atomic(folder / "run.json", meta)
+    atomic(pointer, {"run": run})
+    return meta
+
+
 def monitor(device, args):
     run = args.resume or new_run()
     folder = directory(run)
-    restart = bool(args.resume and folder.exists())
     now = int(time.time())
-    if restart:
+    if args.resume:
+        if not folder.is_dir():
+            raise BenchError("Cannot resume an unknown run")
         meta = load(folder / "run.json")
         if meta["identity"] != flash.binding(device) or meta["scenario"] != "baseline":
             raise BenchError("Monitor identity mismatch")
         if meta["state"] != "running":
+            report(folder)
             return
         if (folder / "stop").exists() or now >= meta["deadline"]:
             meta.update(
@@ -130,32 +163,16 @@ def monitor(device, args):
             atomic(folder / "run.json", meta)
             report(folder)
             return
-    elif not (10 <= args.interval <= 600 and args.interval <= args.duration <= 172800):
-        raise BenchError("Use 10s–10m sampling and a duration up to 48h")
-    observer, _ = preflight(device)
-    if not restart:
-        now = int(time.time())
-        meta = {
-            "run": run,
-            "scenario": "baseline",
-            "identity": flash.binding(device),
-            "device": device.name,
-            "firmware": observer.firmware,
-            "parameters": observer.cfg,
-            "interval_s": args.interval,
-            "start": stamp(now),
-            "deadline": now + args.duration,
-            "state": "running",
-            "heartbeat": now,
-            "count": 0,
-            "restoration": "unchanged",
-        }
-        RUNS.mkdir(exist_ok=True)
-        folder.mkdir()
-        atomic(folder / "run.json", meta)
-    elif meta["parameters"] != observer.cfg:
-        raise BenchError("Baseline settings changed")
-    atomic(LOCAL / "monitor.json", {"run": run})
+        observer, _ = preflight(device)
+        if meta["parameters"] != observer.cfg:
+            raise BenchError("Baseline settings changed")
+    else:
+        if not (
+            10 <= args.interval <= 600 and args.interval <= args.duration <= 172800
+        ):
+            raise BenchError("Use 10s–10m sampling and a duration up to 48h")
+        observer, _ = preflight(device)
+        meta = reserve(device, args, run, observer)
     repair_tail(folder)
     interval = meta["interval_s"]
     timeline = Timeline(interval)
@@ -164,6 +181,7 @@ def monitor(device, args):
         timeline.observe(item)
         total += 1
         frames += int("frame" in item)
+    restart = bool(args.resume and total)
     print("Baseline", run, "until", stamp(meta["deadline"]), flush=True)
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

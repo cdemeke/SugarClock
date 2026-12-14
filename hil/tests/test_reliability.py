@@ -163,6 +163,53 @@ class PrivateTest(unittest.TestCase):
 
 
 class MonitoringTests(PrivateTest):
+    def test_reserved_run_is_stoppable_before_worker_launch(self):
+        args = Mock(interval=30, duration=86400, resume=RUN)
+        with (
+            patch.object(monitor, "LOCAL", self.root),
+            patch.object(monitor, "RUNS", self.root),
+            patch.object(evidence, "RUNS", self.root),
+            patch.object(monitor, "preflight") as preflight,
+        ):
+            with self.assertRaisesRegex(BenchError, "unknown"):
+                monitor.monitor(DEVICE, args)
+            observer = Mock(firmware="0.3.10", cfg=settings(CONFIG))
+            monitor.reserve(DEVICE, args, RUN, observer)
+            with self.assertRaisesRegex(BenchError, "pending"):
+                monitor.reserve(DEVICE, args, monitor.new_run(), observer)
+            monitor.control("stop")
+            monitor.monitor(DEVICE, args)
+            self.assertEqual(
+                evidence.load(self.root / RUN / "report.json")["state"], "stopped"
+            )
+            preflight.assert_not_called()
+
+    def test_worker_resume_preserves_gap_and_deadline(self):
+        args = Mock(interval=30, duration=86400, resume=RUN)
+        observer = Mock(firmware="0.3.10", cfg=settings(CONFIG))
+        folder = self.root / RUN
+
+        def final_sample(t):
+            (folder / "stop").touch()
+            return sample(t, lan="unreachable", uptime_s=None)
+
+        observer.sample.side_effect = final_sample
+        with (
+            patch.object(monitor, "LOCAL", self.root),
+            patch.object(monitor, "RUNS", self.root),
+            patch.object(evidence, "RUNS", self.root),
+            patch.object(monitor, "signal"),
+            patch.object(monitor, "preflight", return_value=(observer, {})),
+        ):
+            meta = monitor.reserve(DEVICE, args, RUN, observer)
+            evidence.append(folder, sample(meta["heartbeat"] - 100, events=[]))
+            monitor.monitor(DEVICE, args)
+            result = evidence.load(folder / "report.json")
+            self.assertEqual(result["deadline"], meta["deadline"])
+            self.assertFalse(result["assertions"]["no_monitor_gap_incident"])
+            self.assertFalse(result["assertions"]["no_monitor_restart_incident"])
+            self.assertEqual(result["samples"], 2)
+
     def test_real_thresholds(self):
         for age, count, stale in [
             (420, 0, False),
@@ -235,7 +282,7 @@ class MonitoringTests(PrivateTest):
         obs = Observer(DEVICE, c, "0.3.10", settings(CONFIG))
         with patch.object(c, "get", return_value={"installation_id": "other"}) as get:
             self.assertEqual(obs.sample(0)["lan"], "identity_mismatch")
-        self.assertEqual(get.call_count, 2)
+        get.assert_called_once_with("status")
 
     def test_independent_incidents_and_recovery(self):
         timeline = Timeline(30)
@@ -471,6 +518,8 @@ class SafetyTests(PrivateTest):
                 "identity": flash.binding(d),
                 "firmware": "0.3.10",
                 "count": 2880,
+                "deadline": 86400,
+                "start": evidence.stamp(0),
                 "interval_s": 30,
             }
             evidence.atomic(folder / "run.json", meta)

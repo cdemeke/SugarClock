@@ -86,18 +86,21 @@ class Clock:
 
     def identity(self, device: Device):
         status = self.get("status")
-        return self.validate(device, status, self.get("debug"))
+        self.verified_debug(device, status)
+        return status
 
-    def validate(self, device, status, debug):
+    def verified_debug(self, device, status):
         if (
             status.get("installation_id") != device.installation_id
             or status.get("hardware") != HARDWARE
             or status.get("wifi_ip") != self.ip
             or not status.get("firmware_version")
-            or debug.get("mac") != device.mac
         ):
             raise IdentityMismatch("LAN installation, hardware or Wi-Fi MAC mismatch")
-        return status
+        debug = self.get("debug")
+        if debug.get("mac") != device.mac:
+            raise IdentityMismatch("Wi-Fi MAC mismatch")
+        return debug
 
     def ready(self, device: Device):
         status = self.identity(device)
