@@ -114,6 +114,7 @@ class Visual(Protocol):
 class Observer:
     def __init__(self, device, clock, firmware, cfg):
         self.device, self.clock, self.firmware, self.cfg = device, clock, firmware, cfg
+        self.poll_fleet = True
         self.fleet_at = self.seen = self.connectivity = None
         self.rediscover = False
 
@@ -132,7 +133,7 @@ class Observer:
             fleet_probe_s=None,
             **metrics({}, {}, {}, {}, self.cfg),
         )
-        if self.fleet_at is None or now - self.fleet_at >= 120:
+        if self.poll_fleet and (self.fleet_at is None or now - self.fleet_at >= 120):
             self.fleet_at = now
             try:
                 fleet = verify_fleet(self.device)
@@ -143,8 +144,11 @@ class Observer:
                 )
             except (BenchError, OSError, ValueError):
                 self.seen = None
-        row["fleet_probe_s"] = now - self.fleet_at
-        if self.seen is not None and self.seen <= now + 10:
+        if not self.poll_fleet:
+            row["fleet"] = "not_sampled"
+        elif self.fleet_at is not None:
+            row["fleet_probe_s"] = now - self.fleet_at
+        if self.poll_fleet and self.seen is not None and self.seen <= now + 10:
             age = row["fleet_age_s"] = max(0, now - self.seen)
             # Keep the last confirmed classification between Fleet reads.
             row["fleet"] = self.connectivity or (
@@ -197,8 +201,10 @@ class Observer:
 
 def conditions(row):
     # Unknown observations never close an incident.
-    result = {"lan": row["lan"] != "ok", "fleet_probe": row["fleet"] == "unavailable"}
-    if not result["fleet_probe"]:
+    result = {"lan": row["lan"] != "ok"}
+    if row["fleet"] != "not_sampled":
+        result["fleet_probe"] = row["fleet"] == "unavailable"
+    if result.get("fleet_probe") is False:
         result["fleet"] = row["fleet"] != "online"
     if row["lan"] == "ok":
         if row["failures"] is not None:

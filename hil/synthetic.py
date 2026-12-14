@@ -1,7 +1,10 @@
 """One-client synthetic HTTPS origin. No request logging or upstream connections."""
 
 import json
+import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -132,9 +135,44 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def bind_interface(sock, host):
+    # Darwin netinet/in.h. Privileged ports can require INADDR_ANY even
+    # without a privileged service on the selected private interface.
+    ip_bound_if = getattr(socket, "IP_BOUND_IF", 25)
+    check_ip(host)
+    for index, name in socket.if_nameindex():
+        result = subprocess.run(
+            ["/usr/sbin/ipconfig", "getifaddr", name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+        )
+        if result.returncode == 0 and result.stdout.strip() == host:
+            sock.setsockopt(socket.IPPROTO_IP, ip_bound_if, index)
+            if index and sock.getsockopt(socket.IPPROTO_IP, ip_bound_if) == index:
+                sock.bind(("", 443))
+                return
+            break
+    raise BenchError("Cannot isolate port 443 on the lab interface")
+
+
 class Listener(HTTPServer):
+    def server_bind(self):
+        try:
+            super().server_bind()
+        except PermissionError:
+            host, port = self.server_address
+            if sys.platform != "darwin" or port != 443 or host == "127.0.0.1":
+                raise
+            bind_interface(self.socket, host)
+            self.server_name, self.server_port = host, port
+
     def verify_request(self, request, address):
-        return address[0] == self.origin.peer
+        return (
+            address[0] == self.origin.peer
+            and request.getsockname()[0] == self.origin.host
+        )
 
     def finish_request(self, request, address):
         request.settimeout(4)
@@ -166,7 +204,12 @@ class Origin:
         self.closing = threading.Event()
         if self.steps[0].get("fault") == "offline":
             return
-        self.server = Listener((self.host, self.port), Handler)
+        try:
+            self.server = Listener((self.host, self.port), Handler)
+        except (OSError, subprocess.SubprocessError):
+            raise BenchError(
+                "Lab HTTPS bind failed. Check the interface, permissions and port availability."
+            ) from None
         self.server.origin = self
         self.port = self.server.server_port
         self.worker = threading.Thread(

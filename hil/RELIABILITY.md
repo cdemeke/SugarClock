@@ -135,6 +135,10 @@ Drop closes a connection, unavailable removes the listener, and timeout
 delays longer than firmware's read timeout. Ctrl-C stops serving. The CLI
 only listens on loopback. Only the gated exercise binds a single private
 interface, restricts peers to the validated IP and uses a random URL.
+On macOS, if direct binding to the private address on port 443 is denied,
+the fallback scopes the socket to that interface with IP_BOUND_IF, verifies
+the index and binds INADDR_ANY on that interface only. Both peer and local
+addresses must match before TLS. No privilege escalation.
 The self-signed certificate is ephemeral. No upstream proxy or request logs.
 Keep future provider adapters separate from the generic response builder.
 The [synthetic scorecard](example.html) uses simulated time and loopback
@@ -142,8 +146,11 @@ TLS. Its timings say nothing about physical recovery.
 
 ## Active exercise requires separate approval
 
-**Do not run on a clock used for alerts.** Review the completed baseline
-first. Require explicit owner approval for settings saves, exclusive access
+**Do not run on a clock anyone relies on for alerts.** A dedicated lab
+clock may have Dexcom configured, but its display and alerts will be synthetic
+or unavailable during testing. Review the completed baseline first. The gate
+requires a 24-hour window and at least 23 h 50 min of verified LAN samples
+with uptime and provider counters. Review gaps, incidents and resets yourself. Require explicit owner approval for settings saves, exclusive access
 through restoration and a confirmed local-only clock-a. Stock
 [settings_apply](../src/settings_apply.cpp) saves to NVS. If no persistent
 writes are allowed, remain passive. No command schedules the next phase.
@@ -167,7 +174,12 @@ A nonempty hidden URL or bearer token cannot safely be round-tripped.
 Use an isolated, credential-free lab clock or a future volatile lab override
 when these preconditions fail. No flash restore is part of this workflow.
 
-An exception, timeout or Ctrl-C attempts verified restoration. Preserve
+An exception, timeout or Ctrl-C attempts verified restoration. The CLI
+ignores additional SIGINT and SIGTERM during rollback. It retries LAN
+verification with backoff for up to 330 s of waits plus network time, with
+at most three inverse POSTs. A lost USB session does not block this inverse.
+The recovery command still requires the verified backup and Fleet match.
+Preserve
 the journal if readback fails. Recover rechecks binding, backup, OTA and
 the visible config before retrying. If another editor changed settings,
 stop and reconcile with the owner. The API cannot compare-and-swap,
@@ -180,7 +192,9 @@ The runner checks fresh API data and the expected digit pixels, observes
 five-failure stale handling and ten 503s with NO_DATA or NET_LIMITED,
 then verifies a different synthetic value and frame after recovery. It
 allows two polls plus 30 s for health and recovery, twelve polls plus 30 s
-for the fault, and samples every five seconds. Times are first observations
+for the fault, and waits five seconds between samples. Fleet is checked
+during preflight and excluded from the timed exercise so Keychain or cloud
+latency cannot contaminate recovery timing. Times are first observations
 since restoring service. Reset, telemetry gaps, missing transitions, stuck
 pixels and unverified restoration fail the exercise. No forced polling,
 manual restart or settings edits are part of the recovery interval.

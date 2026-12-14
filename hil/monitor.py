@@ -26,14 +26,19 @@ def new_run():
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(4)
 
 
-def preflight(device):
-    port_for(device)
+class FirmwareChanged(BenchError):
+    pass
+
+
+def preflight(device, *, restoring=False):
+    if not restoring:
+        port_for(device)
     fleet = verify_fleet(device)
     clock = locate(device)
     status = clock.ready(device)
     version = status["firmware_version"]
     if version != "0.3.10" or fleet.get("firmware_version") != version:
-        raise BenchError("Expected matching LAN and Fleet firmware 0.3.10")
+        raise FirmwareChanged("Expected matching LAN and Fleet firmware 0.3.10")
     flash.verify_backup(device, flash.latest(device), firmware=version)
     config = clock.get("config")
     return Observer(device, clock, version, settings(config)), config
@@ -150,8 +155,11 @@ def monitor(device, args):
         if not folder.is_dir():
             raise BenchError("Cannot resume an unknown run")
         meta = load(folder / "run.json")
-        if meta["identity"] != flash.binding(device) or meta["scenario"] != "baseline":
+        if meta["scenario"] != "baseline" or meta["device"] != device.name:
             raise BenchError("Monitor identity mismatch")
+        if meta["state"] == "running" and meta["identity"] != flash.binding(device):
+            meta.update(state="identity_mismatch", end=stamp(now))
+            atomic(folder / "run.json", meta)
         if meta["state"] != "running":
             report(folder)
             return
@@ -163,9 +171,18 @@ def monitor(device, args):
             atomic(folder / "run.json", meta)
             report(folder)
             return
-        observer, _ = preflight(device)
-        if meta["parameters"] != observer.cfg:
-            raise BenchError("Baseline settings changed")
+        try:
+            observer, _ = preflight(device)
+        except FirmwareChanged:
+            meta["state"] = "firmware_changed"
+        else:
+            if meta["parameters"] != observer.cfg:
+                meta["state"] = "settings_changed"
+        if meta["state"] != "running":
+            meta["end"] = stamp(time.time())
+            atomic(folder / "run.json", meta)
+            report(folder)
+            return
     else:
         if not (
             10 <= args.interval <= 600 and args.interval <= args.duration <= 172800

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import signal
 import time
 from contextlib import contextmanager
 
@@ -54,6 +55,19 @@ def sync_parent(path):
         os.close(fd)
 
 
+@contextmanager
+def protect_restore():
+    # CLI runs on the main thread. A second interrupt must not interrupt rollback.
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, signal.SIG_IGN)
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 class Transaction:
     def __init__(self, observer, path):
         self.observer = observer
@@ -62,14 +76,19 @@ class Transaction:
         self.path = path
         self.result = "unchanged"
 
-    def read(self):
-        port_for(self.device)
+    def read(self, *, restoring=False):
+        if not restoring:
+            port_for(self.device)
         if self.clock.ready(self.device)["firmware_version"] != "0.3.10":
             raise BenchError("Unexpected firmware")
         return self.clock.get("config")
 
+    @protect_restore()
     def restore(self):
-        journal = load(self.path)
+        try:
+            journal = load(self.path)
+        except (OSError, ValueError):
+            raise BenchError("Missing or invalid restoration journal") from None
         if (
             journal.get("identity") != flash.binding(self.device)
             or journal.get("firmware") != "0.3.10"
@@ -77,9 +96,14 @@ class Transaction:
         ):
             raise BenchError("Wrong restoration journal")
         self.result = "unverified"
-        for attempt in range(4):
+        # Back off across AP roaming and busy OTA. Limit POSTs separately
+        # from read retries so an ambiguous acknowledgement never floods NVS.
+        posts = 0
+        for delay in (0, 1, 2, 4, 8, 15, *([30] * 10)):
+            if delay:
+                time.sleep(delay)
             try:
-                current = self.read()
+                current = self.read(restoring=True)
                 if fingerprint(current) == journal["before"]:
                     eligible(current)
                     self.result = "verified"
@@ -87,17 +111,17 @@ class Transaction:
                     sync_parent(self.path)
                     return
                 if (
-                    attempt == 3
+                    posts >= 3
                     or current.get("has_auth_token") is not False
                     or fingerprint({**current, "configuration_saved": True})
                     != journal["temporary"]
                 ):
                     break
                 # Null clears an empty-before secret. An empty string is ignored.
+                posts += 1
                 self.clock.get("config", provider="restore")
             except (BenchError, OSError):
                 pass
-            time.sleep(1)
         raise BenchError(
             "RESTORE UNVERIFIED. Preserve journal and run scenario recover."
         )
@@ -112,6 +136,8 @@ class Transaction:
             raise BenchError("Settings changed during preflight")
         before = fingerprint(original)
         temporary = fingerprint({**original, "data_source": 0, "has_server_url": True})
+        if fingerprint(self.read()) != before:
+            raise BenchError("Concurrent configuration change")
         self.result = "unverified"
         atomic(
             self.path,
@@ -126,8 +152,6 @@ class Transaction:
         )
         sync_parent(self.path)
         try:
-            if fingerprint(self.read()) != before:
-                raise BenchError("Concurrent configuration change")
             if (
                 self.clock.get("config", provider=origin.url).get("status") != "ok"
                 or fingerprint(self.read()) != temporary

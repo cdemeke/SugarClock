@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import signal
 import ssl
 import unittest
 from contextlib import redirect_stderr
@@ -11,7 +13,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from hil import HARDWARE, BenchError, evidence, flash, monitor, scenario
+from hil import (
+    HARDWARE,
+    BenchError,
+    evidence,
+    flash,
+    monitor,
+    scenario,
+    supervise,
+    synthetic,
+)
+from hil import __main__ as cli
 from hil.clock import Clock
 from hil.framebuffer import Frame
 from hil.observations import Observer, Timeline, metrics, settings
@@ -68,6 +80,30 @@ class SyntheticTests(unittest.TestCase):
     def setUp(self):
         self.origin = Origin()
         self.addCleanup(self.origin.close)
+
+    def test_scoped_darwin_bind_and_peer_filter(self):
+        sock = Mock()
+        with (
+            patch("hil.synthetic.socket.if_nameindex", return_value=[(5, "en1")]),
+            patch(
+                "hil.synthetic.subprocess.run",
+                return_value=Mock(returncode=0, stdout=DEVICE.ip),
+            ),
+        ):
+            sock.getsockopt.return_value = 0
+            with self.assertRaises(BenchError):
+                synthetic.bind_interface(sock, DEVICE.ip)
+            sock.bind.assert_not_called()
+            sock.getsockopt.return_value = 5
+            synthetic.bind_interface(sock, DEVICE.ip)
+            sock.bind.assert_called_once_with(("", 443))
+        listener = Mock(origin=Mock(host=DEVICE.ip, peer="192.168.0.4"))
+        sock.getsockname.return_value = (DEVICE.ip, 443)
+        check = synthetic.Listener.verify_request
+        self.assertTrue(check(listener, sock, ("192.168.0.4", 123)))
+        self.assertFalse(check(listener, sock, ("192.168.0.3", 123)))
+        sock.getsockname.return_value = ("192.168.0.1", 443)
+        self.assertFalse(check(listener, sock, ("192.168.0.4", 123)))
 
     def test_timing(self):
         plans = definitions()
@@ -163,6 +199,37 @@ class PrivateTest(unittest.TestCase):
 
 
 class MonitoringTests(PrivateTest):
+    def test_supervisor_retry_and_clean_exit(self):
+        with (
+            patch(
+                "hil.supervise.subprocess.run",
+                side_effect=[Mock(returncode=1), Mock(returncode=0)],
+            ) as run,
+            patch("hil.supervise.time.sleep"),
+            patch("hil.supervise.Path.cwd", return_value=self.root),
+        ):
+            supervise.supervise(DEVICE.name, RUN, "86400", "30")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0][-2:], ["--resume", RUN])
+        self.assertEqual(evidence.load(self.root / "failure.json")["exit"], 1)
+
+    def test_supervisor_snapshots_sources(self):
+        with (
+            patch.object(supervise, "LOCAL", self.root),
+            patch.object(supervise, "reserve") as reserve,
+            patch.object(supervise, "preflight", return_value=(Mock(), {})),
+            patch.object(supervise, "new_run", return_value=RUN),
+            patch.object(supervise.sys, "platform", "darwin"),
+            patch.object(supervise.subprocess, "Popen") as process,
+        ):
+            supervise.launch(DEVICE, Mock(resume=None, duration=86400, interval=30))
+        reserve.assert_called_once()
+        runtime = process.call_args.kwargs["cwd"]
+        self.assertTrue(process.call_args.kwargs["start_new_session"])
+        self.assertTrue((runtime / "hil/monitor.py").is_file())
+        self.assertTrue((runtime / "fleet/client.py").is_file())
+        self.assertFalse((runtime / "devices.json").exists())
+
     def test_reserved_run_is_stoppable_before_worker_launch(self):
         args = Mock(interval=30, duration=86400, resume=RUN)
         with (
@@ -527,7 +594,10 @@ class SafetyTests(PrivateTest):
                 with self.assertRaisesRegex(BenchError, "running"):
                     scenario.authorized(d, d.installation_id, action)
             evidence.atomic(folder / "run.json", {**meta, "state": "complete"})
-            scenario.authorized(d, d.installation_id, "run")
+            with self.assertRaisesRegex(BenchError, "Insufficient"):
+                scenario.authorized(d, d.installation_id, "run")
+            with patch.object(scenario, "samples", return_value=[sample(0)] * 2880):
+                scenario.authorized(d, d.installation_id, "run")
 
     def test_secret_and_config_gates(self):
         eligible(CONFIG)
@@ -575,6 +645,79 @@ class SafetyTests(PrivateTest):
                     "server_url": None if url == "restore" else url,
                 },
             )
+
+    def test_roam_and_second_interrupt_during_restore(self):
+        clock = self.lab.clock
+        old = signal.getsignal(signal.SIGINT)
+
+        def retry(device):
+            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            if ready.call_count < 7:
+                raise BenchError("OTA busy")
+            return {"firmware_version": "0.3.10"}
+
+        with self.tx.switch(self.lab.origin, RUN):
+            ready = clock.ready = Mock(side_effect=retry)
+        self.assertGreater(ready.call_count, 7)
+        self.assertEqual(signal.getsignal(signal.SIGINT), old)
+        self.assertFalse(self.tx.path.exists())
+        self.assertEqual(clock.config, CONFIG)
+
+    def test_recover_action_and_journal_gate(self):
+        journal = self.root / "clock-a-provider.json"
+        tx = Transaction(self.lab, journal)
+        folder = self.root / RUN
+        folder.mkdir()
+        evidence.atomic(
+            folder / "run.json",
+            {
+                "identity": flash.binding(DEVICE),
+                "scenario": "provider-outage",
+                "run": RUN,
+                "state": "running",
+                "assertions": {},
+            },
+        )
+        with (
+            self.assertRaisesRegex(BenchError, "UNVERIFIED"),
+            tx.switch(self.lab.origin, RUN),
+        ):
+            self.lab.clock.offline = True
+        self.lab.clock.offline = False
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        with (
+            patch.object(cli, "LOCAL", self.root),
+            patch.object(scenario, "LOCAL", self.root),
+            patch.object(evidence, "RUNS", self.root),
+            patch.object(cli, "devices", return_value={"clock-a": DEVICE}),
+            patch.object(scenario, "preflight", return_value=(self.lab, {})) as check,
+        ):
+            for command in (["recover", "--write"], ["monitor"], ["config-roundtrip"]):
+                with (
+                    patch("sys.argv", ["hil", *command, "--device", "clock-a"]),
+                    self.assertRaisesRegex(BenchError, "journal"),
+                ):
+                    cli.main()
+            with patch(
+                "sys.argv",
+                [
+                    "hil",
+                    "scenario",
+                    "recover",
+                    "--device",
+                    "clock-a",
+                    "--approve-installation",
+                    DEVICE.installation_id,
+                ],
+            ):
+                cli.main()
+            check.assert_called_once_with(DEVICE, restoring=True)
+            result = evidence.load(folder / "report.json")
+            self.assertEqual(result["restoration"], "verified")
+            self.assertEqual(result["state"], "interrupted")
+            self.assertFalse(journal.exists())
 
     def test_interrupt_and_lost_response(self):
         for error in (KeyboardInterrupt, TimeoutError):

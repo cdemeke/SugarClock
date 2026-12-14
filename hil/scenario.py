@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 
 from . import LOCAL, BenchError, flash
-from .evidence import append, atomic, directory, load, report, stamp
+from .evidence import append, atomic, directory, load, report, samples, stamp
 from .monitor import new_run, preflight
 from .observations import Timeline
 from .restoration import Transaction, eligible
@@ -39,7 +39,8 @@ def authorized(device, confirm, action):
         )
     pointer = LOCAL / "monitor.json"
     if pointer.exists():
-        baseline = load(directory(load(pointer)["run"]) / "run.json")
+        folder = directory(load(pointer)["run"])
+        baseline = load(folder / "run.json")
         if baseline["state"] == "running":
             raise BenchError("Baseline still running")
     else:
@@ -55,6 +56,15 @@ def authorized(device, confirm, action):
         or time.time() < baseline["deadline"]
     ):
         raise BenchError("Complete a 24-hour baseline on this installation first")
+    if action == "run":
+        observed = sum(
+            row.get("lan") == "ok"
+            and row.get("uptime_s") is not None
+            and row.get("failures") is not None
+            for row in samples(folder)
+        )
+        if observed * baseline["interval_s"] < 86400 - 600:
+            raise BenchError("Insufficient verified telemetry for the baseline")
 
 
 def local_address(peer):
@@ -73,6 +83,7 @@ class Exercise:
             meta,
             timer,
         )
+        observer.poll_fleet = False
         self.poll = observer.cfg["poll_s"]
         self.timeline = Timeline(5)
         self.visual = observer.visual()
@@ -229,22 +240,28 @@ def scenario(device, args):
         journal.exists() or (LOCAL / f"{device.name}-restore.txt").exists()
     ):
         raise BenchError("Unresolved restoration marker")
-    observer, cfg = preflight(device)
-    tx = Transaction(observer, journal)
     if args.action == "recover":
-        folder = directory(load(journal)["run"])
-        meta = load(folder / "run.json")
+        try:
+            folder = directory(load(journal)["run"])
+            meta = load(folder / "run.json")
+        except (OSError, ValueError, KeyError, TypeError):
+            raise BenchError(
+                "Missing or invalid provider journal or run metadata"
+            ) from None
         if (
             meta["identity"] != flash.binding(device)
             or meta["scenario"] != "provider-outage"
         ):
             raise BenchError("Invalid scenario binding")
-        tx.restore()
+        observer, _ = preflight(device, restoring=True)
+        Transaction(observer, journal).restore()
         meta.update(state="interrupted", restoration="verified", end=stamp(time.time()))
         meta["assertions"]["configuration_restored"] = True
         atomic(folder / "run.json", meta)
         print(report(folder))
         return
+    observer, cfg = preflight(device)
+    tx = Transaction(observer, journal)
     eligible(cfg)
     run = new_run()
     folder = directory(run)
