@@ -89,12 +89,11 @@ class Exercise:
         observer.poll_fleet = False
         self.poll = observer.cfg["poll_s"]
         self.timeline = Timeline(5)
-        self.visual = observer.visual()
         self.frames = 0
         self.checks = meta["assertions"]
 
     def capture(self, row):
-        frame = self.visual.capture()
+        frame = self.observer.visual().capture()
         row["boot"] = frame.epoch
         if self.frames < 80:
             path = self.folder / f"frame-{self.frames}.png"
@@ -104,7 +103,11 @@ class Exercise:
         return frame
 
     def log(self, row):
-        row["events"] = self.timeline.observe(row)
+        previous = self.timeline.previous
+        crossing = previous and (
+            previous["phase"] == "before" or row["phase"] == "restored"
+        )
+        row["events"] = self.timeline.observe(row, configuration_wait=crossing)
         append(self.folder, row)
         if any(e["event"] in ("reset", "monitor_gap") for e in row["events"]):
             raise BenchError("Reset or monitoring gap during scenario")

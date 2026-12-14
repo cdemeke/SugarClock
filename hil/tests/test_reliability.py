@@ -105,6 +105,15 @@ class SyntheticTests(unittest.TestCase):
         sock.getsockname.return_value = ("192.168.0.1", 443)
         self.assertFalse(check(listener, sock, ("192.168.0.4", 123)))
 
+    def test_phase_changes_keep_the_same_listener(self):
+        self.origin.select("healthy")
+        server = self.origin.server
+        for name, code in (("healthy", 200), ("outage", 503), ("recovered", 200)):
+            self.origin.select(name)
+            self.assertIs(server, self.origin.server)
+            self.assertEqual(fetch(self.origin)[0], code)
+            self.assertEqual(self.origin.requests, 1)
+
     def test_timing(self):
         plans = definitions()
 
@@ -245,6 +254,9 @@ class MonitoringTests(PrivateTest):
             with self.assertRaisesRegex(BenchError, "pending"):
                 monitor.reserve(DEVICE, args, monitor.new_run(), observer)
             monitor.control("stop")
+            self.assertEqual(
+                evidence.load(self.root / RUN / "run.json")["state"], "stopped"
+            )
             monitor.monitor(DEVICE, args)
             self.assertEqual(
                 evidence.load(self.root / RUN / "report.json")["state"], "stopped"
@@ -380,6 +392,38 @@ class MonitoringTests(PrivateTest):
         with patch.object(c, "get", return_value={"installation_id": "other"}) as get:
             self.assertEqual(obs.sample(0)["lan"], "identity_mismatch")
         get.assert_called_once_with("status")
+
+    def test_rediscovery_tries_all_verified_addresses(self):
+        observer = Observer(DEVICE, Clock(DEVICE.ip), "0.3.10", settings(CONFIG))
+        observer.poll_fleet = False
+        observer.rediscover = True
+        stale = "192.168.0.2"
+        wrong = "192.168.0.3"
+
+        def request(clock, path):
+            if clock.ip == stale:
+                raise BenchError("dead lease")
+            if clock.ip == wrong:
+                return {"installation_id": "other"}
+            if path == "status":
+                return {
+                    "installation_id": DEVICE.installation_id,
+                    "hardware": HARDWARE,
+                    "wifi_ip": clock.ip,
+                    "firmware_version": "0.3.10",
+                }
+            return {"mac": DEVICE.mac} if path == "debug" else {}
+
+        with (
+            patch("hil.clock.cached_ips", return_value=[stale, stale, wrong]),
+            patch.object(Clock, "get", autospec=True, side_effect=request) as get,
+        ):
+            self.assertEqual(observer.sample(0)["lan"], "ok")
+            self.assertEqual(observer.clock.ip, DEVICE.ip)
+            self.assertEqual(
+                [call.args[0].ip for call in get.call_args_list[:3]],
+                [stale, wrong, DEVICE.ip],
+            )
 
     def test_independent_incidents_and_recovery(self):
         timeline = Timeline(30)
@@ -578,7 +622,11 @@ def simulate(root, **options):
         "firmware": "0.3.10 (simulation)",
         "parameters": {"poll_s": 15, "fault": 503, "failure_target": 10},
     }
-    with patch("hil.restoration.port_for"), patch("hil.restoration.time.sleep"):
+    with (
+        patch("hil.restoration.port_for"),
+        patch("hil.restoration.locate", side_effect=BenchError("offline")),
+        patch("hil.restoration.time.sleep"),
+    ):
         scenario.execute(lab, origin, tx, root, meta, lab)
     return lab
 
@@ -590,6 +638,9 @@ class SafetyTests(PrivateTest):
             replace_call = patch(target)
             replace_call.start()
             self.addCleanup(replace_call.stop)
+        locate = patch("hil.restoration.locate", side_effect=BenchError("offline"))
+        self.locate = locate.start()
+        self.addCleanup(locate.stop)
         self.lab = Lab(Mock(url="lab"))
         self.tx = Transaction(self.lab, self.root / "journal")
 
@@ -677,6 +728,20 @@ class SafetyTests(PrivateTest):
                     "server_url": None if url == "restore" else url,
                 },
             )
+
+    def test_restore_moves_to_verified_dhcp_address(self):
+        first = self.lab.clock
+        replacement = FakeClock()
+        replacement.ip = "192.168.0.9"
+        self.locate.side_effect = None
+        self.locate.return_value = replacement
+        with self.tx.switch(self.lab.origin, RUN):
+            replacement.config = first.config.copy()
+            first.offline = True
+        self.assertIs(self.lab.clock, replacement)
+        self.assertEqual(first.writes, ["lab"])
+        self.assertEqual(replacement.writes, ["restore"])
+        self.assertEqual(replacement.config, CONFIG)
 
     def test_roam_and_second_interrupt_during_restore(self):
         clock = self.lab.clock
@@ -808,6 +873,35 @@ class SafetyTests(PrivateTest):
 
 
 class ExerciseTests(PrivateTest):
+    def test_setup_and_rollback_are_not_sampling_gaps(self):
+        old = FakeClock.get
+        original = Lab.__init__
+
+        def init(lab, origin):
+            original(lab, origin)
+            lab.clock.timer = lab
+
+        def slow(clock, path, *, provider=None):
+            if provider is not None:
+                clock.timer.sleep(45)
+            return old(clock, path, provider=provider)
+
+        with patch.object(Lab, "__init__", init), patch.object(FakeClock, "get", slow):
+            simulate(self.root)
+        result = evidence.load(self.root / "report.json")
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(
+            sum(e["event"] == "configuration_wait" for e in result["timeline"]), 2
+        )
+        self.assertEqual(result["fresh_recovery_s"], 15)
+
+    def test_boundary_does_not_hide_restart_or_gap_during_exercise(self):
+        for phase, epoch in (("healthy", "a"), ("restored", "b")):
+            run = scenario.Exercise(Lab(Mock()), Mock(), self.root, {"assertions": {}})
+            run.log(sample(0, phase="recovered", boot="a"))
+            with self.assertRaisesRegex(BenchError, "Reset or monitoring gap"):
+                run.log(sample(60, phase=phase, boot=epoch))
+
     def test_auto_recovery(self):
         lab = simulate(self.root)
         self.assertEqual(lab.clock.config, CONFIG)

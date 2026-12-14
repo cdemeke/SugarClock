@@ -1,5 +1,6 @@
 """Passive sampling with restartable, wall-clock-bounded runs."""
 
+import fcntl
 import re
 import secrets
 import signal
@@ -56,6 +57,21 @@ def control(action):
     if action == "stop" and meta["state"] == "running":
         (folder / "stop").touch()
         print("Stop requested")
+        # A dead worker cannot consume the marker. Finalize only if the
+        # device lock is free, including the short gap before worker startup.
+        if not re.fullmatch("clock-[a-z]+", meta["device"]):
+            raise BenchError("Invalid monitor device")
+        with (LOCAL / f"{meta['device']}.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                meta = load(folder / "run.json")
+                if meta["state"] == "running":
+                    meta.update(state="stopped", end=stamp(time.time()))
+                    atomic(folder / "run.json", meta)
+                    report(folder)
     print(
         meta["run"],
         meta["state"],

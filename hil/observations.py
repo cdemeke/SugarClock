@@ -4,7 +4,7 @@ import time
 from typing import Protocol
 
 from . import BenchError
-from .clock import Clock, IdentityMismatch, cached_ips
+from .clock import IdentityMismatch, locate
 from .framebuffer import Framebuffer
 from .registry import verify_fleet
 
@@ -154,15 +154,10 @@ class Observer:
             row["fleet"] = self.connectivity or (
                 "online" if age < 600 else "delayed" if age < 1800 else "offline"
             )
-        if self.rediscover:
-            for ip in [*cached_ips(self.device.mac), self.device.ip]:
-                try:
-                    self.clock = Clock(ip)
-                    break
-                except BenchError:
-                    continue
-        start = time.monotonic()
         try:
+            if self.rediscover:
+                self.clock = locate(self.device)
+            start = time.monotonic()
             status = self.clock.get("status")
             row["latency_ms"] = round(1000 * (time.monotonic() - start))
             row["lan"] = "incomplete"
@@ -230,12 +225,17 @@ class Timeline:
         self.previous = self.last_up = self.boot = None
         self.retry_frame_at = 0
 
-    def observe(self, row):
+    def observe(self, row, *, configuration_wait=False):
         now = row["at"]
         events = []
         if self.previous and now - self.previous["at"] > self.interval * 2 + 5:
             events.append(
-                {"event": "monitor_gap", "seconds": now - self.previous["at"]}
+                {
+                    "event": "configuration_wait"
+                    if configuration_wait
+                    else "monitor_gap",
+                    "seconds": now - self.previous["at"],
+                }
             )
         up = row["uptime_s"]
         if up is not None:

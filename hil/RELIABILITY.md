@@ -105,7 +105,9 @@ Fleet is distinct from an old check-in. Age between queries is an estimate.
 No subnet scans, refresh requests, provisioning or Fleet mutations.
 
 JSON null and HTML Unavailable indicate missing measurements. A timed-out
-LAN request does not establish the radio state. Failure counts can include
+LAN request does not establish the radio state. After a request fails,
+the monitor retries cached addresses for the enrolled MAC and the
+registered IP, checking LAN identity before resuming observations. Failure counts can include
 invalid responses or worker allocation failure. HTTP 200 is the last status,
 not proof of a new reading. Uptime discontinuities and sampled framebuffer
 epochs indicate possible resets, without assigning a cause. A clock adjustment
@@ -179,7 +181,8 @@ when these preconditions fail. No flash restore is part of this workflow.
 An exception, timeout or Ctrl-C attempts verified restoration. The CLI
 ignores SIGINT, SIGTERM and SIGHUP during rollback. It retries LAN
 verification with backoff for up to 330 s of waits plus network time, with
-at most three inverse POSTs. A lost USB session does not block this inverse.
+at most three inverse POSTs. If DHCP moves the device, rollback retries
+discovery and checks identity, OTA and the fingerprint at the new address. A lost USB session does not block this inverse.
 The separate recovery command requires the same explicit approval and
 device lock, a matching interrupted run and journal, verified backup,
 live LAN identity, firmware, idle OTA and matching config fingerprint.
@@ -200,6 +203,9 @@ allows two polls plus 30 s for health and recovery, twelve polls plus 30 s
 for the fault, and waits five seconds between samples. Fleet is checked
 during preflight and excluded from the timed exercise so Keychain or cloud
 latency cannot contaminate recovery timing. Times are first observations
-since restoring service. Reset, telemetry gaps, missing transitions, stuck
+since restoring service. The listener stays bound across the 503 and
+recovery phases. Slow configuration saves are reported separately as
+configuration waits. Reset detection spans those waits. Resets, gaps in
+the timed exercise, missing transitions, stuck
 pixels and unverified restoration fail the exercise. No forced polling,
 manual restart or settings edits are part of the recovery interval.

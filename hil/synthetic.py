@@ -123,11 +123,13 @@ class Handler(BaseHTTPRequestHandler):
         ):
             self.send_error(403)
             return
-        step = origin.steps[origin.requests % len(origin.steps)]
-        origin.requests += 1
-        if step.get("fault") == "drop" or origin.closing.wait(step.get("delay", 0)):
+        with origin.lock:
+            step = origin.steps[origin.requests % len(origin.steps)]
+            origin.requests += 1
+            closing, started = origin.closing, origin.started
+        if step.get("fault") == "drop" or closing.wait(step.get("delay", 0)):
             return
-        code, data = response(step, time.time(), origin.started)
+        code, data = response(step, time.time(), started)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -192,17 +194,23 @@ class Origin:
         self.host, self.peer, self.port, self.path = host, peer, port, path
         self.context = tls_context(host)
         self.plans = definitions()
+        self.lock = threading.Lock()
+        self.closing = threading.Event()
         self.server = None
 
     def select(self, name):
         if name not in self.plans:
             raise BenchError("Unknown synthetic scenario")
-        self.close()
-        self.steps = self.plans[name]
-        self.started = time.time()
-        self.requests = 0
-        self.closing = threading.Event()
-        if self.steps[0].get("fault") == "offline":
+        offline = self.plans[name][0].get("fault") == "offline"
+        if offline:
+            self.close()
+        with self.lock:
+            self.closing.set()
+            self.steps = self.plans[name]
+            self.started = time.time()
+            self.requests = 0
+            self.closing = threading.Event()
+        if offline or self.server:
             return
         try:
             self.server = Listener((self.host, self.port), Handler)

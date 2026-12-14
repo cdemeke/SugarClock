@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 
 from . import BenchError, flash
+from .clock import locate
 from .evidence import atomic, load
 from .observations import settings
 from .usb import port_for
@@ -71,7 +72,6 @@ def protect_restore():
 class Transaction:
     def __init__(self, observer, path):
         self.observer = observer
-        self.clock = observer.clock
         self.device = observer.device
         self.path = path
         self.result = "unchanged"
@@ -79,9 +79,9 @@ class Transaction:
     def read(self, *, restoring=False):
         if not restoring:
             port_for(self.device)
-        if self.clock.ready(self.device)["firmware_version"] != "0.3.10":
+        if self.observer.clock.ready(self.device)["firmware_version"] != "0.3.10":
             raise BenchError("Unexpected firmware")
-        return self.clock.get("config")
+        return self.observer.clock.get("config")
 
     @protect_restore()
     def restore(self):
@@ -119,9 +119,14 @@ class Transaction:
                     break
                 # Null clears an empty-before secret. An empty string is ignored.
                 posts += 1
-                self.clock.get("config", provider="restore")
+                self.observer.clock.get("config", provider="restore")
             except (BenchError, OSError):
-                pass
+                # DHCP may have moved the clock. locate verifies LAN identity,
+                # then the next attempt rechecks OTA, version and fingerprint.
+                try:
+                    self.observer.clock = locate(self.device)
+                except BenchError:
+                    continue
         raise BenchError(
             "RESTORE UNVERIFIED. Preserve journal and run scenario recover."
         )
@@ -153,7 +158,8 @@ class Transaction:
         sync_parent(self.path)
         try:
             if (
-                self.clock.get("config", provider=origin.url).get("status") != "ok"
+                self.observer.clock.get("config", provider=origin.url).get("status")
+                != "ok"
                 or fingerprint(self.read()) != temporary
             ):
                 raise BenchError("Provider switch did not verify")
