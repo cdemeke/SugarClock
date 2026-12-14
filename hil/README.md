@@ -136,3 +136,11 @@ hil recover --device clock-a
   READY when unconfigured or during the first two minutes after boot. Test
   this only in a separately approved clean-slate flow after verified backup.
   The unit tests use synthetic streams. No bring-up command provisions Wi-Fi.
+
+## Milestone 1.2 · Reliability bench
+
+Use the [reliability guide](RELIABILITY.md) for **read-only observation**,
+a private home outside worktrees, the offline HTTPS server and scorecards.
+The bring-up sequence above includes resetting and state-changing operations.
+Do not run that sequence on a live baseline. No provider switch is scheduled
+when monitoring ends. [Synthetic report](example.html) · download and open locally.

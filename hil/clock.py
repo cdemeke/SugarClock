@@ -24,19 +24,42 @@ def cached_ips(mac):
     return result
 
 
+class IdentityMismatch(BenchError):
+    pass
+
+
 class Clock:
     def __init__(self, ip: str):
         check_ip(ip)
         self.ip = ip
 
-    def request(self, path, *, etag=None, brightness=None):
+    def request(self, path, *, etag=None, brightness=None, provider=None):
         headers = {"If-None-Match": etag} if etag else {}
         body = None
         if brightness is not None:
-            if path != "config" or type(brightness) is not int or not 1 <= brightness <= 255:
+            if (
+                path != "config"
+                or type(brightness) is not int
+                or not 1 <= brightness <= 255
+            ):
                 raise BenchError("Invalid brightness patch")
             body = json.dumps({"brightness": brightness})
             headers["Content-Type"] = "application/json"
+        if provider is not None:
+            if path != "config" or body is not None:
+                raise BenchError("Invalid provider patch")
+            if provider == "restore":
+                patch = {"data_source": 1, "server_url": None}
+            else:
+                match = re.fullmatch(
+                    r"https://([0-9.]+):443/hil/[0-9a-f]{32}", provider
+                )
+                if not match:
+                    raise BenchError("Invalid lab endpoint")
+                check_ip(match[1])
+                patch = {"data_source": 0, "server_url": provider}
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(patch)
         conn = HTTPConnection(self.ip, timeout=4)
         try:
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
@@ -63,14 +86,17 @@ class Clock:
 
     def identity(self, device: Device):
         status = self.get("status")
+        return self.validate(device, status, self.get("debug"))
+
+    def validate(self, device, status, debug):
         if (
             status.get("installation_id") != device.installation_id
             or status.get("hardware") != HARDWARE
             or status.get("wifi_ip") != self.ip
             or not status.get("firmware_version")
-            or self.get("debug").get("mac") != device.mac
+            or debug.get("mac") != device.mac
         ):
-            raise BenchError("LAN installation, hardware or Wi-Fi MAC mismatch")
+            raise IdentityMismatch("LAN installation, hardware or Wi-Fi MAC mismatch")
         return status
 
     def ready(self, device: Device):
@@ -95,7 +121,10 @@ class Clock:
 
     def set_brightness(self, device, value):
         self.identity(device)
-        if self.get("config", brightness=value).get("status") != "ok" or self.brightness() != value:
+        if (
+            self.get("config", brightness=value).get("status") != "ok"
+            or self.brightness() != value
+        ):
             raise BenchError("Brightness change did not verify")
 
 

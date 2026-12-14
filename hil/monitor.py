@@ -1,0 +1,198 @@
+"""Passive sampling with restartable, wall-clock-bounded runs."""
+
+import re
+import secrets
+import signal
+import time
+from datetime import UTC, datetime
+from threading import Event
+
+from . import LOCAL, BenchError, flash
+from .clock import locate
+from .evidence import RUNS, append, atomic, directory, load, report, samples, stamp
+from .observations import ALERTS, Observer, Timeline, settings
+from .registry import verify_fleet
+from .usb import port_for
+
+
+def duration(s):
+    m = re.fullmatch(r"([1-9][0-9]{0,5})([smh])", s)
+    if not m:
+        raise ValueError("Expected a duration like 24h or 30s")
+    return int(m[1]) * {"s": 1, "m": 60, "h": 3600}[m[2]]
+
+
+def new_run():
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(4)
+
+
+def preflight(device):
+    port_for(device)
+    fleet = verify_fleet(device)
+    clock = locate(device)
+    status = clock.ready(device)
+    version = status["firmware_version"]
+    if version != "0.3.10" or fleet.get("firmware_version") != version:
+        raise BenchError("Expected matching LAN and Fleet firmware 0.3.10")
+    flash.verify_backup(device, flash.latest(device), firmware=version)
+    config = clock.get("config")
+    return Observer(device, clock, version, settings(config)), config
+
+
+def control(action):
+    path = LOCAL / "monitor.json"
+    if not path.exists():
+        raise BenchError("No monitor has run here")
+    folder = directory(load(path)["run"])
+    meta = load(folder / "run.json")
+    age = int(time.time()) - meta["heartbeat"]
+    if action == "stop" and meta["state"] == "running":
+        (folder / "stop").touch()
+        print("Stop requested")
+    print(
+        meta["run"],
+        meta["state"],
+        "heartbeat age",
+        age,
+        "s",
+        "samples",
+        meta["count"],
+        "deadline",
+        stamp(meta["deadline"]),
+    )
+    if meta["state"] == "running" and age > 2 * meta["interval_s"] + 30:
+        print("Interrupted or unresponsive. Check supervisor and resume this run.")
+
+
+def record(observer, folder, row, timeline, count, *, restart=False, visual=None):
+    prior = timeline.previous
+    events = timeline.observe(row)
+    if restart:
+        events.append({"event": "monitor_restart"})
+    meaningful = any(
+        e["event"] != "screen_change"
+        or e.get("value") in ALERTS
+        or (prior and prior["screen"] in ALERTS)
+        for e in events
+    )
+    if (
+        row["lan"] == "ok"
+        and count < 120
+        and (
+            not prior
+            or meaningful
+            or (not timeline.boot and row["at"] >= timeline.retry_frame_at)
+        )
+    ):
+        try:
+            frame = (visual or observer.visual()).capture()
+            row["boot"] = frame.epoch
+            if timeline.boot and frame.epoch != timeline.boot:
+                events.append({"event": "reset"})
+            timeline.boot = frame.epoch
+            path = folder / f"frame-{count}.png"
+            frame.render(path)
+            row["frame"] = path.name
+            count += 1
+        except (BenchError, OSError):
+            timeline.retry_frame_at = row["at"] + 300
+            events.append({"event": "frame_unavailable"})
+    row["events"] = events
+    append(folder, row)
+    return count
+
+
+def repair_tail(folder):
+    path = folder / "samples.jsonl"
+    if path.exists():
+        with path.open("rb+") as f:
+            data = f.read()
+            if not data.endswith(b"\n"):
+                f.truncate(data.rfind(b"\n") + 1)
+
+
+def monitor(device, args):
+    run = args.resume or new_run()
+    folder = directory(run)
+    restart = bool(args.resume and folder.exists())
+    now = int(time.time())
+    if restart:
+        meta = load(folder / "run.json")
+        if meta["identity"] != flash.binding(device) or meta["scenario"] != "baseline":
+            raise BenchError("Monitor identity mismatch")
+        if meta["state"] != "running":
+            return
+        if (folder / "stop").exists() or now >= meta["deadline"]:
+            meta.update(
+                state="stopped" if (folder / "stop").exists() else "interrupted",
+                end=stamp(now),
+            )
+            atomic(folder / "run.json", meta)
+            report(folder)
+            return
+    elif not (10 <= args.interval <= 600 and args.interval <= args.duration <= 172800):
+        raise BenchError("Use 10s–10m sampling and a duration up to 48h")
+    observer, _ = preflight(device)
+    if not restart:
+        now = int(time.time())
+        meta = {
+            "run": run,
+            "scenario": "baseline",
+            "identity": flash.binding(device),
+            "device": device.name,
+            "firmware": observer.firmware,
+            "parameters": observer.cfg,
+            "interval_s": args.interval,
+            "start": stamp(now),
+            "deadline": now + args.duration,
+            "state": "running",
+            "heartbeat": now,
+            "count": 0,
+            "restoration": "unchanged",
+        }
+        RUNS.mkdir(exist_ok=True)
+        folder.mkdir()
+        atomic(folder / "run.json", meta)
+    elif meta["parameters"] != observer.cfg:
+        raise BenchError("Baseline settings changed")
+    atomic(LOCAL / "monitor.json", {"run": run})
+    repair_tail(folder)
+    interval = meta["interval_s"]
+    timeline = Timeline(interval)
+    frames = total = 0
+    for item in samples(folder):
+        timeline.observe(item)
+        total += 1
+        frames += int("frame" in item)
+    print("Baseline", run, "until", stamp(meta["deadline"]), flush=True)
+    stop = Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    next_sample = time.monotonic()
+    meta["count"] = total
+    while not stop.is_set() and not (folder / "stop").exists():
+        now = int(time.time())
+        if now >= meta["deadline"] or total >= 17280:
+            meta["state"] = "complete" if now >= meta["deadline"] else "capacity"
+            break
+        if time.monotonic() < next_sample:
+            stop.wait(min(1, next_sample - time.monotonic()))
+            continue
+        next_sample = time.monotonic() + interval
+        row = observer.sample(now)
+        frames = record(observer, folder, row, timeline, frames, restart=restart)
+        restart = False
+        total += 1
+        meta.update(heartbeat=int(time.time()), count=total)
+        if row["lan"] in ("identity_mismatch", "firmware_changed"):
+            meta["state"] = row["lan"]
+        atomic(folder / "run.json", meta)
+        if total == 1 or total % 30 == 0:
+            report(folder)
+        if meta["state"] != "running":
+            break
+    if meta["state"] == "running":
+        meta["state"] = "stopped"
+    meta.update(end=stamp(time.time()), heartbeat=int(time.time()))
+    atomic(folder / "run.json", meta)
+    report(folder)
