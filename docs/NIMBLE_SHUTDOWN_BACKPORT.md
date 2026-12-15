@@ -41,6 +41,25 @@ has not opened the physical pairing window, it returns
 | Upstream 2.5.0 | `af4335cf6b9e5ca3be63770307736fe50d29b53529c0dd3579f7ed515b553895` |
 | With the repeat-pairing guard | `c1683a78cb5f0e7b6b97560ba4f941d6d3bb9a3c8d2c7b6e6d7be119851123fb` |
 
+The hook also guards `npl_freertos_callout_init()` in
+`src/nimble/porting/npl/freertos/src/npl_os_freertos.c` when
+`CONFIG_BT_NIMBLE_USE_ESP_TIMER` is enabled. During every NimBLE startup,
+`ble_hs_flow_init()` and `ble_hs_flow_startup()` both initialize
+`ble_hs_flow_timer`. Unlike the FreeRTOS software-timer branch right below it,
+the `esp_timer` branch unconditionally called `esp_timer_create()`, overwriting
+`co->handle` and leaking one `esp_timer_t` (~40–44 bytes) on every BLE
+pause/resume cycle. Over ~40+ hours of HTTPS polling on bonded clocks, those
+leaked blocks drained and fragmented internal DRAM until `largest_free_block`
+dropped below mbedTLS's 16,720-byte receive buffer and the 14,336-byte worker
+stack, causing persistent `NO_DATA` (`HTTP -1` / `-1000`). Checking
+`if (co->handle == NULL)` reuses the existing timer handle and leaves final
+deletion to `npl_freertos_callout_deinit()`.
+
+| `npl_os_freertos.c` content | SHA-256 |
+| --- | --- |
+| Upstream 2.5.0 | `740c2a0503e1b4826d51c8350fd34a3d953f460814c920ae6093a2f0555e8765` |
+| With the `esp_timer` re-init guard | `8086773619c13b3d21b956e2cd3fd3a24f4edda7abc5efc1278c2f55015b85c6` |
+
 Run `pio pkg install -e esp32dev`, then
 `python3 -m unittest discover -s tests -p 'test_nimble_shutdown.py' -v`.
 The regression compiles the actual pristine and patched upstream timer-reset
