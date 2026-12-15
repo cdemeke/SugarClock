@@ -1,5 +1,7 @@
 """Backport the upstream queued host-timer fix to pinned NimBLE-Arduino 2.5.0,
-and keep its server from deleting an existing bond on an unadmitted repeat pairing.
+keep its server from deleting an existing bond on an unadmitted repeat pairing,
+and guard ESP-timer callout re-initialization so repeated BLE pause/resume
+cycles do not leak esp_timer handles.
 
 This post configuration hook runs after PlatformIO resolves dependencies but
 before its compilation actions. Only the environment-local library is changed;
@@ -38,6 +40,42 @@ SERVER_EDITS = (
      b"            rc = ble_gap_conn_find(event->repeat_pairing.conn_handle, &peerInfo.m_desc);\n"),
 )
 
+# ble_hs_flow_init() and ble_hs_flow_startup() both initialize ble_hs_flow_timer.
+# Unlike the FreeRTOS software-timer branch right below it, the esp_timer branch
+# unconditionally called esp_timer_create(), overwriting co->handle and leaking
+# one esp_timer_t (~40-44 B) on every NimBLE init/deinit cycle.
+NPL_SOURCE = Path("src/nimble/porting/npl/freertos/src/npl_os_freertos.c")
+NPL_ORIGINAL_SHA256 = "740c2a0503e1b4826d51c8350fd34a3d953f460814c920ae6093a2f0555e8765"
+NPL_PATCHED_SHA256 = "8086773619c13b3d21b956e2cd3fd3a24f4edda7abc5efc1278c2f55015b85c6"
+NPL_EDITS = (
+    (b"#if CONFIG_BT_NIMBLE_USE_ESP_TIMER\n"
+     b"    co->ev.fn = ev_cb;\n"
+     b"    co->ev.arg = ev_arg;\n"
+     b"    co->evq = evq;\n"
+     b"\n"
+     b"    esp_timer_create_args_t create_args = {\n"
+     b"      .callback = ble_npl_event_fn_wrapper,\n"
+     b"      .arg = co,\n"
+     b"      .name = \"nimble_timer\"\n"
+     b"    };\n"
+     b"\n"
+     b"    ESP_ERROR_CHECK(esp_timer_create(&create_args, &co->handle));\n",
+     b"#if CONFIG_BT_NIMBLE_USE_ESP_TIMER\n"
+     b"    co->ev.fn = ev_cb;\n"
+     b"    co->ev.arg = ev_arg;\n"
+     b"    co->evq = evq;\n"
+     b"\n"
+     b"    if (co->handle == NULL) {\n"
+     b"        esp_timer_create_args_t create_args = {\n"
+     b"          .callback = ble_npl_event_fn_wrapper,\n"
+     b"          .arg = co,\n"
+     b"          .name = \"nimble_timer\"\n"
+     b"        };\n"
+     b"\n"
+     b"        ESP_ERROR_CHECK(esp_timer_create(&create_args, &co->handle));\n"
+     b"    }\n"),
+)
+
 
 def apply_edits(content, original_sha, patched_sha, edits, label):
     digest = hashlib.sha256(content).hexdigest()
@@ -61,6 +99,10 @@ def patched_source(content):
 
 def server_patched_source(content):
     return apply_edits(content, SERVER_ORIGINAL_SHA256, SERVER_PATCHED_SHA256, SERVER_EDITS, "server")
+
+
+def npl_patched_source(content):
+    return apply_edits(content, NPL_ORIGINAL_SHA256, NPL_PATCHED_SHA256, NPL_EDITS, "npl")
 
 
 def write_atomically(source, result):
@@ -87,7 +129,9 @@ def patch_library(library):
         raise RuntimeError("NimBLE shutdown backport requires pinned NimBLE-Arduino 2.5.0")
     # Verify every file before writing any, so a mismatch leaves the library untouched.
     pending = []
-    for relative, patcher in ((SOURCE, patched_source), (SERVER_SOURCE, server_patched_source)):
+    for relative, patcher in ((SOURCE, patched_source),
+                              (SERVER_SOURCE, server_patched_source),
+                              (NPL_SOURCE, npl_patched_source)):
         source = library / relative
         original = source.read_bytes()
         result = patcher(original)
@@ -103,7 +147,7 @@ def configure(env):
     changed = patch_library(library)
     action = "Applied" if changed else "Verified"
     print("[NIMBLE BUILD] " + action + " upstream host-stop fix " + UPSTREAM_COMMIT[:12] +
-          " and repeat-pairing admission")
+          ", repeat-pairing admission, and esp_timer callout-reinit guard")
 
 
 try:
