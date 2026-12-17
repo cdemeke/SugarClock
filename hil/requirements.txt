@@ -2,3 +2,4 @@
 esptool==4.11.0
 pyserial==3.5
 Pillow>=11.3,<14
+cryptography>=42

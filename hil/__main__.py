@@ -9,6 +9,8 @@ from pathlib import Path
 from . import LOCAL, BenchError, flash
 from .checks import doctor, roundtrip
 from .clock import locate
+from .evidence import directory, report
+from .monitor import control, duration, monitor
 from .registry import devices, verify_fleet
 from .usb import adapters, port_for
 
@@ -16,7 +18,8 @@ from .usb import adapters, port_for
 def inventory(registry):
     for port, session in adapters():
         if not any(
-            d.usb_location == port.location and d.usb_session == session for d in registry.values()
+            d.usb_location == port.location and d.usb_session == session
+            for d in registry.values()
         ):
             print(f"Unpaired CH340 USB {port.location} session {session} {port.device}")
     failed = False
@@ -57,16 +60,56 @@ def main():
         sub = commands.add_parser(name, help=help_text)
         sub.add_argument("--device", required=True)
         if name == "recover":
-            sub.add_argument("--backup", type=Path, help="snapshot directory (default latest)")
+            sub.add_argument(
+                "--backup", type=Path, help="snapshot directory (default latest)"
+            )
             sub.add_argument(
                 "--write", action="store_true", help="replace full flash including NVS"
             )
             sub.add_argument("--confirm-mac")
+    sub = commands.add_parser("monitor")
+    sub.add_argument("action", nargs="?", choices=("status", "stop"))
+    sub.add_argument("--device", default="clock-a")
+    sub.add_argument("--duration", type=duration, default="24h")
+    sub.add_argument("--interval", type=duration, default="30s")
+    sub.add_argument("--supervise", action="store_true")
+    sub.add_argument("--resume", help="start or resume a specific run ID")
+    commands.add_parser("report").add_argument("--run", required=True)
+    sub = commands.add_parser("serve")
+    sub.add_argument("--scenario", required=True)
+    sub.add_argument("--port", type=int, default=8443)
+    sub = commands.add_parser("scenario")
+    sub.add_argument("action", choices=("run", "recover"))
+    sub.add_argument("--device", required=True)
+    sub.add_argument(
+        "--scenario", choices=("provider-outage",), default="provider-outage"
+    )
+    sub.add_argument(
+        "--approve-installation",
+        help="only after explicit owner approval for settings saves and exclusive access",
+    )
     args = parser.parse_args()
     os.umask(0o077)
+    if not LOCAL.is_absolute():
+        raise BenchError("Use an absolute HIL_HOME")
     LOCAL.mkdir(exist_ok=True, mode=0o700)
-    if LOCAL.is_symlink() or LOCAL.stat().st_uid != os.getuid() or LOCAL.stat().st_mode & 0o077:
-        raise BenchError("Use a private .hil-local directory owned by you with mode 0700")
+    if (
+        LOCAL.is_symlink()
+        or LOCAL.stat().st_uid != os.getuid()
+        or LOCAL.stat().st_mode & 0o077
+    ):
+        raise BenchError(
+            "Use a private .hil-local directory owned by you with mode 0700"
+        )
+    if args.command == "serve":
+        from .synthetic import serve
+
+        return serve(args)
+    if args.command == "report":
+        print(report(directory(args.run)))
+        return
+    if args.command == "monitor" and args.action:
+        return control(args.action)
     registry = devices()
     if args.command == "inventory":
         return inventory(registry)
@@ -77,12 +120,33 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise BenchError(f"Another hil command is running for {device.name}") from None
+            raise BenchError(
+                f"Another hil command is running for {device.name}"
+            ) from None
+        if args.command == "scenario":
+            from .scenario import scenario
+
+            return scenario(device, args)
+        if (LOCAL / f"{device.name}-provider.json").exists() and (
+            args.command != "recover" or args.write
+        ):
+            raise BenchError("Unresolved provider journal. Use scenario recover.")
+        if args.command == "monitor":
+            if args.supervise:
+                from .supervise import launch
+
+                return launch(device, args)
+            return monitor(device, args)
         if args.command == "recover":
             if args.write:
                 verify_fleet(device)
                 port_for(device)
-            flash.recover(device, args.backup or flash.latest(device), args.write, args.confirm_mac)
+            flash.recover(
+                device,
+                args.backup or flash.latest(device),
+                args.write,
+                args.confirm_mac,
+            )
             return
         verify_fleet(device)
         if args.command != "doctor":
@@ -91,11 +155,15 @@ def main():
         status = clock.ready(device)
         if args.command == "backup":
             print("Verified backup", flash.backup(device, status))
-            print("Keep a private copy outside this worktree before removing it. Avoid cloud sync.")
+            print(
+                "Keep a private copy outside this worktree before removing it. Avoid cloud sync."
+            )
         elif args.command == "doctor":
             doctor(clock, device)
         elif args.command == "config-roundtrip":
-            flash.verify_backup(device, flash.latest(device), firmware=status["firmware_version"])
+            flash.verify_backup(
+                device, flash.latest(device), firmware=status["firmware_version"]
+            )
             roundtrip(clock, device)
 
 

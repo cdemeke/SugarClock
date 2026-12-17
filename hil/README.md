@@ -59,11 +59,13 @@ snapshot directory on encrypted, unsynced storage before worktree cleanup.
 ]
 ```
 
-The registry is the local allowlist. For each live operation the CLI also
+The registry is the local allowlist. For each new live operation the CLI also
 requires a verified, unblocked, non-retired Fleet record matching the numeric
 ID, installation UUID and TC001 hardware. The usual Fleet nicknames are
 `Dev Test`, `AI Dev Test` or `Dev Test A` (for clock-a). A nickname alone
 cannot authorize a clock. Version and channel can change during testing.
+The sole exception for interrupted work is the journal-bound two-field
+provider rollback in [the reliability guide](RELIABILITY.md).
 
 For an **unnamed** installation that the owner explicitly designates for
 local AI testing, record `"local_only": true` in that confirmed entry.
@@ -136,3 +138,11 @@ hil recover --device clock-a
   READY when unconfigured or during the first two minutes after boot. Test
   this only in a separately approved clean-slate flow after verified backup.
   The unit tests use synthetic streams. No bring-up command provisions Wi-Fi.
+
+## Milestone 1.2 · Reliability bench
+
+Use the [reliability guide](RELIABILITY.md) for **read-only observation**,
+a private home outside worktrees, the offline HTTPS server and scorecards.
+The bring-up sequence above includes resetting and state-changing operations.
+Do not run that sequence on a live baseline. No provider switch is scheduled
+when monitoring ends. [Synthetic report](example.html) · download and open locally.

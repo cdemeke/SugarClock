@@ -1,0 +1,23 @@
+{
+  "healthy": [{"value":111}],
+  "rising-falling": [
+    {"value":111,"trend":"Rising"}, {"value":121,"trend":"Rising"},
+    {"value":131,"trend":"Flat"}, {"value":121,"trend":"Falling"},
+    {"value":111,"trend":"Falling"}
+  ],
+  "frozen": [{"freeze":true}],
+  "stale": [{"age":3900}],
+  "unauthorized": [{"status":401}],
+  "forbidden": [{"status":403}],
+  "rate-limit": [{"status":429}],
+  "error": [{"status":500}],
+  "outage": [{"status":503}],
+  "malformed": [{"fault":"malformed"}],
+  "missing": [{"fault":"missing"}],
+  "slow": [{"delay":4}],
+  "timeout": [{"delay":15}],
+  "drop": [{"fault":"drop"}],
+  "unavailable": [{"fault":"offline"}],
+  "recovered": [{"value":112}],
+  "intermittent": [{"status":503},{"value":111},{"fault":"drop"},{"value":112}]
+}
