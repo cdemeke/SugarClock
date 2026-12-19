@@ -445,6 +445,7 @@ class LocalNetworkClockClient(
         clock["wifi_rssi"].asIntOrNull()?.let { out["wifi_rssi"] = it }
         clock["glucose"].asIntOrNull()?.let { out["glucose"] = it }
         clock["delta"].asIntOrNull()?.let { out["delta"] = it }
+        clock["delta_valid"].asBoolOrNull()?.let { out["delta_valid"] = it }
         (clock["trend"] as? String)?.let { out["trend"] = it }
         (clock["state"] as? String)?.let { out["display_state"] = it }
         (clock["wifi_ip"] as? String)?.takeIf { it.isNotEmpty() }?.let { out["wifi_ip"] = it }

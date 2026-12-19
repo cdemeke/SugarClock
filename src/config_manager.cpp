@@ -60,7 +60,7 @@ static void config_set_defaults() {
     config.brightness = 40;
     config.auto_brightness = true;
     config.glucose_only_when_low = false;
-    config.show_delta = false;
+    config.show_delta = true;
     config.use_mmol = false;
 
     // Glucose thresholds
@@ -291,7 +291,7 @@ void config_init() {
         config.brightness = prefs.getUChar("brightness", 40);
         config.auto_brightness = prefs.getBool("auto_brt", true);
         config.glucose_only_when_low = prefs.getBool("low_only", false);
-        config.show_delta = prefs.getBool("show_delta", false);
+        config.show_delta = prefs.getBool("show_delta", true);
         config.use_mmol = prefs.getBool("use_mmol", false);
         config.thresh_urgent_low = prefs.getInt("t_ulow", 70);
         config.thresh_low = prefs.getInt("t_low", 80);

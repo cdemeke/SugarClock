@@ -77,6 +77,8 @@ function fmtAge(s){return s+'s ago';}\n`+source+`
 readingUnits=true;latestReading={valid:true,glucose:130,delta:0,trend:'Flat',color:'green',data_age_sec:42};renderReading();`);
 assert.equal(nodes['glucose-value'].textContent,'7.2');
 assert.equal(nodes['delta-display'].textContent,'+0.0 mmol/L');
+vm.runInThisContext("latestReading.delta_valid=false;renderReading()");
+assert.equal(nodes["delta-display"].textContent,"");
 assert.equal(nodes['data-age'].textContent,'Updated 42s ago');
 vm.runInThisContext("latestReading.color='gray';renderReading()");
 assert.equal(nodes['data-age'].textContent,'Stale reading · 42s ago');

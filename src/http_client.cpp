@@ -41,7 +41,7 @@ static portMUX_TYPE published_mux=portMUX_INITIALIZER_UNLOCKED;
 struct PublishedHTTP {
  GlucoseReading reading;
  GlucoseHistoryEntry history[GLUCOSE_HISTORY_SIZE];
- int failure_count=0,code=0,delta=0,history_count=0,history_write=0;
+ int failure_count=0,code=0,history_count=0,history_write=0;
  bool ever=false;
  unsigned long last_success=0;
  uint32_t wifi_generation=0;
@@ -471,8 +471,11 @@ static void demo_generate() {
 static void publish_result() {
  portENTER_CRITICAL(&published_mux);
  if(configuration_changed) {portEXIT_CRITICAL(&published_mux);return;}
- published.reading=current_reading;memcpy(published.history,history_buf,sizeof(history_buf));
- published.failure_count=failure_count;published.code=last_response_code;published.delta=current_delta;
+ published.reading=current_reading;
+ published.reading.delta = current_delta;
+ published.reading.delta_valid = current_reading.valid && history_count >= 2;
+ memcpy(published.history,history_buf,sizeof(history_buf));
+ published.failure_count=failure_count;published.code=last_response_code;
  published.history_count=history_count;published.history_write=history_write_idx;
  published.ever=ever_received;published.last_success=last_success_ms;
  published.wifi_generation=fetch_wifi_generation;
@@ -575,7 +578,7 @@ unsigned long http_time_since_last_reading() {
  portENTER_CRITICAL(&published_mux);bool ever=published.ever;unsigned long last=published.last_success;portEXIT_CRITICAL(&published_mux);
  return !ever ? ULONG_MAX:millis()-last;
 }
-int http_get_delta() {portENTER_CRITICAL(&published_mux);int n=published.delta;portEXIT_CRITICAL(&published_mux);return n;}
+int http_get_delta() {portENTER_CRITICAL(&published_mux);int n=published.reading.delta;portEXIT_CRITICAL(&published_mux);return n;}
 bool http_force_fetch() {
  if(http_paused || !config_snapshot().glucose_enabled) return false;
  force_requested=true;return true;

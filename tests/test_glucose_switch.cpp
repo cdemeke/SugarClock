@@ -53,19 +53,19 @@ int main() {
  cfg.glucose_enabled=true;cfg.alert_enabled=true;cfg.alert_low=70;cfg.alert_high=250;
  cfg.thresh_urgent_low=55;cfg.thresh_urgent_high=300;cfg.stale_timeout_min=20;
  cfg.time_display_enabled=true;cfg.ambient_enabled=true;
- engine_rebuild_toggle_order();assert(toggle_count==4);
+ engine_rebuild_toggle_order();assert(toggle_count==3);
  // Enabled-but-empty weather must not occupy a manual or auto-cycle slot.
  cfg.weather_enabled=true;user_mode=STATE_WEATHER_DISPLAY;
- engine_rebuild_toggle_order();assert(toggle_count==4 && user_mode==STATE_GLUCOSE_DISPLAY);
+ engine_rebuild_toggle_order();assert(toggle_count==3 && user_mode==STATE_GLUCOSE_DISPLAY);
  for(int i=0;i<toggle_count;++i) assert(toggle_order[i]!=STATE_WEATHER_DISPLAY);
  // First successful fetch adds weather; loss of data removes a selected weather
  // screen without disturbing glucose/time/pet availability.
- weatherReady=true;engine_rebuild_toggle_order();assert(toggle_count==5);
- assert(toggle_order[3]==STATE_WEATHER_DISPLAY);
+ weatherReady=true;engine_rebuild_toggle_order();assert(toggle_count==4);
+ assert(toggle_order[2]==STATE_WEATHER_DISPLAY);
  user_mode=STATE_WEATHER_DISPLAY;weatherReady=false;
- engine_rebuild_toggle_order();assert(toggle_count==4 && user_mode==STATE_GLUCOSE_DISPLAY);
+ engine_rebuild_toggle_order();assert(toggle_count==3 && user_mode==STATE_GLUCOSE_DISPLAY);
  weatherReady=true;cfg.weather_enabled=false;
- engine_rebuild_toggle_order();assert(toggle_count==4);
+ engine_rebuild_toggle_order();assert(toggle_count==3);
  weatherReady=false;
  cfg.alarm_hz=2700;cfg.alarm_style=ALARM_STYLE_WARBLE;
  check_alerts();assert(alarm==ALARM_URGENT && alarm_hz==2700 && alarm_style==ALARM_STYLE_WARBLE);assert(urgent_glucose_is_active());assert(engine_urgent_low_active());update_alarm_flash();
@@ -95,5 +95,6 @@ int main() {
  cfg.time_display_enabled=false;cfg.ambient_enabled=false;
  engine_rebuild_toggle_order();assert(toggle_count==1 && user_mode==STATE_TIME_DISPLAY);
  assert(evaluate_state()==STATE_TIME_DISPLAY);
- cfg.glucose_enabled=true;engine_rebuild_toggle_order();assert(toggle_count==2);
+ cfg.glucose_enabled=true;engine_rebuild_toggle_order();
+ assert(toggle_count==1 && toggle_order[0]==STATE_GLUCOSE_DISPLAY);
 }

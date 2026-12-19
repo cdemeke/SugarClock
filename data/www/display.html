@@ -164,7 +164,7 @@
             I18n.text(gv, valid ? GlucoseFormat.value(d.glucose,readingUnits) : '---', false);
             I18n.text(ta, valid ? trendMap[d.trend] || '?' : '', false);
             const cc=d?(colorMap[d.color]||''):'';gv.className='value '+cc;ta.className='trend '+cc;
-            if(valid&&Number.isFinite(d.delta)){I18n.text(dd, GlucoseFormat.value(d.delta,readingUnits,true)+' '+unit, false);dd.className='delta '+(d.delta>0?'delta-positive':d.delta<0?'delta-negative':'delta-neutral');}else{I18n.text(dd, '', false);dd.className='delta';}
+            if(valid&&d.delta_valid!==false&&Number.isFinite(d.delta)){I18n.text(dd, GlucoseFormat.value(d.delta,readingUnits,true)+' '+unit, false);dd.className='delta '+(d.delta>0?'delta-positive':d.delta<0?'delta-negative':'delta-neutral');}else{I18n.text(dd, '', false);dd.className='delta';}
             const age=document.getElementById('data-age');
             if(!d||!d.valid||!Number.isFinite(d.data_age_sec)||d.data_age_sec<0)I18n.text(age, !d ? 'Reading unavailable' : !d.valid ? 'No glucose reading' : 'Reading age unavailable');
             else I18n.text(age, readingAge(d), false);

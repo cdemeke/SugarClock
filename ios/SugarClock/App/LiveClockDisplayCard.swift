@@ -72,27 +72,25 @@ import SwiftUI
     #if DEBUG
     private func loadSamplePreviewFrame() {
         var frame = Array(repeating: UInt8(0), count: Self.byteCount)
-        let glyphs: [Character: [UInt8]] = [
-            "1": [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111],
-            "8": [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        // Firmware fixture: 150 ↓ -50 mg/dL.
+        let rows = [
+            "..#..####..##....#..............",
+            ".##..#....#..#...#.......###.###",
+            "..#..#....#..#...#.......#...#.#",
+            "..#..###..#..#...#...###.##..#.#",
+            "..#.....#.#..#.#.#.#.......#.#.#",
+            "..#.....#.#..#..###......##..###",
+            ".###.###...##....#..............",
+            "................................",
         ]
-        func plot(_ x: Int, _ y: Int, _ r: UInt8, _ g: UInt8, _ b: UInt8) {
-            guard x >= 0, x < Self.columns, y >= 0, y < Self.rows else { return }
-            let i = (y * Self.columns + x) * 3
-            frame[i] = r; frame[i + 1] = g; frame[i + 2] = b
-        }
-        let r: UInt8 = 108, g: UInt8 = 247, b: UInt8 = 160
-        let text: [(Character, Int, Int)] = [("1", 5, 3), ("1", 10, 3), ("8", 15, 5)]
-        for (ch, ox, w) in text {
-            guard let rows = glyphs[ch] else { continue }
-            for (dy, bits) in rows.enumerated() {
-                for dx in 0..<w {
-                    if (bits & (1 << (w - 1 - dx))) != 0 { plot(ox + dx, dy, r, g, b) }
-                }
+        for (y, row) in rows.enumerated() {
+            for (x, pixel) in row.enumerated() where pixel == "#" {
+                let i = (y * Self.columns + x) * 3
+                frame[i] = 52
+                frame[i + 1] = 168
+                frame[i + 2] = 83
             }
         }
-        for x in 22...26 { plot(x, 3, r, g, b) }
-        plot(24, 1, r, g, b); plot(25, 2, r, g, b); plot(25, 4, r, g, b); plot(24, 5, r, g, b)
         rgb = frame
         hasFrame = true
         live = true
@@ -360,6 +358,13 @@ struct LiveClockDisplayCard: View {
                         if let trend = model.status["trend"] as? String {
                             Text(Self.trendSymbol(trend))
                                 .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(isFreshLive ? SugarTheme.ledMint : Color.white.opacity(0.45))
+                        }
+                        if model.settings["show_delta"] as? Bool == true,
+                           model.status["delta_valid"] as? Bool == true,
+                           let delta = model.status["delta"] as? Int {
+                            Text(useMMOL ? String(format: "%+.1f", Double(delta) / 18) : String(format: "%+d", delta))
+                                .font(.system(size: 18, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(isFreshLive ? SugarTheme.ledMint : Color.white.opacity(0.45))
                         }
                     }

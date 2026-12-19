@@ -133,45 +133,21 @@ int main() {
     glucose_render_stale(reading_fixture, cfg, 37);
     assert_text("---", 7);
 
-    // Four glyphs have 24px advance (23px ink), exactly the old arrow boundary.
-    // A fifth glyph uses the full width and centers without trailing spacing.
-    for (bool mmol : {false, true}) {
-        for (int sign : {-1, 1}) {
-            display_clear();
-            display_draw_glucose_delta(sign * (mmol ? 18 : 100), 2, 1, mmol);
-            assert_text(mmol ? (sign < 0 ? "-1.0" : "+1.0") :
-                              (sign < 0 ? "-100" : "+100"), 8);
-            assert(!drawing().pixels.empty());
-            display_clear();
-            display_draw_glucose_delta(sign * (mmol ? 180 : 1000), 2, 1, mmol);
-            assert_text(mmol ? (sign < 0 ? "-10.0" : "+10.0") :
-                              (sign < 0 ? "-1000" : "+1000"), 1);
-            assert(drawing().pixels.empty());
-        }
-    }
-    // The linked delta-flash renderer clears old content, uses visible bounds,
-    // emits one frame, and matches the centered trend page for wide deltas.
-    for (bool mmol : {false, true}) {
-        for (int delta : {-600, -180, -18, -1, 0, 1, 18, 180, 600}) {
-            char expected[8];
-            format_glucose_delta(expected, sizeof(expected), delta, mmol);
-            const int width = static_cast<int>(std::strlen(expected)) * 6 - 1;
-            const int x = (MATRIX_WIDTH - width) / 2;
-            display_draw_text("OLD", 0, 0, 1);
-            display_draw_trend(TREND_FLAT, 1, 0, 1);
-            const int shows_before = FastLED.shows;
-            glucose_render_delta_flash(delta, 1, mmol);
-            assert(FastLED.shows == shows_before + 1);
-            assert_text(expected, x);
-            assert(drawing().pixels.empty());
-            if (width > MATRIX_WIDTH - 8) {
-                display_clear();
-                display_draw_glucose_delta(delta, TREND_FLAT, 1, mmol);
-                assert_text(expected, x);
-                assert(drawing().pixels.empty());
-            }
-        }
-    }
+    // A first sample or opt-out retains the original large type. A measured
+    // zero is distinct and must show a signed change on the same frame.
+    reading_fixture.valid = true;
+    reading_fixture.glucose = 150;
+    reading_fixture.trend = TREND_FALLING;
+    cfg.show_delta = true;
+    glucose_draw_reading(reading_fixture, cfg, 1);
+    assert_text("150", 4);
+    reading_fixture.delta_valid = true;
+    glucose_draw_reading(reading_fixture, cfg, 1);
+    assert(drawing().glyphs.empty() && !drawing().pixels.empty());
+    cfg.show_delta = false;
+    glucose_draw_reading(reading_fixture, cfg, 1);
+    assert_text("150", 4);
+
     // Compare formatted readings and signed deltas against independent rounding.
     for (int mgdl = -600; mgdl <= 600; ++mgdl) {
         char formatted[8], expected[16];

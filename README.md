@@ -35,7 +35,7 @@ SugarClock (Sugar Clock) is free, open-source firmware that turns the [Ulanzi TC
 ## Features
 
 - **Live glucose display** — Large color-coded numbers (green = in range, orange = high/low, red = urgent)
-- **Trend arrows** — See which direction your glucose is heading
+- **Glucose, trend and change** — The clock shows all three together, for example `150 ↓ -50`. Change is measured from the previous distinct reading and appears after the second sample. New setups enable it by default. Existing clocks keep their saved choice under **Show Delta on LED Display** in web settings or **Show change beside glucose** in the app. [See the 32×8 layouts](docs/images/glucose-matrix.png).
 - **Dexcom, Libre & Nightscout** — Reads Dexcom Share or LibreLinkUp over WiFi, or a Nightscout adapter returning the supported custom JSON format
 - **Stale reading color** — Old readings switch to the stale color (dim purple by default, configurable in Settings → Colors) while keeping the last number and arrow visible. The default cutoff is seven minutes; longer polling intervals add time for delivery. Fresh data restores the usual color, and a shorter configured stale timeout takes precedence.
 - **Low glucose focus** — Enable “Show Only Blood Sugar When Low” in Settings → Display to keep the glucose value visible below the configured Low threshold (including urgent lows). It blocks other screens and navigation while readings are fresh. Notifications (including urgent ones) are hidden and may expire unseen; they are not deferred. Normal behavior resumes after recovery, stale data, repeated glucose fetch failures, or entry into Wi-Fi setup mode. Brief Wi-Fi drops and failed network checks do not hide a fresh low reading. Off by default.

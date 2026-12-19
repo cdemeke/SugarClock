@@ -29,6 +29,8 @@ export class Simulation {
       ipStartedAt: 0,
       glucose: {
         value: 112,
+        delta: 0,
+        mmol: false,
         trend: "flat",
         status: "range",
         age: 1,
@@ -182,9 +184,9 @@ export class Simulation {
   }
   preset(status) {
     const presets = {
-      range: { value: 112, trend: "flat", status: "range" },
-      high: { value: 245, trend: "up", status: "high" },
-      low: { value: 58, trend: "down", status: "low" },
+      range: { value: 112, delta: 0, trend: "flat", status: "range" },
+      high: { value: 245, delta: 12, trend: "up", status: "high" },
+      low: { value: 58, delta: -18, trend: "down", status: "low" },
     };
     if (presets[status]) this.update("glucose", presets[status]);
   }

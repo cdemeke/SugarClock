@@ -41,7 +41,13 @@ int main() {
     current_reading.glucose=45;current_reading.valid=true;current_reading.force_mode=-1;
     history_buf[0].glucose=45;publish_result();
     assert(published.reading.valid && published.history_count==1);
+    assert(!published.reading.delta_valid);
+    history_count = 2; current_delta = 0; publish_result();
+    assert(published.reading.delta_valid && published.reading.delta == 0);
+    current_delta = -50; publish_result();
+    assert(published.reading.delta == -50);
     http_configuration_changed();
+    assert(!published.reading.delta_valid);
     assert(fetch_running && configuration_changed);
     assert(!published.reading.valid && !published.ever && published.history_count==0);
     assert(published.reading.force_mode==-1 && published.history[0].glucose==0);

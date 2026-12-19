@@ -40,11 +40,6 @@ static unsigned long connection_info_expires_ms = 0;
 static unsigned long last_render_ms = 0;
 static unsigned long boot_start_ms = 0;
 
-// Delta display flash
-static int last_seen_glucose = 0;
-static unsigned long delta_flash_start_ms = 0;
-static bool delta_flash_active = false;
-#define DELTA_FLASH_DURATION_MS 3000
 #define CONNECTION_INFO_TIMEOUT_MS 30000
 
 // Buzzer alarm state. Snooze stores its start, not its end, so the
@@ -150,7 +145,6 @@ void engine_rebuild_toggle_order() {
     toggle_count = 0;
     if (cfg.glucose_enabled) {
         toggle_order[toggle_count++] = STATE_GLUCOSE_DISPLAY;
-        toggle_order[toggle_count++] = STATE_TREND_DISPLAY;
     }
     if (cfg.time_display_enabled) toggle_order[toggle_count++] = STATE_TIME_DISPLAY;
     // Never cycle into a permanent loading placeholder when weather is unconfigured
@@ -543,6 +537,7 @@ static void render_state(DisplayState state) {
             break;
         }
 
+        case STATE_TREND_DISPLAY: // Legacy forced mode IDs use the same frame.
         case STATE_GLUCOSE_DISPLAY: {
             const GlucoseReading& reading = http_get_reading();
             if (!reading.valid) {
@@ -565,39 +560,7 @@ static void render_state(DisplayState state) {
                 color = themed_glucose_color(reading.glucose, cfg);
             }
 
-            // Keep the last value visible even if it ages during a delta flash.
-            if (is_stale) delta_flash_active = false;
-
-            // Never replace the low value with a delta-only flash, including
-            // one that was already active when the low reading arrived.
-            if (engine_low_glucose_lock_active()) {
-                delta_flash_active = false;
-                last_seen_glucose = reading.glucose;
-            }
-
-            // Check if we should show delta flash (only when data is fresh)
-            if (!is_stale && cfg.show_delta && reading.glucose != last_seen_glucose && last_seen_glucose > 0) {
-                delta_flash_start_ms = millis();
-                delta_flash_active = true;
-                last_seen_glucose = reading.glucose;
-            } else if (last_seen_glucose == 0) {
-                last_seen_glucose = reading.glucose;
-            }
-
-            // Delta flash: show delta for a few seconds
-            if (delta_flash_active && (millis() - delta_flash_start_ms < DELTA_FLASH_DURATION_MS)) {
-                glucose_render_delta_flash(http_get_delta(), color, cfg.use_mmol);
-                break;
-            }
-            delta_flash_active = false;
-
-            // Normal glucose display and shared trend-arrow placement
-            int arrow_x = display_draw_glucose(reading.glucose, color, cfg.use_mmol);
-
-            if (reading.trend != TREND_UNKNOWN) {
-                display_draw_trend(reading.trend, arrow_x, 0, color);
-            }
-
+            glucose_draw_reading(reading, cfg, color);
             display_show();
             break;
         }
@@ -772,27 +735,6 @@ static void render_state(DisplayState state) {
                 int len = strlen(tbuf);
                 int tx = (MATRIX_WIDTH - len * 6) / 2;
                 display_draw_text(tbuf, tx, 0, display_color(0, 255, 255));
-            }
-
-            display_show();
-            break;
-        }
-
-        case STATE_TREND_DISPLAY: {
-            display_clear();
-
-            const GlucoseReading& reading = http_get_reading();
-            if (!reading.valid || reading.trend == TREND_UNKNOWN) {
-                display_draw_text("---", 7, 0, display_color(100, 100, 100));
-            } else {
-                unsigned long age = http_time_since_last_reading();
-                int failures = http_get_failure_count();
-                bool is_stale = glucose_display_is_stale(cfg.data_source, age,
-                                                      cfg.stale_timeout_min, failures, cfg.poll_interval_sec);
-
-                uint16_t tcolor = is_stale ? color_from_uint32(cfg.color_stale) : themed_glucose_color(reading.glucose, cfg);
-
-                display_draw_glucose_delta(http_get_delta(), reading.trend, tcolor, cfg.use_mmol);
             }
 
             display_show();

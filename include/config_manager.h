@@ -38,7 +38,7 @@ struct AppConfig {
     // Display
     uint8_t brightness;        // 0-255, default 40
     bool auto_brightness;      // default true
-    bool show_delta;           // show delta on LED display, default false
+    bool show_delta;           // show signed change alongside glucose
     bool use_mmol;             // true = mmol/L, false = mg/dL, default false
 
     // Glucose thresholds (mg/dL)

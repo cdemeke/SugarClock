@@ -52,9 +52,6 @@ int main() {
         display_clear();
         display_draw_trend(parse_trend_number(f.dexcom), 23, 1, 1);
         check_pixels(f, 23, 1);
-        display_clear();
-        display_draw_glucose_delta(5, parse_trend(f.name), 1, false);
-        check_pixels(f, 1, 0);
     }
     const TrendType libre[] = {TREND_UNKNOWN, TREND_FALLING, TREND_FORTY_FIVE_DOWN,
                               TREND_FLAT, TREND_FORTY_FIVE_UP, TREND_RISING};

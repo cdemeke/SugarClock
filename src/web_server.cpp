@@ -77,7 +77,8 @@ static void handle_status(AsyncWebServerRequest* request) {
     doc["boot_partition"] = ota.boot_partition;
 
     // Delta
-    doc["delta"] = http_get_delta();
+    doc["delta"] = r.delta;
+    doc["delta_valid"] = r.delta_valid;
 
     // Glucose color info
     ConfigGuard guard;
@@ -413,7 +414,7 @@ static void handle_debug(AsyncWebServerRequest* request) {
         doc["raw_trend"] = TREND_NAMES[r.trend];
         doc["raw_message"] = r.message;
         doc["raw_force_mode"] = r.force_mode;
-        doc["raw_delta"] = http_get_delta();
+        doc["raw_delta"] = r.delta;
     }
 
     String output;

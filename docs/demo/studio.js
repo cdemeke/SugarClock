@@ -26,6 +26,7 @@ function syncGlucose() {
   for (const [id, key] of [
     ["glucose", "value"],
     ["trend", "trend"],
+    ["delta", "delta"],
     ["status", "status"],
     ["provider", "provider"],
     ["age", "age"],
@@ -42,8 +43,12 @@ function bind(id, section, key, convert = (v) => v) {
 }
 bind("provider", "glucose", "provider");
 bind("glucose", "glucose", "value", (v) =>
-  Math.max(20, Math.min(600, Number(v) || 112)),
+  Math.max(20, Math.min(600, Math.round(Number(v) || 112))),
 );
+bind("delta", "glucose", "delta", (v) =>
+  Math.max(-600, Math.min(600, Math.round(Number(v) || 0))),
+);
+bind("mmol", "glucose", "mmol");
 bind("trend", "glucose", "trend");
 bind("status", "glucose", "status");
 bind("age", "glucose", "age", (v) => Math.max(0, Math.min(60, Number(v) || 0)));
