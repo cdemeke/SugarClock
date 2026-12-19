@@ -6,7 +6,7 @@ import secrets
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import admin, auth, db, device, location_worker, tokens
+from . import admin, auth, db, device, location_worker, telemetry, tokens
 
 
 def create_app(test_config=None):
@@ -66,6 +66,18 @@ def create_app(test_config=None):
         ),
         ADMIN_TOKEN_RATE_WINDOW_SECONDS=int(
             os.environ.get("FLEET_ADMIN_TOKEN_RATE_WINDOW_SECONDS", "300")
+        ),
+        MAINTENANCE_WORKER_ENABLED=(
+            None
+            if "FLEET_MAINTENANCE_WORKER_ENABLED" not in os.environ
+            else os.environ["FLEET_MAINTENANCE_WORKER_ENABLED"].strip().lower()
+            in {"1", "true", "yes", "on"}
+        ),
+        MAINTENANCE_INTERVAL_SECONDS=int(
+            os.environ.get("FLEET_MAINTENANCE_INTERVAL_SECONDS", "3600")
+        ),
+        MAINTENANCE_INITIAL_DELAY_SECONDS=float(
+            os.environ.get("FLEET_MAINTENANCE_INITIAL_DELAY_SECONDS", "5")
         ),
     )
     if test_config:
@@ -138,4 +150,5 @@ def create_app(test_config=None):
     with app.app_context():
         db.migrate()
     location_worker.init_app(app)
+    telemetry.init_maintenance_worker(app)
     return app
