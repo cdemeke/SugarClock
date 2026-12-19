@@ -56,6 +56,7 @@
     "/zh/index.html": "home_zh",
     "/faq.html": "faq",
     "/app.html": "app",
+    "/ios-beta.html": "ios_beta",
     "/demo/": "demo",
     "/demo/index.html": "demo",
     "/guides.html": "guides",
