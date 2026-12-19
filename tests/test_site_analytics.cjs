@@ -32,7 +32,7 @@ test('separates guide pageviews from home and uses a bounded label for unknown p
     ['/de/', 'home_de'], ['/de/index.html', 'home_de'],
     ['/es/', 'home_es'], ['/fr/', 'home_fr'], ['/ar/', 'home_ar'],
     ['/pt/', 'home_pt'], ['/ru/', 'home_ru'], ['/zh/', 'home_zh'],
-    ['/faq.html', 'faq'], ['/app.html', 'app'],
+    ['/faq.html', 'faq'], ['/app.html', 'app'], ['/ios-beta.html', 'ios_beta'],
     ['/demo/', 'demo'], ['/demo/index.html', 'demo'],
     ['/guides.html', 'guides'], ['/sugarpixel-alternative.html', 'compare'],
     ['/dexcom-blood-sugar-clock.html', 'guide_dexcom'],
@@ -89,7 +89,7 @@ test('all FAQ questions have unique nonempty static IDs and all marketing pages 
   buttons.forEach(([button]) => assert.match(button, /data-question-id="[^"]+"/));
   assert.ok(ids.every(Boolean));
   assert.equal(new Set(ids).size, ids.length);
-  for (const page of ['index', 'faq', 'app', 'guides', 'sugarpixel-alternative', 'dexcom-blood-sugar-clock', 'freestyle-libre-display', 'nightscout-clock']) {
+  for (const page of ['index', 'faq', 'app', 'ios-beta', 'guides', 'sugarpixel-alternative', 'dexcom-blood-sugar-clock', 'freestyle-libre-display', 'nightscout-clock']) {
     const html = fs.readFileSync(`docs/${page}.html`, 'utf8');
     assert.ok(html.indexOf('js/analytics-config.js') < html.indexOf('js/analytics.js'));
     assert.match(html, /<script defer src="js\/analytics-config.js"/);

@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iOS Beta Testing Guide (TestFlight) — SugarClock</title>
+  <meta name="description" content="How to install the SugarClock iOS beta on TestFlight, update your SugarClock firmware if needed, connect over Wi-Fi or Bluetooth, and send feedback.">
+  <link rel="canonical" href="https://sugarclock.com/ios-beta.html">
+  <link rel="preload" href="fonts/lilita-one-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="js/analytics-config.js"></script>
+  <script defer src="js/analytics.js"></script>
+  <script defer src="js/site-nav.js"></script>
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="theme-color" content="#fff7cc">
+  <meta property="og:site_name" content="SugarClock">
+  <meta property="og:url" content="https://sugarclock.com/ios-beta.html">
+  <meta property="og:title" content="SugarClock iOS Beta — TestFlight Guide">
+  <meta property="og:description" content="Install the SugarClock iOS app on TestFlight, check or update your clock firmware, connect, and share feedback.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://sugarclock.com/images/app/social-1200x630.png">
+  <meta property="og:image:alt" content="SugarClock iOS app settings and Pixel Pets">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    .beta-hero { padding-top: 40px; padding-bottom: 12px; text-align: center; }
+    .beta-hero h1 { font-size: clamp(38px, 6vw, 64px); margin: 22px 0 16px; }
+    .beta-hero .section-desc { max-width: 620px; margin: 0 auto 22px; }
+    .beta-toc { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 22px 0 18px; }
+    .beta-toc a { display: inline-block; padding: 7px 14px; background: var(--panel); border: var(--border-thin); border-radius: var(--radius-pill); font-size: 14px; font-weight: 700; text-decoration: none !important; color: var(--ink); box-shadow: 3px 3px 0 var(--ink); transition: transform .12s ease, box-shadow .12s ease; }
+    .beta-toc a:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink); background: var(--accent-soft); }
+    .beta-section { padding: 26px 0; }
+    .beta-section .section-header { margin-bottom: 22px; }
+    .beta-step-body ol, .beta-step-body ul { margin: 12px 0 0; padding-left: 20px; color: var(--muted); }
+    .beta-step-body li { margin-bottom: 8px; }
+    .beta-step-body li:last-child { margin-bottom: 0; }
+    .beta-step-body strong, .beta-card strong { color: var(--ink); }
+    .beta-step-body code, .beta-card code, .app-questions code { background: var(--paper); border: 1.5px solid var(--ink); border-radius: 5px; padding: 1px 6px; font-size: .9em; color: var(--ink); font-weight: 600; }
+    .beta-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+    .beta-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+    .beta-card { background: var(--panel); border: var(--border-thin); border-radius: var(--radius-lg); padding: 20px; box-shadow: 4px 4px 0 var(--ink); display: flex; flex-direction: column; gap: 8px; }
+    .beta-card--highlight { background: var(--accent-soft); }
+    .beta-card--ready { background: #e6f8ec; }
+    .beta-card h3, .beta-card h4 { margin: 0; font-size: 19px; line-height: 1.25; }
+    .beta-card p { margin: 0; font-size: 15px; color: var(--muted); line-height: 1.5; }
+    .beta-badge { display: inline-block; align-self: flex-start; padding: 3px 10px; border: 2px solid var(--ink); border-radius: var(--radius-pill); font-size: 12px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; background: var(--panel); }
+    .beta-badge--green { background: var(--green); color: #fff; }
+    .beta-badge--accent { background: var(--accent); color: #fff; }
+    .beta-buttons-card { margin-top: 18px; padding: 18px 20px; background: #141a17; color: #f6f8f6; border: var(--border); border-radius: var(--radius-lg); box-shadow: 5px 5px 0 var(--ink); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; align-items: center; }
+    .beta-hw-top { display: flex; gap: 10px; padding: 12px 16px; background: #0b0e0d; border: 2px solid #2e3b35; border-radius: 12px; }
+    .beta-hw-btn { width: 32px; height: 11px; border-radius: 999px; background: #3b4942; }
+    .beta-hw-btn--mid { background: #4ade80; box-shadow: 0 0 12px rgba(74, 222, 128, .75); }
+    .beta-buttons-legend { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 14px; line-height: 1.45; }
+    .beta-buttons-legend strong { color: #86efac; }
+    .beta-checklist { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .beta-checklist li { background: var(--panel); border: var(--border-thin); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: 4px 4px 0 var(--ink); }
+    .beta-checklist li strong { display: block; font-size: 16px; margin-bottom: 4px; color: var(--ink); }
+    .beta-checklist li span { display: block; font-size: 15px; color: var(--muted); line-height: 1.45; }
+    .beta-tip { margin-top: 14px; padding: 14px 16px; background: var(--paper); border: var(--border-thin); border-radius: var(--radius); font-size: 14px; color: var(--ink); }
+    .beta-links-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .beta-safety-box { margin-top: 28px; padding: 20px 24px; background: var(--panel); border: var(--border-thin); border-radius: var(--radius-lg); box-shadow: 4px 4px 0 var(--ink); }
+    .beta-safety-box h2 { font-size: 20px; margin: 0 0 6px; }
+    .beta-safety-box p { margin: 0; font-size: 14px; color: var(--muted); }
+    @media (max-width: 780px) {
+      .beta-grid-3 { grid-template-columns: minmax(0, 1fr); }
+      .beta-grid-2, .beta-checklist { grid-template-columns: minmax(0, 1fr); }
+      .beta-buttons-card { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+    }
+    @media (max-width: 620px) {
+      .beta-hero { padding-top: 26px; }
+      .beta-toc a { font-size: 13px; padding: 6px 12px; }
+      .beta-card { padding: 16px; }
+    }
+  </style>
+</head>
+<body class="app-page">
+  <a class="app-skip" href="#main">Skip to content</a>
+  <nav class="site-nav" aria-label="Main navigation">
+    <div class="container">
+      <a href="./" class="nav-brand" aria-label="SugarClock home">
+        <picture>
+          <source srcset="images/logo.webp" type="image/webp">
+          <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+        </picture>
+        <span>SugarClock</span>
+      </a>
+      <ul class="nav-links" id="site-nav-links">
+        <li><a href="./#why">Why</a></li>
+        <li><a href="./#process">Process</a></li>
+        <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation">Guides</a></li>
+        <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation">Demo</a></li>
+        <li><a href="app.html" class="active">App</a></li>
+        <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation">FAQ</a></li>
+      </ul>
+      <div class="nav-actions">
+        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation">Install Now</a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="Open navigation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main">
+    <section class="app-hero beta-hero container">
+      <span class="app-sticker">iOS Beta · TestFlight Guide</span>
+      <h1>Testing SugarClock<br>on iOS</h1>
+      <p class="section-desc">Everything you need to install the TestFlight build, check or update your SugarClock firmware, connect your clock, and send feedback.</p>
+      <ul class="app-perks">
+        <li>iOS / iPadOS 17+</li>
+        <li>TestFlight invite</li>
+        <li>Same Wi-Fi as your clock</li>
+      </ul>
+      <nav class="beta-toc" aria-label="On this page">
+        <a href="#install">1. Install app</a>
+        <a href="#update-clock">2. Update your clock</a>
+        <a href="#connect">3. Connect</a>
+        <a href="#what-to-test">4. What to test</a>
+        <a href="#feedback">5. Send feedback</a>
+        <a href="#troubleshooting">Troubleshooting</a>
+      </nav>
+    </section>
+
+    <section class="beta-section" id="install">
+      <div class="container">
+        <div class="app-walkthrough">
+          <article class="app-step">
+            <span class="app-step-index">1</span>
+            <div class="beta-step-body">
+              <h3>Install the beta via TestFlight</h3>
+              <ol>
+                <li>Install Apple’s <a href="https://apps.apple.com/app/testflight/id899247664" target="_blank" rel="noopener">TestFlight app</a> on your iPhone or iPad (requires <strong>iOS 17 or later</strong>).</li>
+                <li>Open your TestFlight invite email or link and tap <strong>Install</strong> for <strong>SugarClock</strong>.</li>
+                <li>When you first open SugarClock, allow both <strong>Local Network</strong> and <strong>Bluetooth</strong> permissions so the app can discover and configure your clock.</li>
+              </ol>
+            </div>
+          </article>
+
+          <article class="app-step" id="update-clock">
+            <span class="app-step-index">2</span>
+            <div class="beta-step-body">
+              <h3>Check &amp; update your SugarClock firmware</h3>
+              <p>The app connects over <strong>Wi-Fi</strong> on existing clocks right away (including <code>0.2.x</code>), while <strong>firmware <code>0.3.x</code></strong> unlocks Bluetooth pairing, Bluetooth setup, and full in-app firmware updates.</p>
+
+              <div class="beta-buttons-card" aria-label="Top buttons on your SugarClock">
+                <div class="beta-hw-top" aria-hidden="true">
+                  <span class="beta-hw-btn"></span>
+                  <span class="beta-hw-btn beta-hw-btn--mid"></span>
+                  <span class="beta-hw-btn"></span>
+                </div>
+                <div class="beta-buttons-legend">
+                  <div><strong>Double-press middle button:</strong> shows your clock’s IP address</div>
+                  <div><strong>Hold middle button 3s &amp; release:</strong> enters <code>PAIR</code> mode (<code>0.3.x</code>)</div>
+                </div>
+              </div>
+
+              <div class="beta-tip">
+                <strong>How to check your version:</strong> Double-press the middle button on your clock to see its IP address, open <code>http://&lt;your-clock-ip&gt;</code> in a browser on the same Wi-Fi, and go to <strong>Device</strong>.
+              </div>
+
+              <div class="beta-grid-3">
+                <div class="beta-card beta-card--ready">
+                  <span class="beta-badge beta-badge--green">0.3.x</span>
+                  <h4>Ready to go</h4>
+                  <p>You have full Wi-Fi, Bluetooth pairing, and in-app updates under <strong>Clock settings → Updates</strong>.</p>
+                </div>
+
+                <div class="beta-card beta-card--highlight">
+                  <span class="beta-badge beta-badge--accent">0.2.x</span>
+                  <h4>Update over Wi-Fi</h4>
+                  <p>On your clock’s <strong>Device</strong> page, scroll to <strong>Firmware Updates</strong>, click <strong>Check assigned release</strong> (or <strong>Check now</strong>), then <strong>Install assigned release now</strong>. Your Wi-Fi and CGM settings stay intact.</p>
+                  <p><strong>No 0.3.x update shown?</strong> Copy your <strong>Installation ID</strong> from the top of the <strong>Device</strong> page and send it to us—you can still test over Wi-Fi right now.</p>
+                </div>
+
+                <div class="beta-card">
+                  <span class="beta-badge">0.1.x</span>
+                  <h4>One-time USB update</h4>
+                  <p>Versions older than <code>0.2.0</code> predate over-the-air updates. Run a one-time USB update via the <a href="./#install" data-track-event="install_cta_clicked" data-track-location="ios_beta_firmware">browser installer</a> (Chrome/Edge) or the <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener">Mac installer</a> using <strong>Upgrade existing SugarClock</strong> to preserve saved settings.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="app-step" id="connect">
+            <span class="app-step-index">3</span>
+            <div class="beta-step-body">
+              <h3>Connect your clock to the app</h3>
+              <p>Make sure your iPhone is on the <strong>same Wi-Fi network</strong> as your SugarClock, then open the app and choose the path that matches your clock:</p>
+
+              <div class="beta-grid-2">
+                <div class="beta-card">
+                  <span class="beta-badge beta-badge--green">Fastest · Any firmware</span>
+                  <h4>Already set up on Wi-Fi</h4>
+                  <ol>
+                    <li>Tap <strong>My clock is already set up</strong>.</li>
+                    <li>Wait a few seconds for the Wi-Fi scan and pick your clock from the list.</li>
+                    <li>If it doesn’t appear, tap <strong>Enter IP</strong> and type the IP shown when you double-press the middle button.</li>
+                  </ol>
+                </div>
+
+                <div class="beta-card">
+                  <span class="beta-badge beta-badge--accent">Bluetooth · 0.3.x</span>
+                  <h4>Fresh setup or Bluetooth pairing</h4>
+                  <ol>
+                    <li>Tap <strong>Set up my clock</strong>.</li>
+                    <li>If the clock doesn’t show <code>PAIR</code>, <strong>hold only the middle button for 3 seconds and release</strong>.</li>
+                    <li>Select your clock and enter the <strong>6-digit code</strong> displayed on its screen.</li>
+                  </ol>
+                </div>
+              </div>
+
+              <div class="beta-tip">
+                <strong>Re-pairing the same iPhone?</strong> Forget SugarClock in iPhone <strong>Settings → Bluetooth</strong> first, then hold the middle button for 3 seconds to pair again. Your Wi-Fi and CGM settings stay saved on the clock.
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="beta-section" id="what-to-test">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">Step 4</span>
+          <h2>What to test</h2>
+          <p class="section-desc">Try the features you’d use day to day—these areas are the most helpful to put through their paces.</p>
+        </div>
+        <ul class="beta-checklist">
+          <li>
+            <strong>Connection &amp; live status</strong>
+            <span>Check how quickly your clock appears and reconnects after you switch apps or lock your iPhone.</span>
+          </li>
+          <li>
+            <strong>Editing &amp; reviewing changes</strong>
+            <span>Change a few settings (<strong>Blood sugar</strong>, <strong>Time</strong>, <strong>Pixel Pets</strong>, <strong>Weather</strong>, or <strong>Clock settings → Display</strong>), tap <strong>Review</strong> in the bottom bar, remove one edit with <strong>X</strong>, then tap <strong>Send to clock</strong>.</span>
+          </li>
+          <li>
+            <strong>Offline edits</strong>
+            <span>Make a setting change away from the clock or off Wi-Fi, close and reopen the app, then send it once you’re back on the same Wi-Fi.</span>
+          </li>
+          <li>
+            <strong>Bluetooth pairing (0.3.x)</strong>
+            <span>Hold the middle button for 3 seconds to pair over Bluetooth and test changing display or Wi-Fi settings without relying on local Wi-Fi.</span>
+          </li>
+          <li>
+            <strong>Diagnostics &amp; updates (0.3.x)</strong>
+            <span>Open the gear icon (<strong>Clock settings</strong>) and try <strong>Check connection</strong> and <strong>Updates</strong>.</span>
+          </li>
+          <li>
+            <strong>Your clock stays independent</strong>
+            <span>Close the app completely and confirm your clock keeps fetching readings and running alarms on its own over Wi-Fi.</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="beta-section" id="feedback">
+      <div class="container">
+        <div class="app-compatibility">
+          <div>
+            <span class="app-sticker">Step 5 · Feedback</span>
+            <h2>Spotted a bug or rough edge?</h2>
+            <p>Every report helps polish the app before public App Store release—especially connection logs, confusing wording, or layout glitches.</p>
+          </div>
+          <ul>
+            <li><strong>Fastest from your iPhone:</strong> Take a screenshot inside SugarClock, tap the preview, and choose <strong>Share Beta Feedback</strong> (or open <strong>TestFlight → SugarClock → Send Beta Feedback</strong>).</li>
+            <li><strong>Prefer GitHub?</strong> File a report on the <a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="ios_beta_feedback">SugarClock Issue Tracker</a>.</li>
+            <li><strong>Helpful details to include:</strong> Your <strong>clock firmware version</strong> (shown under the gear icon or on <code>/device.html</code>), whether you connected over <strong>Wi-Fi or Bluetooth</strong>, and what you expected to happen.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="beta-section" id="troubleshooting">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">Troubleshooting</span>
+          <h2>Quick fixes</h2>
+        </div>
+        <div class="app-questions">
+          <details>
+            <summary>My clock doesn’t show up on Wi-Fi</summary>
+            <p>Confirm your iPhone is on the same home Wi-Fi network as your clock (not cellular or a guest network), and check that <strong>Local Network</strong> is turned on in iPhone <strong>Settings → SugarClock</strong>. You can also double-press the clock’s middle button to see its IP address and use <strong>Enter IP</strong>.</p>
+          </details>
+          <details>
+            <summary>Holding the middle button doesn’t show PAIR</summary>
+            <p>Bluetooth pairing requires <strong>firmware <code>0.3.x</code></strong>. Make sure you hold <strong>only the middle button</strong> for 3 full seconds and then let go (pressing both outer buttons is a hardware power shortcut). If your clock is still on <code>0.2.x</code>, connect over Wi-Fi first or update via the clock’s <strong>Device</strong> web page.</p>
+          </details>
+          <details>
+            <summary>No 0.3.x update appears on the Device page</summary>
+            <p>Firmware rollouts go out in stages. Send us your clock’s <strong>Installation ID</strong> (found at the top of <code>http://&lt;your-clock-ip&gt;/device.html</code>) so we can enable <code>0.3.x</code> for your clock. In the meantime, you can still connect and test the iOS app over Wi-Fi.</p>
+          </details>
+          <details>
+            <summary>Bluetooth pairing fails or hangs when re-pairing</summary>
+            <p>Open iPhone <strong>Settings → Bluetooth</strong>, tap the info icon next to <strong>SugarClock</strong>, and choose <strong>Forget This Device</strong>. Then hold only the clock’s middle button for 3 seconds, release, and pair again in the app. Each clock stores up to 4 phones.</p>
+          </details>
+        </div>
+
+        <div class="beta-links-grid" aria-label="Related SugarClock resources">
+          <a href="app.html" class="btn btn-secondary">App Overview</a>
+          <a href="./#install" class="btn btn-secondary" data-track-event="install_cta_clicked" data-track-location="ios_beta_footer">USB &amp; Mac Installer</a>
+          <a href="guides.html" class="btn btn-secondary" data-track-event="guide_link_clicked" data-track-location="ios_beta_footer">CGM Connection Guides</a>
+          <a href="faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="ios_beta_footer">FAQ</a>
+          <a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" class="btn btn-secondary" data-track-event="support_link_clicked" data-track-location="ios_beta_footer">Report a Problem</a>
+        </div>
+
+        <aside class="beta-safety-box">
+          <h2>Not a medical device</h2>
+          <p>SugarClock is an unofficial open-source DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM’s own alarms; always confirm with your CGM receiver, app, or blood glucose meter.</p>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand-col">
+          <a href="./" class="nav-brand" aria-label="SugarClock home">
+            <picture>
+              <source srcset="images/logo.webp" type="image/webp">
+              <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+            </picture>
+            <span>SugarClock</span>
+          </a>
+          <p class="mt-3">An open-source DIY project for making glucose data more visible and accessible.</p>
+        </div>
+        <div class="footer-links">
+          <h2>Links</h2>
+          <ul>
+            <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer">Connection Guides</a></li>
+            <li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer">Compare Displays</a></li>
+            <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="footer">Interactive Demo</a></li>
+            <li><a href="app.html">App</a></li>
+            <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer">FAQ</a></li>
+            <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer">Issue Tracker</a></li>
+            <li><a href="https://github.com/cdemeke/SugarClock" target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="footer">Source Code</a></li>
+          </ul>
+        </div>
+        <div class="footer-links">
+          <h2>Project</h2>
+          <p><a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener">Released under the MIT License by SugarClock contributors.</a></p>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>&copy; 2026 SugarClock Contributors. All rights reserved.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
