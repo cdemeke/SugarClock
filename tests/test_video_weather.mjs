@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const source = readFileSync(
-  join(root, "docs/demo/weather-renderer.js"),
+  join(root, "tools/clock-simulator/weather-renderer.js"),
   "utf8",
 );
 const { renderWeather, WEATHER_CONDITIONS, weatherVisualForCondition } =

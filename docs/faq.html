@@ -105,9 +105,10 @@
     }
   </script>
 
-  <link rel="preload" href="fonts/lilita-one-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/barlow-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 
+  <link rel="stylesheet" href="js/i18n.css">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="guides.css">
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
@@ -115,11 +116,10 @@
   <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
   <link rel="icon" href="favicon.ico">
   <link rel="manifest" href="site.webmanifest">
-  <meta name="theme-color" content="#fff7cc">
+  <meta name="theme-color" content="#fff9e7">
   <script defer src="js/analytics-config.js"></script>
   <script defer src="js/analytics.js"></script>
   <script defer src="js/site-nav.js"></script>
-  <link rel="stylesheet" href="js/i18n.css">
   <script defer src="js/i18n.js"></script>
 </head>
 
@@ -137,17 +137,15 @@
       </a>
 
       <ul class="nav-links" id="site-nav-links">
-        <li><a href="./#why"><span data-i18n="Why">Why</span></a></li>
-        <li><a href="./#process"><span data-i18n="Process">Process</span></a></li>
-        <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span lang="en">Guides</span></a></li>
-        <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation"><span lang="en">Demo</span></a></li>
+        <li><a href="./#process"><span data-i18n="How it works">How it works</span></a></li>
+        <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span data-i18n="Guides">Guides</span></a></li>
         <li><a href="app.html"><span data-i18n="App">App</span></a></li>
         <li><a href="faq.html" class="active" aria-current="page" data-track-event="faq_link_clicked" data-track-location="navigation"><span data-i18n="FAQ">FAQ</span></a></li>
       </ul>
 
       <div class="nav-actions">
         <div data-language-picker="site"></div>
-        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span data-i18n="Install Now">Install Now</span></a>
+        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span data-i18n="Install">Install</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="Open navigation" data-i18n-aria-label="Open navigation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
             <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -177,7 +175,7 @@
               <span><span data-i18n="What exactly is SugarClock?">What exactly is SugarClock?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-1">
+            <div class="faq-answer" hidden id="faq-answer-1">
               <p><span data-i18n="SugarClock is free, open-source software that turns an inexpensive Ulanzi TC001 pixel clock into a dedicated glucose monitor display. It connects to Dexcom Share, FreeStyle Libre, or Nightscout over Wi-Fi and shows the current reading on the clock&#x27;s LED display.">SugarClock is free, open-source software that turns an inexpensive Ulanzi TC001 pixel clock into a
                 dedicated glucose monitor display. It connects to Dexcom Share, FreeStyle Libre, or Nightscout over Wi-Fi and shows the
                 current reading on the clock's LED display.</span></p>
@@ -189,7 +187,7 @@
               <span><span data-i18n="Is this a medical device?">Is this a medical device?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-2">
+            <div class="faq-answer" hidden id="faq-answer-2">
               <p><strong><span data-i18n="No.">No.</span></strong> <span data-i18n="SugarClock is not a medical device and should not be used to make treatment decisions. Always rely on your CGM receiver, CGM app, or blood glucose meter for dosing insulin or making medical decisions.">SugarClock is not a medical device and should not be used to make treatment
                 decisions. Always rely on your CGM receiver, CGM app, or blood glucose meter for dosing insulin or
                 making medical decisions.</span></p>
@@ -201,7 +199,7 @@
               <span><span data-i18n="Which CGMs does it work with?">Which CGMs does it work with?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-3">
+            <div class="faq-answer" hidden id="faq-answer-3">
               <p><span data-i18n="SugarClock works with Dexcom CGMs through Dexcom Share, and with FreeStyle Libre 2, 2 Plus, 3 and 3 Plus sensors through LibreLinkUp. It also works with CGM data sent to a Nightscout server or a similar compatible JSON API.">SugarClock works with Dexcom CGMs through Dexcom Share, and with FreeStyle Libre 2, 2 Plus, 3 and
                 3 Plus sensors through LibreLinkUp. It also works with CGM data sent to a Nightscout server or a
                 similar compatible JSON API.</span></p>
@@ -215,7 +213,7 @@
               <span><span data-i18n="Do I need to know how to code?">Do I need to know how to code?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-4">
+            <div class="faq-answer" hidden id="faq-answer-4">
               <p><span data-i18n="No. The browser installer flashes the firmware, and the clock&#x27;s local settings page handles the rest. You only need the clock, a USB-C data cable, Wi-Fi details, and your CGM source information.">No. The browser installer flashes the firmware, and the clock's local settings page handles the rest.
                 You only need the clock, a USB-C data cable, Wi-Fi details, and your CGM source information.</span></p>
             </div>
@@ -226,7 +224,7 @@
               <span><span data-i18n="What if setup fails?">What if setup fails?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-5">
+            <div class="faq-answer" hidden id="faq-answer-5">
               <p><span data-i18n="You can run the installer again. If the display is blank or the clock does not connect, reconnect the USB cable, select the device again, and re-flash SugarClock.">You can run the installer again. If the display is blank or the clock does not connect, reconnect the
                 USB cable, select the device again, and re-flash SugarClock.</span></p>
             </div>
@@ -237,7 +235,7 @@
               <span><span data-i18n="Can I restore the original clock software?">Can I restore the original clock software?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-6">
+            <div class="faq-answer" hidden id="faq-answer-6">
               <p><span data-i18n="Yes, if you backed up the factory firmware before flashing SugarClock. You can restore it with the same flashing tools. The Ulanzi community also shares factory firmware images.">Yes, if you backed up the factory firmware before flashing SugarClock. You can restore it with the same
                 flashing tools. The Ulanzi community also shares factory firmware images.</span></p>
             </div>
@@ -248,7 +246,7 @@
               <span><span data-i18n="Can SugarClock connect to school or WPA2-Enterprise Wi-Fi?">Can SugarClock connect to school or WPA2-Enterprise Wi-Fi?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-7">
+            <div class="faq-answer" hidden id="faq-answer-7">
               <p><span data-i18n="Yes. Install the firmware, take the clock on site, join the open">Yes. Install the firmware, take the clock on site, join the open</span>
                 <strong><span data-i18n="SugarClock-Setup">SugarClock-Setup</span></strong> <span data-i18n="network from your phone, and open">network from your phone, and open</span>
                 <code>http://192.168.4.1</code> <span data-i18n="in Safari or Chrome. Enterprise networks are marked in the list and support PEAP or EAP-TTLS with a username and password.">in Safari or Chrome. Enterprise networks are marked in the list and
@@ -270,7 +268,7 @@
               <span><span data-i18n="Does it have a battery?">Does it have a battery?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-8">
+            <div class="faq-answer" hidden id="faq-answer-8">
               <p><span data-i18n="The Ulanzi TC001 has a small internal battery, but it is not designed for extended Wi-Fi and LED use. Keep it plugged into USB power for normal SugarClock operation.">The Ulanzi TC001 has a small internal battery, but it is not designed for extended Wi-Fi and LED use.
                 Keep it plugged into USB power for normal SugarClock operation.</span></p>
             </div>
@@ -281,7 +279,7 @@
               <span><span data-i18n="Is my glucose data private?">Is my glucose data private?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-9">
+            <div class="faq-answer" hidden id="faq-answer-9">
               <p><span data-i18n="Your glucose data flows from your configured data source to the clock. SugarClock stores settings locally on the device.">Your glucose data flows from your configured data source to the clock. SugarClock stores settings
                 locally on the device.</span></p>
             </div>
@@ -292,7 +290,7 @@
               <span><span data-i18n="How do I find the clock&#x27;s IP address?">How do I find the clock's IP address?</span></span>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <div class="faq-answer" id="faq-answer-10">
+            <div class="faq-answer" hidden id="faq-answer-10">
               <p><span data-i18n="The clock scrolls its IP address on the LED display when it connects. You can also check your router&#x27;s connected devices page or use a network scanner app on your phone.">The clock scrolls its IP address on the LED display when it connects. You can also check your router's
                 connected devices page or use a network scanner app on your phone.</span></p>
             </div>
@@ -302,39 +300,79 @@
     </section>
   </main>
 
-  <footer class="site-footer">
+    <footer class="site-footer">
     <div class="container">
-      <div class="footer-grid">
-        <div class="footer-brand-col">
-          <a href="./" class="nav-brand" aria-label="SugarClock home" data-i18n-aria-label="SugarClock home">
-            <picture>
-              <source srcset="images/logo.webp" type="image/webp">
-              <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
-            </picture>
-            <span>SugarClock</span>
-          </a>
-          <p class="mt-3"><span data-i18n="An open-source DIY project for making glucose data more visible and accessible.">An open-source DIY project for making glucose data more visible and accessible.</span></p>
-        </div>
-        <div class="footer-links">
-          <h2><span data-i18n="Links">Links</span></h2>
+      <div class="footer-row">
+        <a href="./" class="nav-brand" aria-label="SugarClock home" data-i18n-aria-label="SugarClock home">
+          <picture>
+            <source srcset="images/logo.webp" type="image/webp">
+            <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+          </picture>
+          <span>SugarClock</span>
+        </a>
+        <nav aria-label="More resources">
           <ul>
-            <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer"><span lang="en">Connection Guides</span></a></li>
-            <li><a href="sugarpixel-alternative.html" data-track-event="compare_link_clicked" data-track-location="footer"><span lang="en">Compare Displays</span></a></li>
-            <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="footer"><span lang="en">Interactive Demo</span></a></li>
-            <li><a href="app.html"><span data-i18n="App">App</span></a></li>
-            <li><a href="./#install" data-track-event="install_cta_clicked" data-track-location="footer"><span data-i18n="Install">Install</span></a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer"><span data-i18n="Issue Tracker">Issue Tracker</span></a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock" target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="footer"><span data-i18n="Source Code">Source Code</span></a></li>
+            <li>
+              <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer">
+                <span data-i18n="Connection Guides">Connection Guides</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="sugarpixel-alternative.html"
+                data-track-event="compare_link_clicked"
+                data-track-location="footer"
+              >
+                <span data-i18n="Compare Displays">Compare Displays</span>
+              </a>
+            </li>
+            <li>
+              <a href="app.html"><span data-i18n="App">App</span></a>
+            </li>
+            <li>
+              <a href="./#install" data-track-event="install_cta_clicked" data-track-location="footer">
+                <span data-i18n="Install">Install</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock/issues"
+                target="_blank"
+                rel="noopener"
+                data-track-event="support_link_clicked"
+                data-track-location="footer"
+              >
+                <span data-i18n="Issue Tracker">Issue Tracker</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock"
+                target="_blank"
+                rel="noopener"
+                data-track-event="github_viewed"
+                data-track-location="footer"
+              >
+                <span data-i18n="Source Code">Source Code</span>
+              </a>
+            </li>
+            <li>
+              <a href="privacy/"><span data-i18n="Privacy">Privacy</span></a>
+            </li>
+            <li>
+              <a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            </li>
           </ul>
-        </div>
-        <div class="footer-links">
-          <h2><span data-i18n="Project">Project</span></h2>
-          <p><a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener"><span data-i18n="Released under the MIT License by SugarClock contributors.">Released under the MIT License by SugarClock contributors.</span></a></p>
-        </div>
+        </nav>
       </div>
       <div class="footer-bottom">
-        <p class="disclaimer text-sm"><strong data-i18n="Not a medical device.">Not a medical device.</strong> <span data-i18n="SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.">SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.</span></p>
-        <p><span data-i18n="© 2026 SugarClock Contributors.">&copy; 2026 SugarClock Contributors.</span></p>
+        <p class="disclaimer text-sm">
+          <strong data-i18n="Not a medical device.">Not a medical device.</strong>
+          <span
+            data-i18n="SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter."
+          >SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.</span>
+        </p>
+        <p><span data-i18n="© 2026 SugarClock Contributors.">© 2026 SugarClock Contributors.</span></p>
       </div>
     </div>
   </footer>
@@ -347,7 +385,7 @@
           const expanded = item.classList.toggle("active");
           btn.setAttribute("aria-expanded", String(expanded));
           const answer = item.querySelector(".faq-answer");
-          answer.style.maxHeight = expanded ? answer.scrollHeight + "px" : 0;
+          answer.hidden = !expanded;
         });
       });
     });

@@ -14,11 +14,11 @@
   <meta property="og:image" content="https://sugarclock.com/images/hero.png">
   <meta property="og:image:alt" content="A SugarClock displaying a glucose value and trend arrow">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="theme-color" content="#fff7cc">
+  <meta name="theme-color" content="#fff9e7">
   <link rel="icon" href="favicon.ico">
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
-  <link rel="preload" href="fonts/lilita-one-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/barlow-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="guides.css">
   <script type="application/ld+json">
@@ -60,16 +60,16 @@
         </picture>
         <span>SugarClock</span>
       </a>
+
       <ul class="nav-links" id="site-nav-links">
-        <li><a href="./#why">Why</a></li>
-        <li><a href="./#process">Process</a></li>
-        <li><a href="guides.html" class="active">Guides</a></li>
-        <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="navigation">Demo</a></li>
-        <li><a href="app.html">App</a></li>
-        <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation">FAQ</a></li>
+        <li><a href="./#process"><span>How it works</span></a></li>
+        <li><a href="guides.html" class="active" aria-current="location" data-track-event="guide_link_clicked" data-track-location="navigation"><span>Guides</span></a></li>
+        <li><a href="app.html"><span>App</span></a></li>
+        <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span>FAQ</span></a></li>
       </ul>
+
       <div class="nav-actions">
-        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation">Install Now</a>
+        <a href="./#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span>Install</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="Open navigation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
             <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -95,7 +95,7 @@
       <a href="#choose-sugarclock">When SugarClock fits best</a>
       <a href="#choose-commercial">When a commercial display fits better</a>
       <a href="#other-diy">How SugarClock compares to other DIY firmwares</a>
-      <a href="#try-it">Try it before buying</a>
+      <a href="#try-it">See it in action</a>
     </nav>
 
     <figure class="guide-photo">
@@ -135,7 +135,7 @@
             </tr>
             <tr>
               <td><strong>Initial setup</strong></td>
-              <td>~5 min via Chrome/Edge browser installer or Mac Setup app (no coding or soldering)</td>
+              <td>~5 min via the Chrome or Edge browser installer (no coding or soldering)</td>
               <td>Out-of-the-box Wi-Fi setup via mobile app</td>
               <td>USB flasher or PlatformIO/Arduino; may need assembly</td>
             </tr>
@@ -197,7 +197,7 @@
       <h2>How SugarClock compares to other Ulanzi TC001 firmwares</h2>
       <p>Several open-source projects target the Ulanzi TC001 (such as Nightscout-Clock and AWTRIX3 integrations). SugarClock focuses on making everyday setup and maintenance approachable for non-developers:</p>
       <ul>
-        <li><strong>One-click browser &amp; Mac installer:</strong> Flash directly in Chrome or Edge without installing Python, PlatformIO, or esptool—plus a native macOS Setup app.</li>
+        <li><strong>Browser setup.</strong> Install directly in Chrome or Edge without downloading extra tools.</li>
         <li><strong>Direct Dexcom Share &amp; LibreLinkUp built in:</strong> No separate Nightscout server or Home Assistant instance required.</li>
         <li><strong>Signed, power-loss-safe Wi-Fi OTA updates:</strong> Updates verify cryptographic signatures and automatically roll back if a boot health check fails.</li>
         <li><strong>Thoughtful diabetes UX:</strong> Stale-reading color cues, low-glucose display lock, night mode, WPA2-Enterprise Wi-Fi, 20 UI languages, and an <a href="app.html">iOS Bluetooth companion app</a> currently in testing.</li>
@@ -205,9 +205,9 @@
     </section>
 
     <section id="try-it">
-      <h2>Try SugarClock before buying hardware</h2>
-      <p>Curious what the 32×8 LED pixel matrix looks like across in-range, high, low, weather, and Pixel Companion modes? Open the interactive virtual display right in your browser—no hardware or account needed.</p>
-      <p><a class="btn" href="demo/" data-track-event="demo_link_clicked" data-track-location="compare">Open Interactive Demo →</a></p>
+      <h2>See SugarClock in action</h2>
+      <p>Watch the Ulanzi TC001 show a glucose reading and trend arrow on its 32×8 LED display.</p>
+      <p><a class="btn" href="./#video">Watch the video →</a></p>
     </section>
 
     <aside class="guide-notice">
@@ -221,37 +221,80 @@
     </section>
   </main>
 
-  <footer class="site-footer">
+    <footer class="site-footer">
     <div class="container">
-      <div class="footer-grid">
-        <div class="footer-brand-col">
-          <a href="./" class="nav-brand" aria-label="SugarClock home">
-            <picture>
-              <source srcset="images/logo.webp" type="image/webp">
-              <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
-            </picture>
-            <span>SugarClock</span>
-          </a>
-          <p class="mt-3">An open-source DIY project for making glucose data more visible and accessible.</p>
-        </div>
-        <div class="footer-links">
-          <h2>Links</h2>
+      <div class="footer-row">
+        <a href="./" class="nav-brand" aria-label="SugarClock home">
+          <picture>
+            <source srcset="images/logo.webp" type="image/webp">
+            <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+          </picture>
+          <span>SugarClock</span>
+        </a>
+        <nav aria-label="More resources">
           <ul>
-            <li><a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer">Connection Guides</a></li>
-            <li><a href="demo/" data-track-event="demo_link_clicked" data-track-location="footer">Interactive Demo</a></li>
-            <li><a href="app.html">App</a></li>
-            <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer">FAQ</a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer">Issue Tracker</a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock" target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="footer">Source Code</a></li>
+            <li>
+              <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer">
+                <span>Connection Guides</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="sugarpixel-alternative.html"
+                data-track-event="compare_link_clicked"
+                data-track-location="footer"
+              >
+                <span>Compare Displays</span>
+              </a>
+            </li>
+            <li>
+              <a href="app.html"><span>App</span></a>
+            </li>
+            <li>
+              <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer"><span>FAQ</span></a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock/issues"
+                target="_blank"
+                rel="noopener"
+                data-track-event="support_link_clicked"
+                data-track-location="footer"
+              >
+                <span>Issue Tracker</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock"
+                target="_blank"
+                rel="noopener"
+                data-track-event="github_viewed"
+                data-track-location="footer"
+              >
+                <span>Source Code</span>
+              </a>
+            </li>
+            <li>
+              <a href="privacy/"><span>Privacy</span></a>
+            </li>
+            <li>
+              <a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            </li>
           </ul>
-        </div>
-        <div class="footer-links">
-          <h2>Project</h2>
-          <p><a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener">Released under the MIT License by SugarClock contributors.</a></p>
-        </div>
+        </nav>
       </div>
       <div class="footer-bottom">
-        <p>© 2026 SugarClock Contributors.</p>
+        <p class="disclaimer text-sm">
+          <strong>Not a medical device.</strong>
+          <span>
+            SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott,
+            Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data
+            is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms;
+            always confirm with your CGM receiver, app, or blood glucose meter.
+          </span>
+        </p>
+        <p><span>© 2026 SugarClock Contributors.</span></p>
       </div>
     </div>
   </footer>

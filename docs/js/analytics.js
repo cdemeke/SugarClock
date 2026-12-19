@@ -57,8 +57,6 @@
     "/faq.html": "faq",
     "/app.html": "app",
     "/ios-beta.html": "ios_beta",
-    "/demo/": "demo",
-    "/demo/index.html": "demo",
     "/guides.html": "guides",
     "/dexcom-blood-sugar-clock.html": "guide_dexcom",
     "/freestyle-libre-display.html": "guide_libre",
@@ -67,7 +65,6 @@
   };
   var installRoutes = {
     web_serial: true,
-    mac_app: true,
     unsupported_desktop: true,
     mobile: true,
   };

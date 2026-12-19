@@ -28,7 +28,6 @@ META_DESC_SOURCE = (
 )
 RELATIVE_PAGES = (
     'guides.html',
-    'demo/',
     'app.html',
     'faq.html',
     'sugarpixel-alternative.html',
@@ -36,6 +35,8 @@ RELATIVE_PAGES = (
     'freestyle-libre-display.html',
     'nightscout-clock.html',
     'style.css',
+    'home.css',
+    'privacy/',
     'site.webmanifest',
     'apple-touch-icon.png',
     'favicon-32x32.png',

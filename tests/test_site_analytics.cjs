@@ -33,7 +33,7 @@ test('separates guide pageviews from home and uses a bounded label for unknown p
     ['/es/', 'home_es'], ['/fr/', 'home_fr'], ['/ar/', 'home_ar'],
     ['/pt/', 'home_pt'], ['/ru/', 'home_ru'], ['/zh/', 'home_zh'],
     ['/faq.html', 'faq'], ['/app.html', 'app'], ['/ios-beta.html', 'ios_beta'],
-    ['/demo/', 'demo'], ['/demo/index.html', 'demo'],
+    ['/demo/', 'other'], ['/demo/index.html', 'other'],
     ['/guides.html', 'guides'], ['/sugarpixel-alternative.html', 'compare'],
     ['/dexcom-blood-sugar-clock.html', 'guide_dexcom'],
     ['/freestyle-libre-display.html', 'guide_libre'], ['/nightscout-clock.html', 'guide_nightscout'],
@@ -103,11 +103,37 @@ test('all FAQ questions have unique nonempty static IDs and all marketing pages 
     assert.match(html, /<script defer src="\.\.\/js\/analytics.js"/);
     assert.doesNotMatch(html, /href="(?:\.\.\/|\.\/)?index\.html(?:#|")/);
   }
-  const demoHtml = fs.readFileSync('docs/demo/index.html', 'utf8');
-  assert.ok(demoHtml.indexOf('../js/analytics-config.js') < demoHtml.indexOf('../js/analytics.js'));
-  assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics-config.js"/);
-  assert.match(demoHtml, /<script defer src="\.\.\/js\/analytics.js"/);
-  assert.doesNotMatch(demoHtml, /href="(?:\.\.\/|\.\/)?index\.html(?:#|")/);
+});
+test('public pages omit the retired install notice and use the local Amazon PNG', () => {
+  const png = fs.readFileSync('docs/images/amazon.png');
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  for (const file of fs.readdirSync('docs', {recursive: true}).filter(path => path.endsWith('.html'))) {
+    const html = fs.readFileSync('docs/' + file, 'utf8');
+    assert.doesNotMatch(html, /installation[- ]reporting|reporting-card|always-on reporting|reporting (?:and|&amp;) automatic update/i, file);
+    if (!/^(?:[a-z]{2}\/)?index\.html$/.test(file)) continue;
+    const amazon = html.match(/<a\b[^>]*data-track-vendor="amazon"[^>]*>([\s\S]*?)<\/a>/)?.[1];
+    assert.ok(amazon, file);
+    const src = amazon.match(/<img\b[^>]*src="([^"]+)"/)?.[1];
+    assert.equal(src, (file === 'index.html' ? '' : '../') + 'images/amazon.png', file);
+    assert.match(amazon, /alt=""/, file);
+    assert.match(amazon, /data-i18n="Amazon\.com"/, file);
+    assert.match(html, /data-track-vendor="ulanzi"/, file);
+  }
+});
+test('the clock simulator stays local and the public video remains available', () => {
+  assert.equal(fs.existsSync('docs/demo'), false);
+  const studio = fs.readFileSync('tools/clock-simulator/index.html', 'utf8');
+  assert.doesNotMatch(studio, /analytics(?:-config)?\.js/);
+  assert.doesNotMatch(fs.readFileSync('docs/sitemap.xml', 'utf8'), /sugarclock\.com\/demo\//);
+  for (const file of fs.readdirSync('docs', {recursive: true}).filter(path => path.endsWith('.html'))) {
+    const html = fs.readFileSync('docs/' + file, 'utf8');
+    assert.doesNotMatch(html, /(?:href|src)="(?:[^"]*\/)?demo(?:[/"?#])|demo_link_clicked|clock-simulator/, file);
+    if (file === 'index.html' || /^[a-z]{2}\/index\.html$/.test(file)) {
+      assert.match(html, /id="video"/, file);
+      assert.match(html, /data-video-id="[^"]+"/, file);
+      assert.match(html, /data-track-event="demo_video_requested"/, file);
+    }
+  }
 });
 test('missing enabledHosts disables analytics without throwing', () => {
   assert.equal(boot({enabledHosts: null}).scripts.length, 0);

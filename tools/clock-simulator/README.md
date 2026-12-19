@@ -5,10 +5,10 @@ A dependency-free video demo. All readings, weather, and addresses are mocked; n
 From the repository root:
 
 ```sh
-python3 -m http.server 8765 --bind 127.0.0.1 --directory docs
+python3 -m http.server 8765 --bind 127.0.0.1 --directory tools/clock-simulator
 ```
 
-Open http://127.0.0.1:8765/demo/ in a current browser. Serve over HTTP; JavaScript modules do not load reliably from `file://`. The page can also be served with the existing static docs site at `/demo/` after merge/deployment.
+Open http://127.0.0.1:8765/ in Chrome. The studio is for local testing and recording only. Serve it over HTTP so its JavaScript modules load.
 
 ## Recording walkthrough
 
