@@ -3,9 +3,9 @@ import test from "node:test";
 import {
   COMPARISON_OPTIONS,
   comparisonState,
-} from "../docs/demo/comparison.js";
-import { Simulation } from "../docs/demo/simulation.mjs";
-import { renderFrame } from "../docs/demo/pixel-renderer.js";
+} from "../tools/clock-simulator/comparison.js";
+import { Simulation } from "../tools/clock-simulator/simulation.mjs";
+import { renderFrame } from "../tools/clock-simulator/pixel-renderer.js";
 test("comparison includes all seven companions and all ten weather visuals", () => {
   assert.equal(COMPARISON_OPTIONS.pet.length, 7);
   assert.equal(COMPARISON_OPTIONS.weather.length, 10);

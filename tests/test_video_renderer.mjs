@@ -5,7 +5,7 @@ import {
   renderFrame,
   describeFrame,
   formatDuration,
-} from "../docs/demo/pixel-renderer.js";
+} from "../tools/clock-simulator/pixel-renderer.js";
 const base = {
   glucose: { value: 112, status: "range", trend: "flat", provider: "dexcom" },
   clock: { hour24: true },

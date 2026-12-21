@@ -85,6 +85,10 @@ class LocalizationTests(unittest.TestCase):
             self.assertIn(expected_html_tag, content, locale)
             self.assertIn(f'<link rel="canonical" href="https://sugarclock.com/{locale}/">', content, locale)
             self.assertIn(f'data-page-locale="{locale}"', content, locale)
+            for asset in ('home.css', 'js/home.js', 'js/installer.js', 'images/clock-tour.svg#glucose-0',
+                          'manifest.json', 'privacy/'):
+                self.assertIn(f'"../{asset}"', content, locale)
+                self.assertTrue((page_path.parent / '..' / asset.split('#')[0]).exists(), asset)
             self.assertIn(f'<loc>https://sugarclock.com/{locale}/</loc>', sitemap, locale)
             for tag in expected_alternates:
                 self.assertIn(tag, content, locale)

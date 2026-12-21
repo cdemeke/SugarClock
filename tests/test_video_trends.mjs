@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { renderFrame } from '../docs/demo/pixel-renderer.js';
+import { renderFrame } from '../tools/clock-simulator/pixel-renderer.js';
 
 test('all seven demo arrows match the firmware bitmap and placement', () => {
   const header = readFileSync(new URL('../include/trend_arrows.h', import.meta.url), 'utf8');

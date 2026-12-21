@@ -1,1 +1,1 @@
-{"name":"SugarClock","short_name":"SugarClock","icons":[{"src":"android-chrome-192x192.png","sizes":"192x192","type":"image/png"},{"src":"android-chrome-512x512.png","sizes":"512x512","type":"image/png"}],"theme_color":"#fff7cc","background_color":"#fff7cc","display":"standalone"}
+{"name":"SugarClock","short_name":"SugarClock","icons":[{"src":"android-chrome-192x192.png","sizes":"192x192","type":"image/png"},{"src":"android-chrome-512x512.png","sizes":"512x512","type":"image/png"}],"theme_color":"#fff9e7","background_color":"#fff9e7","display":"standalone"}

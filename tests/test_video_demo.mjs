@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Simulation } from "../docs/demo/simulation.mjs";
+import { Simulation } from "../tools/clock-simulator/simulation.mjs";
 function fixture() {
   let now = 100000;
   const sim = new Simulation(() => now);

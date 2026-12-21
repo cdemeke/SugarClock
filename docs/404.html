@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Page not found | SugarClock</title>
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#fff7cc">
+  <meta name="theme-color" content="#fff9e7">
   <link rel="icon" href="/favicon.ico">
-  <link rel="preload" href="/fonts/lilita-one-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/barlow-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/guides.css">
   <script defer src="/js/site-nav.js"></script>
@@ -24,14 +24,16 @@
         </picture>
         <span>SugarClock</span>
       </a>
+
       <ul class="nav-links" id="site-nav-links">
-        <li><a href="/guides.html">Guides</a></li>
-        <li><a href="/demo/">Demo</a></li>
-        <li><a href="/app.html">App</a></li>
-        <li><a href="/faq.html">FAQ</a></li>
+        <li><a href="/#process"><span>How it works</span></a></li>
+        <li><a href="/guides.html" data-track-event="guide_link_clicked" data-track-location="navigation"><span>Guides</span></a></li>
+        <li><a href="/app.html"><span>App</span></a></li>
+        <li><a href="/faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span>FAQ</span></a></li>
       </ul>
+
       <div class="nav-actions">
-        <a href="/#install" class="btn btn-sm">Install Now</a>
+        <a href="/#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span>Install</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links" aria-label="Open navigation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
             <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -46,12 +48,12 @@
     <header class="guide-header">
       <p class="section-label">404</p>
       <h1>We couldn't find that page.</h1>
-      <p class="section-desc">Try one of the links below to install SugarClock, explore the interactive 32×8 demo, or read a CGM connection guide.</p>
+      <p class="section-desc">Try one of the links below to install SugarClock, watch the video, or read a CGM connection guide.</p>
     </header>
     <div class="hero-actions" style="justify-content: flex-start;">
       <a href="/" class="btn">Back to Home</a>
       <a href="/#install" class="btn btn-secondary">Install SugarClock</a>
-      <a href="/demo/" class="btn btn-secondary">Try Live Demo</a>
+      <a href="/#video" class="btn btn-secondary">Watch the video</a>
       <a href="/guides.html" class="btn btn-secondary">Connection Guides</a>
       <a href="/faq.html" class="btn btn-secondary">FAQ</a>
     </div>
