@@ -373,7 +373,7 @@ test('localized landing pages restore English text when switched during pending 
   await choose(page,'en');
   assert.equal(await page.locator('html').getAttribute('lang'),'en');
   assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
-  assert.equal(await page.locator('h1').innerText(),'Open-source ~$40 blood sugar clock for Dexcom, FreeStyle Libre & Nightscout.');
+  assert.equal(await page.locator('h1').innerText(),'SMALL CLOCK.\nBIG NUMBERS.');
   assert.equal(await page.locator('.site-nav').getAttribute('aria-label'),'Main navigation');
   if(mode==='pending') releaseCatalog();
   assert.deepEqual(errors,[]);await context.close();
