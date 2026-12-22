@@ -7,11 +7,11 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="stylesheet" href="reports.css" />
-    <script defer src="data.js"></script>
-    <script defer src="reports.js"></script>
+    <link rel="stylesheet" href="reports.css?v=releases1" />
+    <script defer src="data.js?v=releases1"></script>
+    <script defer src="reports.js?v=releases1"></script>
   </head>
   <body>
     <header hidden>
@@ -39,7 +39,7 @@
         <nav aria-label="Dashboard">
           <a id="home" href="#overview" aria-current="page">Overview</a>
           <a id="devices" href="#clocks">Clocks</a>
-          <a id="firmwareLink" href="#firmware">Firmware</a>
+          <a id="firmwareLink" href="#releases">Releases</a>
         </nav>
         <a class="sample" href="/admin/overview">Fleet admin</a>
       </div>
@@ -361,10 +361,32 @@
         </section>
       </div>
       <div id="fwPanel" hidden>
+        <div class="head releaseTools">
+          <label>Deployment <select id="deployment"></select></label>
+          <a href="/admin/releases" class="action" id="manage" aria-haspopup="dialog">Manage deployments</a>
+        </div>
+        <dialog id="management" aria-labelledby="manageTitle">
+          <div class="head">
+            <h2 id="manageTitle">Fleet deployment controls</h2>
+            <a href="/admin/releases">Open full page</a>
+            <button class="action" id="closeManager">Close and refresh</button>
+          </div>
+          <div id="managerBody"></div>
+        </dialog>
         <section id="roll" class="card"></section>
+        <section id="targetPanel" class="card" hidden>
+          <div class="head">
+            <h2 id="targetTitle">Clock results</h2>
+            <select aria-label="Filter clock results" id="targetStatus"></select>
+          </div>
+          <p id="reasons" class="sub"></p>
+          <div id="targetRows" class="scrollTable"></div>
+          <button id="allTargets" class="link" hidden>Show all</button>
+        </section>
         <div class="grid">
           <section class="card" id="adoption"></section>
           <section class="card" id="quality"></section>
+          <details class="card wide" id="catalog"><summary>Signed releases</summary><div class="scrollTable" id="signedList"></div></details>
         </div>
       </div>
       <section id="registry" class="card" hidden aria-labelledby="title">

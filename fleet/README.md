@@ -22,7 +22,7 @@ requests, and cannot import real releases. It is not a production login mode.
 ## Read-only fleet reports
 
 Open `/static/reports/index.html` on the Fleet origin. The page loads the
-existing overview, devices and rollouts APIs with the current administrator
+existing overview, devices, rollouts and releases APIs with the current administrator
 session. Sign in and retry if the session has expired. Refresh reads a new
 snapshot. The static files contain no fleet records or credentials.
 
@@ -31,6 +31,18 @@ The other reports show the most recent check-ins. Registration age groups
 describe current seven-day activity, not past retention milestones. Recent
 activity combines first registrations with the latest recorded outcome per
 target from the most recent 100 rollouts. It is not an audit log.
+
+The Releases tab (`#releases`, also accessible via `#firmware`) tracks individual
+deployments by ID. A stable release only shows test results for an earlier
+candidate with the same version and firmware SHA-256. The tracker shows the
+current stage and projects future targets from the initial cohort. Fleet does
+not record every previous stage transition. Readiness uses the current stage
+start, two days at canary and expanded stages, and three days of monitoring
+at full rollout. No stage advances automatically.
+
+**Manage deployments** opens the existing session-protected `/admin/releases`
+page. All changes use that page's own forms and CSRF protections. Closing it
+refreshes the report.
 
 Run `node --test tests/test_fleet_reports.cjs` to check reporting semantics.
 

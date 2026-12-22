@@ -265,7 +265,7 @@ function versions() {
   const list = data.active(30),
     r = data.latest;
   $("versions").innerHTML =
-    `<div class="head"><h2>Firmware versions</h2><button class="link" id="viewFirmware">View firmware</button></div>
+    `<div class="head"><h2>Firmware versions</h2><button class="link" id="viewFirmware">View releases</button></div>
  <p class="sub">${list.length} active in 30 days</p>
  ${breakdown(
    "Version",
@@ -490,35 +490,266 @@ $("lessEvents").onclick = () => {
   $("moreEvents").focus({ preventScroll: true });
   $("recent").scrollIntoView({ block: "nearest" });
 };
-function firmware() {
-  const r = data.latest;
-  const palette = [
-    "#265fd2",
-    "#639ee7",
-    "#dfa038",
-    "#aebbcf",
-    "#cc5146",
-    "#993642",
-  ];
-  $("roll").innerHTML = r
-    ? `<div class="head"><h2>Stable rollout · ${esc(r.version)}${r.paused ? " · Paused" : ""}</h2><a href="/admin/releases">Releases</a></div>
- <p class="sub">${Number(r.percentage)}% target · Stage since ${date(Math.floor(r.stage_changed_at / 86400))} UTC</p>
- <h3>${r.outcomes.boot_validated} of ${r.target_count} targeted clocks confirmed a successful boot</h3>
+// Deployments use their own IDs. A version can have multiple test assignments.
+let selectedRollout = null;
+let targetFilter = "";
+let expandedTargets = false;
+const stageNames = ["Test clock", "Canary", "Expanded", "Full fleet"];
+const palette = [
+  "#265fd2",
+  "#639ee7",
+  "#dfa038",
+  "#aebbcf",
+  "#cc5146",
+  "#993642",
+];
+const rolloutURL = (r) => "#releases?id=" + Number(r.id);
+const rolloutLabel = (r) =>
+  "v" +
+  r.version +
+  " · " +
+  (r.kind === "stable" ? "Stable " + r.percentage + "%" : "Candidate") +
+  " · #" +
+  r.id;
+function elapsed(seconds) {
+  const hours = Math.max(0, Math.floor(seconds / 3600));
+  if (!hours) return "Under 1 hour";
+  if (hours < 24) return plural(hours, "hour");
+  return Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+}
+function stepper(r, progress) {
+  const { stage, test, targetAt } = progress;
+  return (
+    '<ol class="stages" aria-label="Rollout stages">' +
+    stageNames
+      .map((label, i) => {
+        const current = i === stage;
+        const validated =
+          test?.target_count > 0 &&
+          test.outcomes.boot_validated === test.target_count;
+        let detail,
+          mark = "";
+        if (i === 0) {
+          detail = test
+            ? `${test.outcomes.boot_validated}/${test.target_count} boot validated`
+            : "No matching test record";
+          if (test && test.id !== r.id)
+            detail = `<a href="${rolloutURL(test)}">${detail} · #${Number(test.id)}</a>`;
+          if (validated) mark = "tested";
+        } else {
+          const percent = current ? r.percentage : [0, 10, 50, 100][i];
+          label += " · " + percent + "%";
+          if (current)
+            detail =
+              r.target_count +
+              " targeted · " +
+              r.cohort_count +
+              " in initial group";
+          else if (stage === 0)
+            detail = i === 3 ? "Monitor 3 days" : "Observe 2 days";
+          else if (i < stage) detail = "Earlier milestone";
+          else detail = plural(targetAt(percent), "projected target");
+        }
+        return `<li class="${mark}" ${current ? 'aria-current="step"' : ""}><b>${i + 1}. ${label}</b><small>${detail}</small></li>`;
+      })
+      .join("") +
+    "</ol>"
+  );
+}
+
+const reasonNames = {
+  outside_maintenance_window: "Outside update window",
+  auto_update_disabled: "Automatic updates off",
+  local_safety: "Local safety check",
+  interrupted_before_authorization: "Interrupted before authorization",
+};
+function reasonFor(t) {
+  if (t.status === "targeted")
+    return t.offered_at ? "Update offered" : "Waiting for contact";
+  if (t.reason)
+    return Object.hasOwn(reasonNames, t.reason)
+      ? reasonNames[t.reason]
+      : t.reason.replaceAll("_", " ");
+  return t.status === "boot_validated"
+    ? "Boot confirmed"
+    : t.status === "installing"
+      ? "Install in progress"
+      : "No reason reported";
+}
+function renderTargets() {
+  const r = selectedRollout;
+  const rows = r.targets.filter(
+    (t) => !targetFilter || t.status === targetFilter,
+  );
+  const issues = rows.filter((t) =>
+    ["deferred", "failed", "rolled_back"].includes(t.status),
+  );
+  $("reasons").textContent = groupBy(issues, reasonFor)
+    .map(([reason, list]) => reason + " (" + list.length + ")")
+    .join(" · ");
+  $("targetTitle").textContent = "Clock results · " + rows.length;
+  $("targetStatus").value = targetFilter;
+  for (const b of $("roll").querySelectorAll("[data-roll]"))
+    b.setAttribute("aria-pressed", b.dataset.roll === targetFilter);
+  const inventory = new Map(data.inventory.map((f) => [f.id, f]));
+  const ordered = rows.slice().sort((a, b) => {
+    const order = [
+      "failed",
+      "rolled_back",
+      "deferred",
+      "targeted",
+      "installing",
+      "boot_validated",
+    ];
+    return (
+      order.indexOf(a.status) - order.indexOf(b.status) ||
+      b.updated_at - a.updated_at
+    );
+  });
+  $("targetRows").innerHTML = rows.length
+    ? table(
+        ["Clock", "Result", "Reason", "Last check-in"],
+        ordered
+          .slice(0, expandedTargets ? undefined : 6)
+          .map((t) => {
+            const f = inventory.get(t.device_id);
+            return `<tr><td>${f ? clockLink(f) + " " + esc(f.name) : "Removed clock"}</td><td>${esc(outcomes[t.status] || t.status)}</td><td>${esc(reasonFor(t))}</td><td>${f ? last(f) : "—"}</td></tr>`;
+          })
+          .join(""),
+      )
+    : '<p class="sub">No clocks in this group.</p>';
+  $("allTargets").hidden = rows.length <= 6;
+  $("allTargets").textContent = expandedTargets
+    ? "Show fewer"
+    : "Show all " + rows.length + " results";
+  $("allTargets").setAttribute("aria-expanded", expandedTargets);
+}
+function filterTargets(status) {
+  targetFilter = status;
+  expandedTargets = false;
+  renderTargets();
+}
+$("targetStatus").onchange = (e) => filterTargets(e.target.value);
+$("allTargets").onclick = () => {
+  expandedTargets = !expandedTargets;
+  renderTargets();
+};
+$("deployment").onchange = (e) => navigate("releases", { id: e.target.value });
+
+function deploymentPanel() {
+  const r = selectedRollout;
+  $("deployment").replaceChildren(
+    ...data.rollouts.map((item) => new Option(rolloutLabel(item), item.id)),
+  );
+  $("deployment").disabled = !data.rollouts.length;
+  $("targetPanel").hidden = !r;
+  if (!r) {
+    if (data.rollouts.length) {
+      $("deployment").add(new Option("Choose a deployment", ""), 0);
+      $("deployment").value = "";
+      $("roll").innerHTML =
+        "<h2>Deployment unavailable</h2><p class='sub'>Select a recent deployment from the list above.</p>";
+      return;
+    }
+    $("roll").innerHTML =
+      "<h2>No deployments yet</h2><p class='sub'>Use Manage deployments to select a signed release.</p>";
+    return;
+  }
+  $("deployment").value = String(r.id);
+  const p = releaseProgress(r, data.rollouts, data.now);
+  const since = p.start
+    ? eventTime.format(new Date(p.start * 1000)) + " UTC"
+    : "Unknown";
+  const check =
+    p.reviewAt && !p.historical
+      ? (p.reviewAt <= data.now
+          ? "Window ended "
+          : p.stage === 3
+            ? "Monitor until "
+            : "Observe until ") +
+        eventTime.format(new Date(p.reviewAt * 1000)) +
+        " UTC"
+      : "";
+  const next =
+    p.next && !p.historical
+      ? Math.max(0, p.targetAt(p.next) - r.target_count)
+      : null;
+  const projected =
+    next === null
+      ? ""
+      : `<span class="muted">At ${p.next}% · ${plural(next, "additional clock")} projected</span>`;
+  const total = r.target_count;
+  $("roll").innerHTML = `
+ <div class="head"><h2>${esc(rolloutLabel(r))}</h2><span class="muted">Stage ${p.stage + 1} of 4</span></div>
+ <p class="sub">${p.historical ? "Stage started " + since : p.start ? elapsed(data.now - p.start) + " in stage · Since " + since : "Stage start unavailable"}</p>
+ ${stepper(r, p)}
+ <div class="gate ${p.tone}"><strong>${p.status}</strong><span>${p.note}</span><small>${check}</small></div>
+ <div class="head"><h3>Boots confirmed · ${r.outcomes.boot_validated} of ${total} targets</h3>${projected}</div>
  <div class="split">${Object.keys(outcomes)
-   .map((key, i) =>
-     r.outcomes[key]
-       ? `<i style="flex:${Number(r.outcomes[key])};background:${palette[i]}"></i>`
+   .map((k, i) =>
+     r.outcomes[k]
+       ? `<i style="flex:${Number(r.outcomes[k])};background:${palette[i]}"></i>`
        : "",
    )
    .join("")}</div>
  <div class="legend">${Object.entries(outcomes)
    .map(
      ([key, label], i) =>
-       `<button class="flex" data-roll="${key}">${dot(palette[i])}${label} <b>${r.outcomes[key]}</b></button>`,
+       `<button class="flex" aria-controls="targetPanel" data-roll="${key}">${dot(palette[i])}${label} <b>${r.outcomes[key]}</b></button>`,
    )
    .join("")}</div>
- <p class="sub">${r.outcomes.waiting_for_contact} of ${r.outcomes.targeted} pending clocks awaiting contact.</p>`
-    : "<h2>No current stable rollout</h2>";
+ ${r.outcomes.targeted ? `<p class="sub">${r.outcomes.waiting_for_contact} of ${r.outcomes.targeted} pending clocks awaiting contact.</p>` : ""}`;
+  setOptions("targetStatus", "All results", Object.entries(outcomes));
+  renderTargets();
+}
+function releaseCatalog() {
+  $("signedList").innerHTML = data.releases?.length
+    ? table(
+        [
+          "Version",
+          "Channel",
+          "Build (SHA-256)",
+          "Published (UTC)",
+          "Latest deployment",
+        ],
+        data.releases
+          .map((item) => {
+            const match = data.rollouts.find((r) => r.release_id === item.id);
+            const time = Date.parse(item.published_at);
+            const build = item.firmware_sha256;
+            return `<tr><td>${esc(item.version)}</td><td>${esc(item.channel)}</td><td>${build ? `<code title="${esc(build)}">${esc(build.slice(0, 12))}</code>` : "—"}</td><td>${Number.isFinite(time) ? eventTime.format(time) : "—"}</td><td>${match ? `<a href="${rolloutURL(match)}">${match.kind === "candidate" ? "Test" : "Stable"} #${Number(match.id)}</a>` : "No recent rollout"}</td></tr>`;
+          })
+          .join(""),
+      )
+    : `<p class="sub">${data.releases ? "No signed releases yet." : "Release catalog unavailable. Try Refresh."}</p>`;
+}
+
+// Keep writes in the existing session-only admin UI, loaded only on request.
+// Never forward or extract a CSRF token in the reports app.
+$("manage").onclick = (e) => {
+  if (
+    e.metaKey ||
+    e.ctrlKey ||
+    e.shiftKey ||
+    e.altKey ||
+    !$("management").showModal
+  )
+    return;
+  e.preventDefault();
+  const frame = document.createElement("iframe");
+  frame.title = "Manage Fleet deployments";
+  frame.src = "/admin/releases";
+  $("managerBody").replaceChildren(frame);
+  $("management").showModal();
+};
+$("closeManager").onclick = () => $("management").close();
+$("management").onclose = () => {
+  $("managerBody").replaceChildren();
+  refresh();
+};
+function releases() {
+  deploymentPanel();
+  releaseCatalog();
   $("adoption").innerHTML =
     '<h2>Stable rollout history</h2><p class="sub">Successful boot confirmations among targeted clocks. Includes past rollouts.</p>' +
     table(
@@ -526,7 +757,7 @@ function firmware() {
       data.stable
         .map(
           (s) =>
-            `<tr><td>${esc(s.version)}</td><td>${date(Math.floor(s.created_at / 86400))}</td><td>${s.outcomes.boot_validated} / ${s.target_count}</td>${s.target_count ? share(s.outcomes.boot_validated, s.target_count) : "<td>—</td>"}</tr>`,
+            `<tr><td><a href="${rolloutURL(s)}">${esc(s.version)}</a></td><td>${date(Math.floor(s.created_at / 86400))}</td><td>${s.outcomes.boot_validated} / ${s.target_count}</td>${s.target_count ? share(s.outcomes.boot_validated, s.target_count) : "<td>—</td>"}</tr>`,
         )
         .join(""),
     );
@@ -603,6 +834,7 @@ function routeURL(page, params) {
   return "#" + page + (params.size ? "?" + params : "");
 }
 function saveRoute() {
+  if (view === "releases") return;
   const params = view === "clocks" ? currentFilters() : new URLSearchParams();
   const hash = routeURL(view, params);
   if (location.hash !== hash) history.replaceState(null, "", hash);
@@ -618,12 +850,17 @@ function navigate(target, filters = {}) {
 const pages = {
   overview: ["home", "overviewPanel", "Fleet overview"],
   clocks: ["devices", "registry", "Registered clocks"],
-  firmware: ["firmwareLink", "fwPanel", "Firmware"],
+  releases: ["firmwareLink", "fwPanel", "Releases"],
 };
 function openRoute() {
   const [target, params] = location.hash.slice(1).split("?");
   const p = new URLSearchParams(params);
-  view = Object.hasOwn(pages, target) ? target : "overview";
+  view =
+    target === "firmware"
+      ? "releases"
+      : Object.hasOwn(pages, target)
+        ? target
+        : "overview";
   if (!data) return;
   for (const [key, [id, panel, title]] of Object.entries(pages)) {
     $(panel).hidden = key !== view;
@@ -632,6 +869,20 @@ function openRoute() {
       $("title").textContent = title;
       document.title = title + " · SugarClock Fleet";
     } else $(id).removeAttribute("aria-current");
+  }
+  if (view === "releases") {
+    const requested = data.rollouts.find((r) => r.id === Number(p.get("id")));
+    const current = data.rollouts[0];
+    const r = p.has("id")
+      ? requested
+      : current && !current.ended_at
+        ? current
+        : data.latest || current;
+    if (r?.id !== selectedRollout?.id) {
+      targetFilter = "";
+      expandedTargets = false;
+    }
+    selectedRollout = r;
   }
   if (view === "clocks") {
     for (const field of filterFields) {
@@ -760,12 +1011,19 @@ function listCountry(country) {
   });
 }
 document.addEventListener("click", (e) => {
+  const deploymentLink = e.target.closest('#fwPanel a[href^="#releases?id="]');
+  if (deploymentLink && !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) {
+    e.preventDefault();
+    navigate("releases", { id: deploymentLink.hash.split("=")[1] });
+    return;
+  }
   const el =
     e.target.closest("button,[data-country]") ||
     e.target.closest("tr")?.querySelector("button");
   if (!el) return;
   const d = el.dataset;
-  if (el.id === "viewFirmware") navigate("firmware");
+  if (el.id === "viewFirmware")
+    navigate("releases", data.latest ? { id: data.latest.id } : {});
   else if (d.metric) {
     const metrics = {
       registered: {},
@@ -779,11 +1037,12 @@ document.addEventListener("click", (e) => {
   else if (d.version !== undefined)
     navigate("clocks", { version: d.version, windowDays: 30 });
   else if (d.source) navigate("clocks", { source: d.source, windowDays: 30 });
-  else if (d.roll !== undefined) navigate("clocks", { roll: d.roll });
+  else if (d.roll !== undefined)
+    filterTargets(targetFilter === d.roll ? "" : d.roll);
 });
 function render() {
   if (view === "clocks") return renderRegistry();
-  if (view === "firmware") return firmware();
+  if (view === "releases") return releases();
   for (const button of $("range").children)
     button.setAttribute("aria-pressed", Number(button.dataset.range) === range);
   summary();
@@ -835,10 +1094,14 @@ async function refresh() {
     header = document.querySelector("header");
   $("refresh").disabled = $("retry").disabled = true;
   try {
-    const [overview, devices, rollouts] = await Promise.all([
+    const [overview, devices, rollouts, catalog] = await Promise.all([
       read("overview"),
       read("devices"),
       read("rollouts"),
+      read("releases").catch((error) => {
+        if (["401", "403"].includes(error.message)) throw error;
+        return null;
+      }),
     ]);
     const now = Math.floor((devices.timestamp || Date.now()) / 1000);
     data = buildReport(
@@ -847,6 +1110,7 @@ async function refresh() {
       rollouts.body.rollouts,
       now,
     );
+    data.releases = catalog?.body?.releases;
     $("asOf").textContent =
       "Updated " + new Date(now * 1000).toLocaleTimeString();
     populateFilters();

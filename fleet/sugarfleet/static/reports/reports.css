@@ -1178,3 +1178,212 @@ a:hover {
     overflow-wrap: anywhere;
   }
 }
+
+/* Release tracking and the existing, session-protected deployment console. */
+.releaseTools {
+  margin-bottom: 16px;
+}
+.releaseTools label {
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 100%;
+}
+#deployment {
+  margin-left: 6px;
+  max-width: 100%;
+  color: var(--ink);
+}
+#management {
+  width: min(1180px, 96vw);
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: inherit;
+}
+#management::backdrop {
+  background: #10203780;
+}
+#management .head {
+  padding: 12px 16px;
+  gap: 12px;
+}
+#management h2 {
+  margin-right: auto;
+}
+#management iframe {
+  display: block;
+  border: none;
+  width: 100%;
+  height: 76dvh;
+}
+#roll h2 {
+  font-size: 19px;
+}
+#roll .head {
+  align-items: baseline;
+  gap: 8px;
+}
+.stages {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 20px 0;
+  list-style: none;
+  padding: 0;
+}
+.stages li {
+  border-top: 4px solid var(--line);
+  padding: 10px 8px 0 0;
+}
+.stages b,
+.stages small {
+  display: block;
+}
+.stages a {
+  font-size: 13px;
+}
+.stages [aria-current] {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.stages .tested {
+  border-color: var(--green);
+}
+.gate {
+  display: flex;
+  align-items: center;
+  gap: 8px 18px;
+  background: var(--wash);
+  border-radius: 8px;
+  padding: 12px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  font-size: 13px;
+}
+.gate strong {
+  font-size: 15px;
+}
+.gate small {
+  margin-left: auto;
+}
+.gate.danger {
+  background: #fff1ee;
+}
+.gate.danger strong {
+  color: #a73421;
+}
+.gate.success {
+  background: #ecf9f4;
+}
+.gate.success strong {
+  color: var(--green);
+}
+#roll .split {
+  margin: 10px 0;
+}
+#roll .legend {
+  gap: 6px 14px;
+}
+#roll .legend button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--blue);
+  color: var(--blue);
+}
+#targetPanel {
+  margin-top: 16px;
+}
+.scrollTable {
+  overflow-x: auto;
+}
+#targetRows td:nth-child(3) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#targetRows td:first-child {
+  max-width: 230px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#reasons {
+  margin: 6px 0;
+}
+#catalog summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 600;
+}
+#catalog summary:hover {
+  color: var(--blue);
+}
+#allTargets {
+  margin-top: 10px;
+}
+#fwPanel .grid {
+  align-items: start;
+}
+#fwPanel .grid table {
+  font-size: 13px;
+}
+#fwPanel .grid td,
+#fwPanel .grid th {
+  padding-inline-start: 8px;
+}
+#fwPanel .grid :is(td, th):first-child {
+  padding-inline-start: 0;
+}
+@media (max-width: 760px) {
+  .stages {
+    grid-template-columns: 1fr 1fr;
+    gap: 16px 10px;
+  }
+  .gate small {
+    margin-left: 0;
+  }
+  .releaseTools label {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+  }
+  .releaseTools #deployment {
+    margin: 0;
+    width: 100%;
+  }
+  #roll h2 {
+    font-size: 16px;
+  }
+  #targetRows thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #targetRows tbody,
+  #targetRows table {
+    display: block;
+  }
+  #targetRows tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  #targetRows tr td {
+    height: auto;
+    border: none;
+    padding: 2px;
+    font-size: 13px;
+  }
+  #targetRows td:nth-child(3) {
+    text-align: left;
+    color: var(--muted);
+  }
+  #targetRows td:last-child {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  #management iframe {
+    height: 68dvh;
+  }
+}

@@ -109,3 +109,124 @@ test("keep stable and candidate outcomes distinct without inferring successful u
   );
   assert.equal(report.events[1].f, undefined);
 });
+
+const { releaseProgress } = buildReport;
+const canary = {
+  id: 6,
+  version: "1.2.3",
+  release: { firmware_sha256: "a".repeat(64) },
+  kind: "stable",
+  percentage: 10,
+  cohort_count: 121,
+  target_count: 13,
+  created_at: now - 10 * day,
+  stage_changed_at: now - 2 * day,
+  outcomes: { boot_validated: 13 },
+  targets: [],
+};
+
+test("match the latest earlier test by version and binary, not version alone", () => {
+  const testClock = {
+    ...canary,
+    kind: "candidate",
+    id: 2,
+    targets: [{ installation_id: "clock" }],
+  };
+  const sameVersion = {
+    ...testClock,
+    id: 5,
+    release: { firmware_sha256: "b".repeat(64) },
+  };
+  const newer = { ...testClock, id: 7 };
+  const ordered = buildReport(
+    {},
+    [],
+    [testClock, canary, newer, sameVersion, { ...testClock, id: 3 }],
+    now,
+  ).rollouts;
+  assert.equal(releaseProgress(canary, ordered, now).test.id, 3);
+  assert.equal(
+    releaseProgress(canary, [newer, sameVersion], now).test,
+    undefined,
+  );
+  assert.equal(
+    releaseProgress(
+      { ...canary, release: {} },
+      [{ ...testClock, release: {} }],
+      now,
+    ).test,
+    undefined,
+  );
+  assert.equal(
+    releaseProgress(testClock, [testClock], now).status,
+    "Check test hardware",
+  );
+  assert.equal(
+    releaseProgress(testClock, [sameVersion], now).status,
+    "Historical",
+  );
+  assert.equal(
+    releaseProgress(
+      testClock,
+      [{ ...newer, targets: [{ installation_id: "other" }] }],
+      now,
+    ).historical,
+    false,
+  );
+  assert.equal(releaseProgress(testClock, [canary], now).historical, true);
+});
+
+test("measure the wait from stage change and round projected cohorts up", () => {
+  const check = (percentage, seconds) =>
+    releaseProgress(
+      { ...canary, percentage, stage_changed_at: now - seconds },
+      [],
+      now,
+    );
+  const p = check(10, 2 * day - 1);
+  assert.equal(p.status, "Observing");
+  assert.equal(p.reviewAt, now + 1);
+  assert.equal(p.targetAt(50), 61);
+  assert.equal(p.next, 50);
+  assert.equal(check(25, 2 * day).status, "Ready for 50%");
+  assert.equal(check(50, 2 * day - 1).status, "Observing");
+  assert.equal(check(50, 2 * day).status, "Ready for 100%");
+  assert.equal(check(100, 3 * day - 1).status, "Monitoring");
+  assert.equal(check(100, 3 * day).status, "Monitoring complete");
+  assert.equal(check(100, 3 * day).next, null);
+});
+
+test("never recommend expansion with outstanding results or stale assignments", () => {
+  const check = (overrides, rollouts = []) =>
+    releaseProgress({ ...canary, ...overrides }, rollouts, now);
+  const pending = check({
+    outcomes: {
+      boot_validated: 3,
+      targeted: 3,
+      waiting_for_contact: 2,
+      deferred: 7,
+    },
+  });
+  assert.equal(pending.status, "Hold at 10%");
+  assert.equal(pending.note, "2 awaiting contact · 1 offered · 7 deferred");
+  assert.equal(
+    check({ outcomes: { deferred: 1, boot_validated: 12 } }).status,
+    "Review deferrals",
+  );
+  for (const key of ["failed", "rolled_back"])
+    assert.equal(
+      check({ outcomes: { [key]: 1, boot_validated: 12 } }).status,
+      "Blocked",
+    );
+  assert.equal(check({ paused: true }).status, "Paused");
+  assert.equal(check({ ended_at: now }).status, "Ended");
+  assert.equal(
+    check({ target_count: 0, outcomes: { boot_validated: 0 } }).status,
+    "No targets",
+  );
+  assert.equal(check({}, [{ ...canary, id: 7 }]).status, "Historical");
+  assert.equal(
+    check({ created_at: null, stage_changed_at: null }).status,
+    "Review timing",
+  );
+});
