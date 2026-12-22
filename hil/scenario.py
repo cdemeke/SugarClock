@@ -274,13 +274,16 @@ def scenario(device, args):
         atomic(folder / "run.json", meta)
         print(report(folder))
         return
+    port = getattr(args, "port", 443)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise BenchError("Invalid port")
     observer, cfg = preflight(device)
     tx = Transaction(observer, journal)
     eligible(cfg)
     run = new_run()
     folder = directory(run)
     peer = observer.clock.ip
-    origin = Origin(local_address(peer), peer, 443, "/hil/" + secrets.token_hex(16))
+    origin = Origin(local_address(peer), peer, port, "/hil/" + secrets.token_hex(16))
     folder.mkdir(parents=True)
     meta = {
         "run": run,
@@ -289,7 +292,13 @@ def scenario(device, args):
         "firmware": observer.firmware,
         "start": stamp(time.time()),
         "state": "running",
-        "parameters": {**observer.cfg, "source": 0, "fault": 503, "failure_target": 10},
+        "parameters": {
+            **observer.cfg,
+            "source": 0,
+            "port": port,
+            "fault": 503,
+            "failure_target": 10,
+        },
         "assertions": {},
         "restoration": "pending",
     }

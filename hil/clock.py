@@ -52,9 +52,9 @@ class Clock:
                 patch = {"data_source": 1, "server_url": None}
             else:
                 match = re.fullmatch(
-                    r"https://([0-9.]+):443/hil/[0-9a-f]{32}", provider
+                    r"https://([0-9.]+):([1-9][0-9]{0,4})/hil/[0-9a-f]{32}", provider
                 )
-                if not match:
+                if not match or int(match[2]) > 65535:
                     raise BenchError("Invalid lab endpoint")
                 check_ip(match[1])
                 patch = {"data_source": 0, "server_url": provider}

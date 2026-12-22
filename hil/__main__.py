@@ -84,6 +84,7 @@ def main():
     sub.add_argument(
         "--scenario", choices=("provider-outage",), default="provider-outage"
     )
+    sub.add_argument("--port", type=int, default=443)
     sub.add_argument(
         "--approve-installation",
         help="only after explicit owner approval for settings saves and exclusive access",
