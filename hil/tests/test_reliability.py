@@ -713,12 +713,19 @@ class SafetyTests(PrivateTest):
         for url in (
             "http://192.168.1.1",
             "https://8.8.8.8:443/hil/" + "a" * 32,
+            "https://192.168.1.1:0/hil/" + "a" * 32,
+            "https://192.168.1.1:0443/hil/" + "a" * 32,
+            "https://192.168.1.1:65536/hil/" + "a" * 32,
             "SENSITIVE",
         ):
             with self.assertRaises(BenchError):
                 c.get("config", provider=url)
         conn.assert_not_called()
-        for url in ("https://192.168.1.1:443/hil/" + "b" * 32, "restore"):
+        for url in (
+            "https://192.168.1.1:443/hil/" + "b" * 32,
+            "https://192.168.1.1:8443/hil/" + "c" * 32,
+            "restore",
+        ):
             c.get("config", provider=url)
             payload = json.loads(conn.return_value.request.call_args.args[2])
             self.assertEqual(
@@ -728,6 +735,38 @@ class SafetyTests(PrivateTest):
                     "server_url": None if url == "restore" else url,
                 },
             )
+
+    def test_scenario_port_validation_and_override(self):
+        args = Mock(
+            action="run",
+            scenario="provider-outage",
+            approve_installation=DEVICE.installation_id,
+            port=0,
+        )
+        for invalid_port in (0, 65536, True):
+            args.port = invalid_port
+            with (
+                patch.object(scenario, "LOCAL", self.root),
+                patch.object(scenario, "authorized"),
+                self.assertRaisesRegex(BenchError, "Invalid port"),
+            ):
+                scenario.scenario(DEVICE, args)
+
+        args.port = 8443
+        self.lab.firmware = "0.3.10"
+        origin = Mock()
+        with (
+            patch.object(scenario, "LOCAL", self.root),
+            patch.object(scenario, "authorized"),
+            patch.object(scenario, "preflight", return_value=(self.lab, CONFIG)),
+            patch.object(scenario, "local_address", return_value="192.168.1.75"),
+            patch.object(scenario, "directory", return_value=self.root / RUN),
+            patch.object(scenario, "Origin", return_value=origin) as origin_cls,
+            patch.object(scenario, "execute") as run_exec,
+        ):
+            scenario.scenario(DEVICE, args)
+        self.assertEqual(origin_cls.call_args.args[:3], ("192.168.1.75", DEVICE.ip, 8443))
+        self.assertEqual(run_exec.call_args.args[4]["parameters"]["port"], 8443)
 
     def test_restore_moves_to_verified_dhcp_address(self):
         first = self.lab.clock

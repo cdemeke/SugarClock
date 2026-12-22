@@ -20,8 +20,11 @@ development-only 0.3.11 experiment started from 0.2.15. It is outside this test.
   for this provider, GET and a 10 s HTTP timeout. Even though config accepts
   http URLs, use HTTPS. The client honors explicit ports. The independent
   [reachability probe](https://github.com/cdemeke/SugarClock/blob/v0.3.10/src/net_check.cpp)
-  always tries 443. Use that port for hardware and fail before changing
-  settings if it is occupied. No trust store or firmware changes.
+  always tries 443, so `hil scenario run` defaults to 443 and fails before
+  changing settings if it is occupied. When another local service owns port 443
+  (such as Tailscale Serve), pass `--port <port>` (for example `8443`); any
+  HTTP 200 or 503 response from the configured port still satisfies the
+  firmware's reachability check. No trust store or firmware changes.
 - Send a JSON object like `{"glucose":111,"timestamp":1767225600,"trend":"Flat"}`.
   A positive glucose value is required. Trend defaults to Unknown. The sensor
   timestamp is Unix **seconds**. Missing or zero dates fall back to receipt
@@ -162,6 +165,8 @@ writes are allowed, remain passive. No command schedules the next phase.
 ```sh
 # Only with separate approval for this exact installation
 python -m hil scenario run --device clock-a --scenario provider-outage --approve-installation "$UUID"
+# Or bind an alternate port (e.g. 8443) when another local service owns port 443
+python -m hil scenario run --device clock-a --scenario provider-outage --port 8443 --approve-installation "$UUID"
 # After an interrupted test, under the same exclusive access and approval
 python -m hil scenario recover --device clock-a --approve-installation "$UUID"
 ```
