@@ -19,6 +19,21 @@ pause/resume it, and expand the sample stable rollout from 10% to 100%. Changes
 vanish when the process exits. It binds only to loopback, rejects real device API
 requests, and cannot import real releases. It is not a production login mode.
 
+## Read-only fleet reports
+
+Open `/static/reports/index.html` on the Fleet origin. The page loads the
+existing overview, devices and rollouts APIs with the current administrator
+session. Sign in and retry if the session has expired. Refresh reads a new
+snapshot. The static files contain no fleet records or credentials.
+
+The activity chart uses daily UTC totals and a current inventory point.
+The other reports show the most recent check-ins. Registration age groups
+describe current seven-day activity, not past retention milestones. Recent
+activity combines first registrations with the latest recorded outcome per
+target from the most recent 100 rollouts. It is not an audit log.
+
+Run `node --test tests/test_fleet_reports.cjs` to check reporting semantics.
+
 ## Production setup
 
 Copy `fleet/.env.example` to `fleet/.env`, set independent random secrets, configure
