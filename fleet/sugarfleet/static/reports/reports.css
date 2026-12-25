@@ -1478,7 +1478,52 @@ a:hover {
   }
 }
 
-#reliability .head > .flex {
+#reliabilityBrief {
+  margin-top: 12px;
+}
+.reliabilityOverview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 36px;
+}
+.reliabilityOverview h3 {
+  max-width: 42ch;
+  font-size: 18px;
+  line-height: 1.35;
+  letter-spacing: -0.3px;
+  text-wrap: balance;
+}
+.reliabilityOverview h3 + p {
+  margin: 7px 0;
+  color: var(--muted);
+}
+.reliabilityBar {
+  display: grid;
+  grid-template-columns: 145px 1fr 44px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+  font-size: 13px;
+}
+.reliabilityBar strong {
+  text-align: right;
+}
+.reliabilityBar:first-of-type {
+  font-weight: 600;
+}
+@media (max-width: 800px) {
+  .reliabilityOverview {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .reliabilityBar {
+    grid-template-columns: 126px 1fr 36px;
+    gap: 6px;
+  }
+}
+#reliabilityDetails > .flex {
+  margin: 10px 0;
   flex-wrap: wrap;
 }
 #reliability .share {

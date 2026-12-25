@@ -6,6 +6,113 @@ const reliabilityPanel = (() => {
     request = 0;
   const total = (rows, key) => rows.reduce((n, row) => n + row[key], 0);
 
+  // Compare the release being rolled out, even if a newer candidate is testing.
+  function brief({ clocks, now, since }) {
+    const panel = $("reliabilityBrief");
+    if (!clocks.length) {
+      panel.textContent = "No clocks checked in during the past seven days.";
+      return;
+    }
+    const compare = (a, b) => a.localeCompare(b, "en", { numeric: true });
+    const version =
+      data.latest?.version ??
+      clocks
+        .map((c) => c.version)
+        .sort(compare)
+        .pop();
+    const family = (v) => v.split(".").slice(0, 2).join(".") + ".x";
+    const current = clocks.filter((c) => c.version === version);
+    const older = clocks.filter((c) => compare(c.version, version) < 0);
+    const peers = older.filter((c) => family(c.version) === family(version));
+    const rest = older.filter((c) => family(c.version) !== family(version));
+    const families = new Set(rest.map((c) => family(c.version)));
+    const groups = [
+      [version, current],
+      ["Earlier " + family(version), peers],
+      [families.size === 1 ? family(rest[0].version) : "Older releases", rest],
+    ].filter(([, group]) => group.length);
+
+    const scores = groups.map(([label, group]) => {
+      const blocks = total(group, "blocks");
+      return {
+        label,
+        count: group.length,
+        score: blocks
+          ? Math.round((100 * total(group, "covered")) / blocks)
+          : null,
+      };
+    });
+    if (!current.length) {
+      panel.textContent =
+        "No clocks on " +
+        version +
+        " have checked in during the past seven days.";
+      return;
+    }
+    const [latest, baseline] = scores;
+    let takeaway;
+    if (latest.score === null) {
+      takeaway = `Waiting for the first full half hour on ${version}.`;
+    } else if (baseline?.score == null) {
+      takeaway = `Clocks on ${version} reported in ${latest.score}% of half-hour periods.`;
+    } else {
+      const other = baseline.label.toLowerCase();
+      const trend = latest.score > baseline.score ? "more" : "less";
+      takeaway =
+        latest.score === baseline.score
+          ? `Check-ins were equally consistent on ${version} and ${other}.`
+          : `Check-ins were ${trend} consistent on ${version} than on ${other}.`;
+    }
+    const quiet = current.filter((c) => c.ongoing).length;
+    const activity = quiet
+      ? `${quiet} of ${current.length} clocks on ${version} ${quiet === 1 ? "has" : "have"} been quiet for 30+ minutes.`
+      : `${current.length === 1 ? "The clock" : "All " + current.length + " clocks"} on ${version} checked in within 30 minutes.`;
+    const minutes = Math.floor((now - since) / 60);
+    const period =
+      minutes >= 1440
+        ? "Last 24 hours"
+        : "Last " +
+          (minutes >= 60 ? Math.floor(minutes / 60) + "h " : "") +
+          (minutes % 60) +
+          "m";
+    panel.innerHTML = `<div class="reliabilityOverview">
+      <div>
+        <h3>${esc(takeaway)}</h3>
+        <p>${esc(activity)}</p>
+        <button class="link" id="reliabilityClocks">View ${esc(version)} clocks</button>
+      </div>
+      <div>
+        <p class="muted">Half-hour periods with a check-in · ${period}</p>
+        ${scores
+          .map(
+            ({ label, count, score }, i) => `<div class="reliabilityBar">
+          <span>${esc(label)} <small>(${count})</small></span>
+          ${bar(score ?? 0, i === 0 ? "var(--blue)" : "#98a9bd")}
+          <strong>${score === null ? "—" : score + "%"}</strong>
+        </div>`,
+          )
+          .join("")}
+      </div>
+    </div>`;
+    $("reliabilityClocks").onclick = () => {
+      selected = version;
+      mode = "summary";
+      $("reliabilityMinutes").value = "30";
+      toggleDetails(true);
+      $("reliabilityToggle").focus();
+    };
+  }
+
+  function toggleDetails(expanded) {
+    $("reliabilityDetails").hidden = !expanded;
+    $("reliabilityBrief").hidden = expanded;
+    $("reliabilityToggle").setAttribute("aria-expanded", expanded);
+    $("reliabilityToggle").textContent = expanded
+      ? "Back to summary"
+      : "View details";
+    load();
+  }
+
   function typical(clocks) {
     const values = clocks
       .map((c) => c.typical_seconds)
@@ -149,6 +256,13 @@ const reliabilityPanel = (() => {
 
   async function load() {
     const ticket = ++request;
+    const collapsed = $("reliabilityDetails").hidden;
+    $("reliabilityToggle").onclick = () => {
+      selected = null;
+      mode = "summary";
+      $("reliabilityMinutes").value = "30";
+      toggleDetails(collapsed);
+    };
     const rows = $("reliabilityRows");
     const minutes = $("reliabilityMinutes");
     const buttons = $("reliabilityMode");
@@ -163,18 +277,21 @@ const reliabilityPanel = (() => {
     }
     rows.onclick = null;
     rows.replaceChildren();
-    $("reliabilityStatus").textContent = "Loading check-in history…";
+    const status = $(collapsed ? "reliabilityBrief" : "reliabilityStatus");
+    status.textContent = "Loading check-in history…";
     try {
       const { body } = await read(
-        "reliability?minutes=" + minutes.value + "&mode=" + mode,
+        collapsed
+          ? "reliability?minutes=30&mode=summary"
+          : "reliability?minutes=" + minutes.value + "&mode=" + mode,
       );
       if (ticket !== request) return;
-      if (mode === "summary") summary(body);
+      if (collapsed) brief(body);
+      else if (mode === "summary") summary(body);
       else upgrades(body);
     } catch {
       if (ticket !== request) return;
-      $("reliabilityStatus").textContent =
-        "Check-in history unavailable. Refresh to retry.";
+      status.textContent = "Check-in history unavailable. Refresh to retry.";
     }
   }
   return { load };

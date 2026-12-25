@@ -330,6 +330,10 @@ test("reliability weights coverage by full intervals and typical times by clock"
     setAttribute() {},
   }));
   const controls = {
+    reliabilityBrief: {},
+    reliabilityClocks: {},
+    reliabilityDetails: { hidden: true },
+    reliabilityToggle: { setAttribute() {} },
     reliabilityRows: rows,
     reliabilityMode: { children: buttons },
     reliabilityStatus: {},
@@ -374,6 +378,8 @@ test("reliability weights coverage by full intervals and typical times by clock"
   let read = async () => ({ body: summary });
   const panel = vm.runInNewContext(source + "\nreliabilityPanel", {
     $: (id) => controls[id],
+    data: { latest: { version: "0.3.12" } },
+    bar: () => "",
     read: (path) => read(path),
     esc: String,
     plural: (n, w) => n + " " + w + "s",
@@ -382,7 +388,41 @@ test("reliability weights coverage by full intervals and typical times by clock"
     table: (_, body) => body,
     groupBy: (list, key) => [[key(list[0]), list]],
   });
+  const sample = {
+    ...summary,
+    clocks: [
+      ...summary.clocks,
+      { ...clock, version: "0.3.13", covered: 48 },
+      { ...clock, version: "0.3.9", covered: 12 },
+      { ...clock, version: "0.3.10", covered: 0, blocks: 2 },
+      { ...clock, version: "0.2.15", covered: 42 },
+    ],
+  };
+  read = async () => ({ body: sample });
   await panel.load();
+  const brief = controls.reliabilityBrief;
+  assert.match(
+    brief.innerHTML,
+    /more consistent on 0.3.12 than on earlier 0.3.x/,
+  );
+  assert.match(brief.innerHTML, /1 of 3 clocks on 0.3.12 has been quiet/);
+  assert.match(
+    brief.innerHTML,
+    /50%[\s\S]*Earlier 0.3.x[\s\S]*24%[\s\S]*0.2.x[\s\S]*88%/,
+  );
+  assert.doesNotMatch(brief.innerHTML, /0.3.13/);
+  assert.equal(rows.innerHTML, "");
+  read = async () => ({
+    body: { ...summary, clocks: [{ ...clock, blocks: 0, covered: 0 }] },
+  });
+  await panel.load();
+  assert.match(brief.innerHTML, /Waiting for the first full half hour/);
+  assert.doesNotMatch(brief.innerHTML, /0%/);
+  read = async () => ({ body: summary });
+  controls.reliabilityToggle.onclick();
+  await new Promise((done) => setImmediate(done));
+  assert(brief.hidden);
+  assert(!controls.reliabilityDetails.hidden);
   assert.match(rows.innerHTML, /2 \/ 3/);
   assert.match(rows.innerHTML, /50%/);
   assert.match(rows.innerHTML, /7m 30s/);
