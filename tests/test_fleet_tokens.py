@@ -358,6 +358,8 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         headers = self._bearer(secret)
         for method, path, body in (
             ("PATCH", "/admin/api/devices/1", {"friendly_name": "Hacked"}),
+            ("GET", "/admin/api/maintenance-window", None),
+            ("POST", "/admin/api/maintenance-window", {"start": "02:00", "end": "05:00", "revision": 0}),
             ("POST", "/admin/api/devices/1/commands", {"type": "config_patch", "payload": {"brightness": 100}}),
             ("POST", "/admin/api/devices/1/state", {"state": "blocked"}),
             ("POST", "/admin/api/releases/import", {"manifest": {}, "manifest_url": "https://example.invalid/m.json"}),

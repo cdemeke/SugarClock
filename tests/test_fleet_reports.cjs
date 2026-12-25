@@ -230,3 +230,85 @@ test("never recommend expansion with outstanding results or stale assignments", 
     "Review timing",
   );
 });
+
+test("maintenance controls preview time changes, save only on request and reject stale edits", async () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const path = require("node:path");
+  const dir = path.resolve(__dirname, "../fleet/sugarfleet/static/reports");
+  const elements = new Map();
+  for (const [, id] of fs
+    .readFileSync(path.join(dir, "index.html"), "utf8")
+    .matchAll(/ id="([^"]+)"/g)) {
+    elements.set(id, {
+      validity: { valid: true },
+      style: {},
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+    });
+  }
+  const get = (id) => elements.get(id);
+  const result = {
+    start: "03:00",
+    end: "04:00",
+    revision: 0,
+    csrf: "session-token",
+    counts: {
+      waiting: 0,
+      sent: 0,
+      unconfirmed: 0,
+      confirmed: 12,
+      custom: 2,
+      failed: 0,
+      unsupported: 1,
+      disabled: 3,
+    },
+  };
+  const writes = [];
+  const manager = vm.runInNewContext(
+    fs.readFileSync(path.join(dir, "maintenance.js"), "utf8") +
+      "\nwindowManager",
+    {
+      document: { getElementById: get },
+      AbortSignal,
+      fetch: async (url, options) => {
+        assert.equal(url, "/admin/api/maintenance-window");
+        assert.equal(options.credentials, "same-origin");
+        if (options.method === "POST") {
+          assert.equal(options.headers["X-CSRF-Token"], result.csrf);
+          const body = JSON.parse(options.body);
+          writes.push(body);
+          if (writes.length > 1) return { ok: false, status: 409 };
+          Object.assign(result, body, { revision: 1 });
+        }
+        return { ok: true, json: async () => ({ ...result }) };
+      },
+    },
+  );
+  await manager.load();
+  assert.equal(get("windowCount").textContent, "12 of 12 confirmed");
+  get("editWindow").onclick();
+  assert(get("saveWindow").disabled);
+  get("windowStart").value = "04:00";
+  get("windowStart").oninput();
+  assert(get("saveWindow").disabled);
+  get("cancelWindow").onclick();
+  assert.equal(writes.length, 0);
+  get("editWindow").onclick();
+  get("windowStart").value = "23:00";
+  get("windowStart").oninput();
+  assert.match(get("windowPreview").textContent, /next day/);
+  await get("saveWindow").onclick();
+  assert.deepEqual(writes, [{ start: "23:00", end: "04:00", revision: 0 }]);
+  assert.equal(get("windowEditor").open, false);
+  get("editWindow").onclick();
+  get("windowEnd").value = "05:00";
+  get("windowEnd").oninput();
+  await get("saveWindow").onclick();
+  assert(get("editWindow").disabled);
+  assert.match(get("windowNotice").textContent, /Refresh/);
+});

@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, request
 
 from .db import get_db
 from .enrollment import registration_rate_allowed
-from . import telemetry, rollouts
+from . import maintenance, telemetry, rollouts
 from .geolocation import public_ip
 from .security import (
     credential_hash_needs_upgrade,
@@ -246,6 +246,7 @@ def check_in():
         "AND expires_at<=?",
         (device["id"], now),
     )
+    maintenance.reconcile(connection, current_device, value.get("maintenance_window"), now)
     pending = connection.execute(
         "SELECT id, type, payload_json, created_at, expires_at FROM commands "
         "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "

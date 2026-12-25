@@ -19,7 +19,7 @@ pause/resume it, and expand the sample stable rollout from 10% to 100%. Changes
 vanish when the process exits. It binds only to loopback, rejects real device API
 requests, and cannot import real releases. It is not a production login mode.
 
-## Read-only fleet reports
+## Fleet reports and release controls
 
 Open `/static/reports/index.html` on the Fleet origin. The page loads the
 existing overview, devices, rollouts and releases APIs with the current administrator
@@ -41,8 +41,31 @@ start, two days at canary and expanded stages, and three days of monitoring
 at full rollout. No stage advances automatically.
 
 **Manage deployments** opens the existing session-protected `/admin/releases`
-page. All changes use that page's own forms and CSRF protections. Closing it
-refreshes the report.
+page. Firmware rollout actions use that page's own forms and CSRF protections.
+Closing it refreshes the report.
+
+### Maintenance window
+
+Under **Releases → Maintenance window**, use **Edit window** to change the
+daily default across all releases. Times are local to each clock. An end time
+before the start crosses midnight. Equal times are rejected because the
+firmware interprets them as all day. The editor shows how many clocks qualify
+and checks the schedule revision when saving. Reads and writes use an admin
+session. Writes require a CSRF token.
+
+Until a default is saved, Fleet sends no automatic schedule commands. Once
+configured, Fleet checks the latest report at each authenticated check-in,
+including first check-ins from new clocks. Only verified, rollout-capable
+clocks with automatic installs enabled and a daily 03:00–04:00 or previously
+managed schedule qualify. A custom schedule identical to the factory setting
+cannot be distinguished in telemetry. Fleet keeps the clock's timezone and
+weekdays, and leaves custom hours, opt-outs and unknown settings alone.
+
+Changes use the existing audited `set_maintenance_window` command. A clock
+counts as confirmed only after it reports the new hours. Refresh to see the
+latest counts. Check the device's diagnostic actions if a command fails.
+The schedule persists on the clock and does not change firmware assignments
+or rollout percentages.
 
 Run `node --test tests/test_fleet_reports.cjs` to check reporting semantics.
 

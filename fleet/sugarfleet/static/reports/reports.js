@@ -724,8 +724,7 @@ function releaseCatalog() {
     : `<p class="sub">${data.releases ? "No signed releases yet." : "Release catalog unavailable. Try Refresh."}</p>`;
 }
 
-// Keep writes in the existing session-only admin UI, loaded only on request.
-// Never forward or extract a CSRF token in the reports app.
+// Deployment actions stay in the existing session-only admin UI.
 $("manage").onclick = (e) => {
   if (
     e.metaKey ||
@@ -748,6 +747,7 @@ $("management").onclose = () => {
   refresh();
 };
 function releases() {
+  windowManager.load();
   deploymentPanel();
   releaseCatalog();
   $("adoption").innerHTML =
@@ -896,6 +896,10 @@ function openRoute() {
     pageNo = Math.max(1, parseInt(p.get("page"), 10) || 1);
   }
   render();
+  if (view === "releases" && p.get("section") === "maintenance") {
+    $("windowTitle").focus();
+    $("maintenance").scrollIntoView({ block: "center" });
+  }
 }
 window.addEventListener("popstate", openRoute);
 for (const [viewName, [id]] of Object.entries(pages)) {

@@ -9,9 +9,10 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="stylesheet" href="reports.css?v=releases1" />
+    <link rel="stylesheet" href="reports.css?v=window1" />
     <script defer src="data.js?v=releases1"></script>
-    <script defer src="reports.js?v=releases1"></script>
+    <script defer src="maintenance.js?v=window1"></script>
+    <script defer src="reports.js?v=window1"></script>
   </head>
   <body>
     <header hidden>
@@ -374,6 +375,44 @@
           <div id="managerBody"></div>
         </dialog>
         <section id="roll" class="card"></section>
+        <section class="card" id="maintenance" aria-labelledby="windowTitle">
+          <div class="head">
+            <h2 id="windowTitle" tabindex="-1">Maintenance window</h2>
+            <button class="action" id="editWindow" disabled>Edit window</button>
+          </div>
+          <p class="sub" id="windowNotice" role="status">Loading fleet default…</p>
+          <div id="windowData" hidden>
+            <div class="windowSummary">
+              <div>
+                <strong id="windowTime"></strong>
+                <p class="sub">Daily in each clock’s local time · Fleet-wide</p>
+              </div>
+              <div>
+                <div class="between flex">
+                  <b id="windowCount"></b>
+                  <small id="windowPending"></small>
+                </div>
+                <div class="track"><i id="windowProgress"></i></div>
+              </div>
+            </div>
+            <p class="sub" id="windowExcluded"></p>
+            <p id="windowIssues" role="status" hidden></p>
+          </div>
+          <dialog id="windowEditor" aria-labelledby="editorTitle">
+            <h2 id="editorTitle">Edit fleet maintenance window</h2>
+            <p class="sub">Set the daily hours for automatic firmware installation in each clock’s local time. This applies across releases, including future eligible clocks.</p>
+            <div class="windowInputs">
+              <label>Start<input type="time" required id="windowStart"></label>
+              <label>End<input type="time" required id="windowEnd"></label>
+            </div>
+            <p id="windowPreview" role="status"></p>
+            <p class="sub">Only clocks using the daily default or a Fleet-managed window will change. Custom schedules and opt-outs stay untouched. Rollout percentages stay the same.</p>
+            <div class="windowButtons">
+              <button id="cancelWindow" class="action">Cancel</button>
+              <button id="saveWindow" class="action" disabled>Save fleet default</button>
+            </div>
+          </dialog>
+        </section>
         <section id="targetPanel" class="card" hidden>
           <div class="head">
             <h2 id="targetTitle">Clock results</h2>

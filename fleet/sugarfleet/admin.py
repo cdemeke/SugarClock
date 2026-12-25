@@ -1,7 +1,6 @@
 """Private administrator UI and JSON API."""
 
 import json
-import uuid
 
 from flask import (
     Blueprint,
@@ -23,7 +22,8 @@ from .auth import (
     session_only,
 )
 from .db import get_db
-from . import telemetry, rollouts, tokens
+from . import maintenance, telemetry, rollouts, tokens
+from .commands import enqueue
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
 from .releases import import_manifest, synchronize
@@ -305,36 +305,35 @@ def queue_command(device_id):
         or device["blocked_at"] is not None
     ):
         raise ApiError("device_not_found", "active device not found", 404)
-    command_id = str(uuid.uuid4())
-    summary = {
-        "command_id": command_id,
-        "type": command_type,
-        "override_window": bool(payload.get("override_window")),
-    }
-    actor = current_admin_actor()
-    audit = connection.execute(
-        "INSERT INTO audit_events (administrator, action, target_device_id, summary_json, created_at, result) "
-        "VALUES (?, 'queue_command', ?, ?, ?, 'queued')",
-        (actor, device_id, json_text(summary), now),
-    )
-    connection.execute(
-        "INSERT INTO commands (id, device_id, type, payload_json, created_at, expires_at, administrator, audit_event_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            command_id,
-            device_id,
-            command_type,
-            json_text(payload),
-            now,
-            expires_at,
-            actor,
-            audit.lastrowid,
-        ),
+    command = enqueue(
+        connection, device_id, command_type, payload, current_admin_actor(), now, expires_at
     )
     connection.commit()
-    return {
-        "command": {"id": command_id, "status": "queued", "expires_at": expires_at}
-    }, 201
+    return {"command": command}, 201
+
+
+@bp.get("/api/maintenance-window")
+@admin_required
+@session_only
+def maintenance_window():
+    return _window_snapshot()
+
+
+def _window_snapshot():
+    return (
+        {**maintenance.overview(get_db()), "csrf": session.get("csrf_token", "")},
+        200,
+        {"Cache-Control": "no-store"},
+    )
+
+
+@bp.post("/api/maintenance-window")
+@admin_required
+@session_only
+@csrf_required
+def update_maintenance_window():
+    maintenance.save(get_db(), json_body(), current_admin_actor())
+    return _window_snapshot()
 
 
 @bp.get("/api/releases")

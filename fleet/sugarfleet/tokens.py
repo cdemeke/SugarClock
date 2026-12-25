@@ -1,5 +1,7 @@
 """Scoped administrator API tokens (hashed in SQLite) and failed-auth throttling."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 import hashlib
 import hmac
