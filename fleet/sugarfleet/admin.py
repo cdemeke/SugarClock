@@ -22,7 +22,7 @@ from .auth import (
     session_only,
 )
 from .db import get_db
-from . import maintenance, telemetry, rollouts, tokens
+from . import maintenance, reliability, telemetry, rollouts, tokens
 from .commands import enqueue
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
@@ -422,6 +422,22 @@ def overview_page():
 @scope_required("read")
 def api_overview():
     return telemetry.overview(get_db())
+
+
+@bp.get("/api/reliability")
+@admin_required
+@scope_required("read")
+def api_reliability():
+    minutes = request.args.get("minutes", "30")
+    mode = request.args.get("mode", "summary")
+    if minutes not in {"10", "15", "30"} or mode not in {"summary", "upgrades"}:
+        raise ApiError("invalid_report", "Unsupported reliability view or interval")
+    report = reliability.comparisons if mode == "upgrades" else reliability.snapshot
+    db = get_db()
+    with db:
+        db.execute("BEGIN")
+        result = report(db, int(minutes))
+    return result, 200, {"Cache-Control": "no-store"}
 
 
 def _require_create_rollout_permission(value):

@@ -22,15 +22,30 @@ requests, and cannot import real releases. It is not a production login mode.
 ## Fleet reports and release controls
 
 Open `/static/reports/index.html` on the Fleet origin. The page loads the
-existing overview, devices, rollouts and releases APIs with the current administrator
+overview, devices, reliability, rollouts and releases APIs with the current administrator
 session. Sign in and retry if the session has expired. Refresh reads a new
 snapshot. The static files contain no fleet records or credentials.
 
 The activity chart uses daily UTC totals and a current inventory point.
-The other reports show the most recent check-ins. Registration age groups
-describe current seven-day activity, not past retention milestones. Recent
-activity combines first registrations with the latest recorded outcome per
+Registration age groups show current seven-day activity. Recent activity
+combines first registrations with the latest recorded outcome per
 target from the most recent 100 rollouts. It is not an audit log.
+
+**Firmware reliability** (`#overview?section=reliability`) uses authenticated
+check-ins collected since migration 0010. The read-scoped endpoint
+`/admin/api/reliability` accepts `minutes=10|15|30` (default 30) and
+`mode=summary|upgrades`. Summary includes unblocked, non-retired clocks seen in
+seven days. Coverage counts complete intervals with a report divided by all
+eligible intervals, looking back up to 24 hours on the current version.
+A clock with no reports still contributes missed intervals. Typical check-in
+time is the median of per-clock medians. Long gaps include current silences
+from the inventory's last contact. Uptime resets suggest possible restarts
+and cannot establish crash causes. Firmware changes start a new series.
+
+The upgrade view compares one full day on each side of the latest observed
+forward version change per clock. The transition check-in is excluded. A clock
+with no further reports scores zero after the upgrade. No pre-migration history
+is inferred. Hourly maintenance prunes check-ins older than 30 days.
 
 The Releases tab (`#releases`, also accessible via `#firmware`) tracks individual
 deployments by ID. A stable release only shows test results for an earlier

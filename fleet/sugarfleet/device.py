@@ -236,6 +236,13 @@ def check_in():
             device["id"],
         ),
     )
+    # Only authenticated check-ins contribute to reliability, in the same
+    # transaction as the inventory update. Never store the full request.
+    connection.execute(
+        "INSERT OR REPLACE INTO firmware_checkins(device_id, observed_at, version, uptime_seconds) "
+        "VALUES (?, ?, ?, ?)",
+        (device["id"], now, value["firmware_version"], value["uptime_seconds"]),
+    )
     telemetry.maintenance(connection, now)
     current_device = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device["id"],)

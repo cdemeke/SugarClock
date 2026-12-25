@@ -62,6 +62,11 @@ SSIDs, MAC addresses, raw logs, source URLs, configured weather locations, or ra
 failure text. The optional location lookup uses the request's network address;
 its configuration and disclosure are separate from this wire contract.
 
+Fleet also keeps the internal clock ID, server receipt time, firmware version
+and uptime from authenticated check-ins for 30 days to measure reporting
+reliability. Reports from the same clock in the same second share one record.
+This requires no new firmware fields or change in check-in frequency.
+
 New firmware sends `capabilities: ["fleet_rollout_v1"]` and `features` with
 `schema_version: 1`. Allowed feature values are:
 

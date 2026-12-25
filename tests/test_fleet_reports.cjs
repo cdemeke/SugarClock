@@ -312,3 +312,93 @@ test("maintenance controls preview time changes, save only on request and reject
   assert(get("editWindow").disabled);
   assert.match(get("windowNotice").textContent, /Refresh/);
 });
+
+test("reliability weights coverage by full intervals and typical times by clock", async () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const source = fs.readFileSync(
+    require.resolve("../fleet/sugarfleet/static/reports/reliability.js"),
+    "utf8",
+  );
+  const rows = {
+    replaceChildren() {
+      this.innerHTML = "";
+    },
+  };
+  const buttons = ["summary", "upgrades"].map((mode) => ({
+    dataset: { mode },
+    setAttribute() {},
+  }));
+  const controls = {
+    reliabilityRows: rows,
+    reliabilityMode: { children: buttons },
+    reliabilityStatus: {},
+    reliabilityMinutes: { value: "30" },
+  };
+  const clock = {
+    version: "0.3.12",
+    last: now,
+    ongoing: false,
+    long_gaps: 0,
+    restarts: 0,
+    blocks: 48,
+  };
+  const summary = {
+    now,
+    since: now - day,
+    minutes: 30,
+    clocks: [
+      { ...clock, checkins: 200, covered: 48, typical_seconds: 300 },
+      { ...clock, checkins: 30, covered: 24, typical_seconds: 600 },
+      {
+        ...clock,
+        checkins: 0,
+        covered: 0,
+        typical_seconds: null,
+        restarts: null,
+        last: now - day,
+        ongoing: true,
+        long_gaps: 1,
+      },
+    ],
+  };
+  const upgrades = {
+    blocks: 48,
+    pending: 1,
+    insufficient: 2,
+    pairs: [
+      { previous: "0.3.9", version: "0.3.12", before: 48, after: 0 },
+      { previous: "0.3.9", version: "0.3.12", before: 24, after: 48 },
+    ],
+  };
+  let read = async () => ({ body: summary });
+  const panel = vm.runInNewContext(source + "\nreliabilityPanel", {
+    $: (id) => controls[id],
+    read: (path) => read(path),
+    esc: String,
+    plural: (n, w) => n + " " + w + "s",
+    delta: String,
+    share: (n, d) => (100 * n) / d + "%",
+    table: (_, body) => body,
+    groupBy: (list, key) => [[key(list[0]), list]],
+  });
+  await panel.load();
+  assert.match(rows.innerHTML, /2 \/ 3/);
+  assert.match(rows.innerHTML, /50%/);
+  assert.match(rows.innerHTML, /7m 30s/);
+  assert.match(rows.innerHTML, /1 open/);
+  let resolve;
+  read = () =>
+    new Promise((done) => {
+      resolve = done;
+    });
+  const stale = panel.load();
+  read = async () => ({ body: upgrades });
+  buttons[1].onclick();
+  await new Promise((done) => setImmediate(done));
+  resolve({ body: summary });
+  await stale;
+  assert.match(rows.innerHTML, /75\.0%.*50\.0%/);
+  assert.match(rows.innerHTML, /-25 pp/);
+  assert.match(controls.reliabilityStatus.textContent, /awaiting a full day/);
+});

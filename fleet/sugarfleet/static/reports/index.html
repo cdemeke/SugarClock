@@ -9,10 +9,11 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="stylesheet" href="reports.css?v=window1" />
+    <link rel="stylesheet" href="reports.css?v=rel1" />
     <script defer src="data.js?v=releases1"></script>
     <script defer src="maintenance.js?v=window1"></script>
-    <script defer src="reports.js?v=window1"></script>
+    <script defer src="reliability.js?v=rel1"></script>
+    <script defer src="reports.js?v=rel1"></script>
   </head>
   <body>
     <header hidden>
@@ -330,6 +331,31 @@
         <section class="card">
           <div id="sources"></div>
           <div id="capacity"></div>
+        </section>
+        <section class="card wide" id="reliability" aria-labelledby="reliabilityTitle">
+          <div class="head">
+            <h2 id="reliabilityTitle" tabindex="-1">Firmware reliability</h2>
+            <div class="flex">
+              <div class="seg" role="group" aria-label="Reliability view" id="reliabilityMode">
+                <button data-mode="summary" aria-pressed="true">By version</button>
+                <button data-mode="upgrades" aria-pressed="false">Before &amp; after</button>
+              </div>
+              <select id="reliabilityMinutes" aria-label="Reporting interval">
+                <option value="10">10 min</option>
+                <option value="15">15 min</option>
+                <option value="30" selected>30 min</option>
+              </select>
+            </div>
+          </div>
+          <p class="sub" id="reliabilityStatus" role="status"></p>
+          <div id="reliabilityRows" class="scrollTable"></div>
+          <details class="sub">
+            <summary>How we measure reliability</summary>
+            <p>Online means a check-in in the last 10 minutes. Coverage is the share of complete intervals with at least one check-in. We count clocks seen in the past seven days, including those that went quiet, and exclude blocked and retired clocks.</p>
+            <p>We measure up to 24 hours on the current version. Typical interval is the median of each clock’s median time between reports. Gaps include ongoing silences of 30 minutes or longer, even if they began before collection. A dash means there isn’t enough history.</p>
+            <p>Possible restarts come from changes in reported uptime on the same version. They include power cycles. Missed check-ins can also reflect network or service interruptions.</p>
+            <p>Before &amp; after compares the same clocks for 24 hours on each side of their latest observed upgrade in 30 days. The first report on the new version marks the upgrade and is excluded. Clocks that never report again count as zero after the upgrade.</p>
+          </details>
         </section>
         <section class="card">
           <div class="head">

@@ -286,8 +286,58 @@ class FleetServiceTests(unittest.TestCase):
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
                     "0009_maintenance_window.sql",
+                    "0010_firmware_checkins.sql",
                 ],
             )
+
+    def test_checkin_history_is_authenticated_minimal_and_bounded(self):
+        from fleet.sugarfleet.telemetry import prune_history
+
+        self.register()
+        now = int(time.time())
+        with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=now):
+            self.assertEqual(self.checkin().status_code, 200)
+            self.assertEqual(self.checkin().status_code, 200)
+        with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=now + 300):
+            self.assertEqual(self.checkin().status_code, 200)
+        with self.app.app_context():
+            db = get_db()
+            rows = db.execute(
+                "SELECT * FROM firmware_checkins ORDER BY observed_at"
+            ).fetchall()
+            self.assertEqual([r["observed_at"] for r in rows], [now, now + 300])
+            body = fixture("check-in-request.json")
+            self.assertEqual(
+                dict(rows[0]),
+                {
+                    "device_id": 1,
+                    "observed_at": now,
+                    "version": body["firmware_version"],
+                    "uptime_seconds": body["uptime_seconds"],
+                },
+            )
+            prune_history(db, now + 30 * 86400 + 1)
+            self.assertEqual(
+                db.execute("SELECT observed_at FROM firmware_checkins").fetchall()[0][0],
+                now + 300,
+            )
+
+
+    def test_reliability_report_requires_admin_and_valid_options(self):
+        url = "/admin/api/reliability"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.register()
+        self.checkin()
+        response = self.client.get(url, headers=self.admin_headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json["clocks"][0]["checkins"], 1)
+        self.assertEqual(response.json["clocks"][0]["blocks"], 0)
+        self.assertEqual(response.json["minutes"], 30)
+        self.assertEqual(self.client.get(url + "?minutes=0").status_code, 400)
+        self.assertEqual(self.client.get(url + "?mode=other").status_code, 400)
+        result = self.client.get(url + "?mode=upgrades&minutes=15")
+        self.assertEqual(result.json, dict(blocks=96, pairs=[], pending=0, insufficient=0))
 
     def test_registration_is_idempotent_and_hashes_credential(self):
         first = self.register()
@@ -323,6 +373,8 @@ class FleetServiceTests(unittest.TestCase):
             401,
         )
         self.assertEqual(self.client.get("/admin/api/devices").status_code, 401)
+        with self.app.app_context():
+            self.assertEqual(get_db().execute("SELECT COUNT(*) FROM firmware_checkins").fetchone()[0], 0)
 
     def test_checkin_updates_current_snapshot_without_secret_or_identity_fields(self):
         self.register()

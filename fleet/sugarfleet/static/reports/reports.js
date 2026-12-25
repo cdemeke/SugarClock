@@ -772,7 +772,7 @@ function releases() {
         )
         .join(""),
     ) +
-    '<p class="sub">Online within 10 minutes. Delayed up to 24 hours. Quiet for longer than a day.</p>';
+    '<p class="sub">Online within 10 minutes. Delayed up to 24 hours. Quiet for longer than a day. <a href="#overview?section=reliability">View firmware reliability</a></p>';
 }
 function last(f) {
   if (!Number.isFinite(f.age)) return "Never";
@@ -896,6 +896,10 @@ function openRoute() {
     pageNo = Math.max(1, parseInt(p.get("page"), 10) || 1);
   }
   render();
+  if (view === "overview" && p.get("section") === "reliability") {
+    $("reliabilityTitle").focus();
+    $("reliability").scrollIntoView({ block: "center" });
+  }
   if (view === "releases" && p.get("section") === "maintenance") {
     $("windowTitle").focus();
     $("maintenance").scrollIntoView({ block: "center" });
@@ -1053,6 +1057,7 @@ function render() {
   historyChart();
   countries();
   versions();
+  reliabilityPanel.load();
   usage();
   activity();
 }

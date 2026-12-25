@@ -1477,3 +1477,42 @@ a:hover {
     gap: 10px;
   }
 }
+
+#reliability .head > .flex {
+  flex-wrap: wrap;
+}
+#reliability .share {
+  width: 19%;
+  min-width: 128px;
+}
+#reliability details {
+  margin-top: 14px;
+}
+#reliability summary {
+  cursor: pointer;
+  width: fit-content;
+}
+#reliability details p {
+  max-width: 90ch;
+  margin-top: 8px;
+}
+#reliabilityRows {
+  max-height: 390px;
+}
+#reliabilityRows th {
+  position: sticky;
+  top: 0;
+  background: white;
+}
+#reliabilityRows .between {
+  margin-top: 12px;
+}
+#reliabilityRows :is(td, th):first-child {
+  position: sticky;
+  left: 0;
+  background: white;
+  padding-right: 8px;
+}
+#reliabilityRows th:first-child {
+  z-index: 1;
+}

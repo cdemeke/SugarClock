@@ -216,6 +216,7 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         headers = self._bearer(secret)
         self.assertEqual(self.client.get("/admin/api/overview", headers=headers).status_code, 200)
         self.assertEqual(self.client.get("/admin/api/devices", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/admin/api/reliability", headers=headers).status_code, 200)
         detail = self.client.get("/admin/api/devices/1", headers=headers)
         self.assertEqual(detail.status_code, 200)
         self.assertIn("release_history", detail.get_json())
