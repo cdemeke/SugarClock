@@ -22,6 +22,16 @@ public protocol LocalHTTP: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, Int)
 }
 
+extension URLRequest {
+    mutating func requestCompactIdentityIfNeeded() {
+        // The companion reads only the MAC. Older firmware still returns full diagnostics.
+        if httpMethod == "GET" && url?.path == "/api/debug" {
+            setValue("1", forHTTPHeaderField: "X-SugarClock-Identity")
+            setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
+    }
+}
+
 public struct URLSessionLocalHTTP: LocalHTTP {
     private let session: URLSession
     public init(requestTimeout: TimeInterval = 6) {
@@ -412,6 +422,7 @@ public enum LocalClockSchema {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        request.requestCompactIdentityIfNeeded()
         let data: Data, code: Int
         do { (data, code) = try await http.send(request) } catch { throw Self.linkError(error) }
         try Task.checkCancellation()
@@ -507,6 +518,7 @@ public enum LocalClockSchema {
             guard let url = URL(string: "http://\(host)\(path)") else { return nil }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
             request.httpMethod = "GET"
+            request.requestCompactIdentityIfNeeded()
             guard let (data, code) = try? await http.send(request), (200..<300).contains(code) else { return nil }
             return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         }

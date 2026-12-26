@@ -373,6 +373,20 @@ static void handle_display_frame(AsyncWebServerRequest* request) {
 
 // GET /api/debug
 static void handle_debug(AsyncWebServerRequest* request) {
+    static constexpr char identityHeader[] = "X-SugarClock-Identity";
+    auto sendJson = [request](const String& body) {
+        auto* response = request->beginResponse(200, "application/json", body);
+        response->addHeader("Cache-Control", "no-store");
+        response->addHeader("Vary", identityHeader);
+        request->send(response);
+    };
+
+    // Companions only need the station MAC (colon-separated hex) to pin the clock.
+    if (request->header(identityHeader) == "1") {
+        sendJson("{\"mac\":\"" + WiFi.macAddress() + "\"}");
+        return;
+    }
+
     JsonDocument doc;
 
     doc["last_http_code"] = http_get_last_response_code();
@@ -418,7 +432,7 @@ static void handle_debug(AsyncWebServerRequest* request) {
 
     String output;
     serializeJson(doc, output);
-    request->send(200, "application/json", output);
+    sendJson(output);
 }
 
 // GET /api/history

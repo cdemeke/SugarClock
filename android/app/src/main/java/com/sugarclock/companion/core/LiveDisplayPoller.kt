@@ -131,7 +131,7 @@ class LiveDisplayPoller(
 
     private suspend fun verifyIdentity(host: String, expectedIdentity: String): Boolean {
         val resp = runCatching {
-            http.send(LocalHttpRequest("GET", "http://$host/api/debug", timeoutMs = 3_000))
+            http.send(LocalHttpRequest("GET", "http://$host/api/debug", timeoutMs = 3_000).withCompactIdentityRead())
         }.getOrNull() ?: return false
         if (resp.statusCode !in 200..299) return false
         val json = JsonCodec.decodeObjectOrNull(resp.body.toString(Charsets.UTF_8)) ?: return false

@@ -30,6 +30,12 @@ data class LocalHttpRequest(
     val timeoutMs: Int = 6_000,
 )
 
+// Apply after request construction so explicit headers survive negotiation.
+internal fun LocalHttpRequest.withCompactIdentityRead(): LocalHttpRequest =
+    if (method == "GET" && url.endsWith("/api/debug")) {
+        copy(headers = headers + ("X-SugarClock-Identity" to "1"))
+    } else this
+
 data class LocalHttpResponse(
     val statusCode: Int,
     val body: ByteArray,
@@ -514,7 +520,7 @@ class LocalNetworkClockClient(
                     url = url,
                     body = bodyBytes,
                     timeoutMs = requestTimeoutMs.toInt(),
-                )
+                ).withCompactIdentityRead()
             )
         } catch (e: CancellationException) {
             throw e
@@ -611,7 +617,7 @@ class LocalClockNetwork(
         internal suspend fun probeHost(host: String, http: LocalHTTP): LocalClockCandidate? {
             suspend fun getJson(path: String, timeoutMs: Int): Map<String, Any?>? {
                 val resp = runCatching {
-                    http.send(LocalHttpRequest("GET", "http://$host$path", timeoutMs = timeoutMs))
+                    http.send(LocalHttpRequest("GET", "http://$host$path", timeoutMs = timeoutMs).withCompactIdentityRead())
                 }.getOrNull() ?: return null
                 if (resp.statusCode !in 200..299) return null
                 return JsonCodec.decodeObjectOrNull(resp.body.toString(Charsets.UTF_8))

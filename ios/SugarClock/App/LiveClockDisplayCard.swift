@@ -118,9 +118,8 @@ import SwiftUI
     /// does not include `X-Device-Id` on `/api/display/frame`.
     private func verifyIdentity(host: String, expectedIdentity: String) async -> Bool {
         guard let url = URL(string: "http://\(host)/api/debug") else { return false }
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 3
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        req.requestCompactIdentityIfNeeded()
         guard let (data, response) = try? await session.data(for: req),
               !Task.isCancelled,
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
