@@ -97,7 +97,7 @@ object LocalClockIdentity {
     fun identityFromMAC(mac: String): String? {
         val parts = mac.split(':')
         if (parts.size != 6) return null
-        if (!parts.all { it.length == 2 && it.toIntOrNull(16) != null }) return null
+        if (!parts.all { it.length == 2 && it.all { c -> c in "0123456789abcdefABCDEF" } }) return null
         return parts.reversed().joinToString("").uppercase(Locale.US)
     }
 
@@ -571,6 +571,25 @@ class LocalClockNetwork(
         return c to greeting
     }
 
+    /** Only use a canonical address from the phone's current discovery list. */
+    internal fun trialHost(detail: String): String? {
+        val prefix = "Connected. IP "
+        if (!detail.startsWith(prefix)) return null
+        val address = detail.drop(prefix.length)
+        val parts = address.split('.')
+        if (parts.size != 4 || parts.any { it.toUByteOrNull()?.toString() != it }) return null
+        return address.takeIf(::isDiscoveryHost)
+    }
+
+    internal fun isDiscoveryHost(host: String) = runCatching { host in hosts() }.getOrDefault(false)
+
+    /** The pinned hello checks the MAC both before and after status. Ignore any advertised nickname. */
+    internal suspend fun verifyForHandoff(host: String, identity: String): LocalClockCandidate? {
+        val (_, hello) = connect(host, expecting = identity) ?: return null
+        val firmware = hello["firmware"] as? String ?: return null
+        return LocalClockCandidate(host, identity, firmware)
+    }
+
     fun shouldSweep(now: Long = nowMs()): Boolean {
         val last = lastSweepMs ?: return true
         return now - last >= minimumSweepIntervalMs
@@ -581,7 +600,8 @@ class LocalClockNetwork(
         activeSearches += 1
         _searching.value = true
         try {
-            val addresses = hosts()
+            // Listing interfaces throws if one goes away meanwhile: nothing to search, not a crash.
+            val addresses = runCatching(hosts).getOrDefault(emptyList())
             val semaphore = Semaphore(64)
             val found = coroutineScope {
                 addresses.map { host ->
