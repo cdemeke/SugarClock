@@ -43,25 +43,36 @@ class LocationWorker:
 
     def _run(self):
         while True:
-            job = self.jobs.get()
+            self._process_batch()
+
+    def _process_batch(self):
+        job = self.jobs.get()
+        previous = None
+        # This is the only consumer. Count the waiting jobs once, leaving them
+        # in the bounded queue until their turn. No address survives this call.
+        for index in range(1 + self.jobs.qsize()):
+            if index:
+                job = self.jobs.get_nowait()
             try:
-                self._process(job)
+                previous = self._process(job, previous)
             except Exception:
                 # A provider or database failure must not kill the only worker.
-                # The next successful job will close the provider circuit.
-                pass
+                previous = None
             finally:
                 self.jobs.task_done()
 
-    def _process(self, job):
+    def _process(self, job, previous=None):
         device_id, source_ip, checked_at = job
         location = None
         try:
             if time.monotonic() >= self.circuit_until:
-                try:
-                    location = lookup_approximate_location(source_ip)
-                except Exception:
-                    location = None
+                if previous and previous[0] == source_ip:
+                    location = previous[1]
+                else:
+                    try:
+                        location = lookup_approximate_location(source_ip)
+                    except Exception:
+                        location = None
             with self.lock:
                 if location:
                     self.consecutive_failures = 0
@@ -93,6 +104,7 @@ class LocationWorker:
                 connection.commit()
             finally:
                 connection.close()
+            return (source_ip, location) if location else None
         finally:
             with self.lock:
                 self.pending.discard(device_id)
