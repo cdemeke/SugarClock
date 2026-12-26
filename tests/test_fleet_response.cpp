@@ -21,7 +21,8 @@ struct Peer {
     std::deque<std::pair<uint32_t, std::string>> fragments;
     int length = -1, status = 200, encoding = HTTPC_TE_IDENTITY;
     uint32_t elapsed = 0, close_at = UINT32_MAX, read_cost = 0;
-    bool reset = false, stuck = false;
+    bool reset = false, stuck = false, read_error = false;
+    size_t max_read = 8192;
     size_t allocation_limit = 8192;
     unsigned posts = 0, ends = 0;
 } peer;
@@ -53,8 +54,10 @@ struct WiFiClient {
     int read(uint8_t* data, size_t size) {
         peer.elapsed += peer.read_cost;
         if (peer.stuck) return 0;  // positive availability, no progress
+        if (peer.read_error) return -80;
         auto& bytes = peer.fragments.front().second;
         assert(size <= bytes.size());
+        size = std::min(size, peer.max_read);
         memcpy(data, bytes.data(), size);
         bytes.erase(0, size);
         if (bytes.empty()) peer.fragments.pop_front();
@@ -108,9 +111,28 @@ void expect(int status, uint32_t elapsed, const std::string& body = "", bool pla
 int main() {
     const std::string command = R"({"commands":[{"type":"notify"}]})";
     for (bool plain : {false, true}) {
+        // available() can advertise more bytes than read() actually copies.
+        peer.max_read = 3;
+        peer.fragments = {{0, command}};
+        peer.length = int(command.size());
+        expect(200, 0, command, plain);
+        peer.max_read = 1;
+        peer.fragments = {{0, "2\r\n{}\r\n0\r\n\r\n"}};
+        peer.encoding = HTTPC_TE_CHUNKED;
+        expect(200, 0, "{}", plain);
+        peer.fragments = {{0, command}};
+        peer.read_error = true;
+        expect(-1, 0, "", plain);
+        // Even a clean close after valid JSON can't satisfy a longer length.
+        peer.max_read = 3;
+        peer.fragments = {{0, command}};
+        peer.length = int(command.size()) + 1;
+        peer.close_at = 200;
+        expect(-1, 200, "", plain);
         peer.fragments = {{0, command}};
         peer.length = int(command.size()) + 1;
         expect(-1, 5000, "", plain);
+        // The pinned TLS SDK also reports zero availability for a bare FIN.
         peer.fragments = {{0, command}};
         expect(-1, 5000, "", plain);
         peer.fragments = {{0, command}};
@@ -158,6 +180,10 @@ int main() {
     peer.status = 204;
     expect(204, 0);
 
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.length = 2;
+    peer.fragments = {{0, "2\r\n{}\r\n0\r\n\r\n"}};
+    expect(-1, 0);
     const std::string chunk = "2\r\n{}\r\n0\r\n\r\n";
     for (size_t i = 0; i < chunk.size(); ++i) {
         peer.encoding = HTTPC_TE_CHUNKED;

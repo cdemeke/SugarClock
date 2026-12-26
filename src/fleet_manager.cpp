@@ -587,7 +587,14 @@ static bool handle_command(JsonObjectConst command) {
         int duration = payload["duration_seconds"] | 60;
         if (!*message || strlen(message) >= 64 || duration < 5 || duration > 120)
             return post_result(id, "failed", "invalid_payload");
-        notify_push(message, duration, false);
+        // Fleet can redeliver the oldest command when its result POST was
+        // lost. During this boot, acknowledge the same notification again
+        // without putting it back on the display. Only the Fleet worker writes.
+        static char last_notification_id[37] = {};
+        if (strcmp(last_notification_id, id) != 0) {
+            notify_push(message, duration, false);
+            memcpy(last_notification_id, id, sizeof(last_notification_id));
+        }
         return post_result(id, "succeeded");
     }
     if (strcmp(type, "set_channel") == 0) {
