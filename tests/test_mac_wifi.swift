@@ -30,7 +30,28 @@ struct MacWiFiTests {
         }
     }
 
+    static func testPrefillBeforeNearbyResults() async {
+        let scan = WiFiScan()
+        let state = SetupState()
+        state.currentStep = 2
+        let queue = DispatchQueue(label: "nearby")
+        queue.suspend()
+        scan.start(for: state, prefill: true, queue: queue, currentSSID: { "Home" }, scan: { _ in
+            // Block the nearby scan while the main queue runs any earlier prefill.
+            dispatchPrecondition(condition: .onQueue(queue))
+            DispatchQueue.main.sync {
+                precondition(state.wifiSSID == "Home" && state.canAdvance, "Prefill must precede nearby results")
+                precondition(scan.isScanning && scan.networks.isEmpty)
+            }
+            return ["Home", "Nearby"]
+        })
+        await finish(queue)
+        precondition(!scan.isScanning && scan.networks == ["Home", "Nearby"])
+    }
+
     static func main() async {
+        await testPrefillBeforeNearbyResults()
+
         let scan = WiFiScan()
         let state = SetupState()
         state.currentStep = 2
