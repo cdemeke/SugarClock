@@ -27,17 +27,28 @@ function boot(t, {enabled = true, checked = false} = {}) {
   const get = id => document.getElementById(id);
   const scope = get('scope-candidate');
   scope.checked = checked;
-  const api = {devices, tokens, requests: [], posts: []};
+  const names = Object.fromEntries(devices.map(d => [d.installation_id, d.friendly_name]));
+  const api = {devices, tokens, enabled, names, requests: [], posts: []};
   window.fleetCsrf = 'fixture';
   window.fetch = async (url, options) => {
     const {pathname} = new URL(url, window.location);
     if (pathname === '/static/locales/es.json') return Response.json(JSON.parse(read('static/locales/es.json')));
     api.requests.push(options.method + ' ' + url);
-    if (url === '/admin/api/devices' && options.method === 'GET') return Response.json({devices: await api.devices});
-    if (url === '/admin/api/tokens' && options.method === 'GET') return Response.json({tokens: await api.tokens});
+    if (url === '/admin/api/devices' && options.method === 'GET') {
+      if (api.deviceDenied) return Response.json({error: {message: 'Forbidden'}}, {status: 403});
+      return Response.json({devices: await api.devices});
+    }
+    if (url === '/admin/api/tokens' && options.method === 'GET') {
+      if (api.sessionLost) return Response.json({error: {message: 'Login required'}}, {status: 401});
+      return Response.json({enabled: api.enabled, candidate_names: api.names, tokens: await api.tokens});
+    }
+    if (url === '/admin/api/tokens/example/revoke' && options.method === 'POST') {
+      api.tokens = [];
+      return Response.json({});
+    }
     if (url === '/admin/api/tokens' && options.method === 'POST') {
       api.posts.push({csrf: options.headers['X-CSRF-Token'], body: JSON.parse(options.body)});
-      if (api.failPost) return Response.json({error: {message: 'Rejected'}}, {status: 403});
+      if (api.failPost) return Response.json({error: {message: 'Rejected'}}, {status: api.failPost});
       return Response.json({secret: 'fixture-only'});
     }
     throw new Error('Unexpected request ' + url);
@@ -65,10 +76,11 @@ test('hidden picker creates no inputs, but existing tokens still resolve all nam
   };
   await start();
   assert.equal(inputs, 0);
-  assert.deepEqual(api.requests, ['GET /admin/api/devices', 'GET /admin/api/tokens']);
+  assert.deepEqual(api.requests, ['GET /admin/api/tokens']);
   assert.equal(get('tokens-tbody').rows[0].cells[2].textContent,
     'Desk (ABC00000), ABC00001, Blocked (ABC00002), Retired (ABC00003), deadbeef');
   scope.click();
+  await settle();
   const [first, second] = boxes();
   assert.deepEqual(boxes().map(box => box.value), devices.slice(0, 2).map(d => d.installation_id));
   assert.equal(second.labels[0].querySelector('span').firstChild.textContent, 'abc00001');
@@ -86,7 +98,7 @@ test('hidden picker creates no inputs, but existing tokens still resolve all nam
   assert.equal(second.labels[0].hidden, false);
   get('token-label').value = ' candidate ';
   get('token-expires').value = '7';
-  api.failPost = true;
+  api.failPost = 400;
   await submit();
   assert.equal(get('token-form-result').textContent, 'Rejected');
   assert.equal(first.checked, true);
@@ -168,13 +180,16 @@ test('opening before devices arrive keeps the loading message and applies the la
   const ready = start();
   scope.click();
   search(' desK ');
-  assert.equal(list.textContent, 'Loading clocks…');
+  assert.equal(get('device-status').textContent, 'Loading clocks…');
+  assert.equal(list.hidden, true);
   get('token-label').value = 'pending';
   await submit();
-  assert.equal(get('token-form-result').textContent, 'Select at least one test clock.');
-  assert.deepEqual(api.requests, ['GET /admin/api/devices']);
-  slow.resolve(devices);
+  assert.equal(get('create-token').disabled, true);
+  assert.deepEqual(api.requests, ['GET /admin/api/tokens', 'GET /admin/api/devices']);
+  assert.equal(api.posts.length, 0);
   await ready;
+  slow.resolve(devices);
+  await settle();
   assert.deepEqual(boxes().map(box => box.labels[0].hidden), [false, true]);
 });
 
@@ -205,14 +220,34 @@ test('closing during a slow device request defers work even while tokens are pen
   assert.equal(get('tokens-tbody').rows.length, 1);
 });
 
-test('dropped device request keeps the error and never claims the fleet is empty', async t => {
-  const {start, api, scope, get, list} = boot(t);
-  api.devices = Promise.reject(new Error('Disconnected'));
+test('dropped or malformed inventory blocks submission until a successful retry', async t => {
+  const {window, start, api, scope, get, list, boxes, submit} = boot(t);
   await start();
+  api.devices = Promise.reject(new Error('Disconnected'));
   scope.click();
-  assert.equal(get('token-form-result').textContent, 'Disconnected');
-  assert.equal(list.textContent, 'Loading clocks…');
-  assert.deepEqual(api.requests, ['GET /admin/api/devices']);
+  await settle();
+  assert.equal(get('device-status').textContent, 'Disconnected');
+  assert.equal(list.hidden, true);
+  assert.equal(get('create-token').disabled, true);
+  assert.equal(get('retry-devices').hidden, false);
+  api.devices = null;
+  get('retry-devices').click();
+  await settle();
+  assert.equal(get('create-token').disabled, true);
+  api.devices = devices;
+  get('retry-devices').click();
+  await settle();
+  assert.equal(get('device-status').textContent, '');
+  assert.equal(get('retry-devices').hidden, true);
+  boxes()[0].click();
+  get('token-label').value = 'candidate';
+  api.devices = Promise.reject(new Error('Dropped refresh'));
+  await window.loadDevices();
+  get('token-form').dispatchEvent(new window.Event('submit', {cancelable: true}));
+  assert.equal(api.posts.length, 0);
+  scope.click();
+  await submit();
+  assert.deepEqual(api.posts[0].body, {label: 'candidate', scopes: ['read', 'releases:sync']});
 });
 
 test('empty eligible set renders once in the active language, even with creation disabled', async t => {
@@ -223,10 +258,149 @@ test('empty eligible set renders once in the active language, even with creation
   assert.equal(list.querySelector('p'), null);
   assert.equal(await window.I18n.setLanguage('es'), true);
   scope.click();
+  await settle();
   const hint = list.querySelector('p');
   assert.equal(hint.textContent, window.I18n.t('No active clocks registered yet.'));
   assert.equal(boxes().length, 0);
   scope.click();
   scope.click();
   assert.equal(list.querySelector('p'), hint);
+});
+
+test('scope changes share one request and never submit stale checks during a refresh', async t => {
+  const {window, get, start, api, scope, boxes, submit} = boot(t, {checked: true});
+  await start();
+  boxes()[0].click();
+  get('token-label').value = 'pending';
+  const slow = Promise.withResolvers();
+  api.devices = slow.promise;
+  const pending = window.loadDevices();
+  scope.click();
+  assert.equal(get('create-token').disabled, false);
+  scope.click();
+  assert.equal(get('create-token').disabled, true);
+  get('token-form').dispatchEvent(new window.Event('submit', {cancelable: true}));
+  assert.equal(api.posts.length, 0);
+  scope.click();
+  await submit();
+  assert.equal(api.posts[0].body.candidate_devices, undefined);
+  scope.click();
+  assert.equal(get('create-token').disabled, true);
+  assert.equal(api.requests.filter(r => r.endsWith('/devices')).length, 2);
+  slow.resolve(devices.slice(1));
+  await pending;
+  assert.equal(boxes().length, 1);
+  assert.equal(boxes()[0].checked, false);
+  get('token-label').value = 'all';
+  await submit();
+  assert.equal(get('token-form-result').textContent, 'Select at least one test clock.');
+  const scopes = [...get('token-scopes').querySelectorAll('input')];
+  for (const box of scopes) if (box.checked) box.click();
+  await submit();
+  assert.equal(get('token-form-result').textContent, 'Select at least one scope.');
+  for (const box of scopes) box.click();
+  boxes()[0].click();
+  await submit();
+  assert.deepEqual(api.posts[1].body, {label: 'all', scopes: scopes.map(box => box.value),
+    candidate_devices: [devices[1].installation_id]});
+});
+
+test('manual refresh supersedes slow inventory and token results, including withdrawn permission', async t => {
+  const {get, start, api, scope, boxes, submit} = boot(t, {checked: true});
+  const stale = Promise.withResolvers();
+  const oldTokens = Promise.withResolvers();
+  api.devices = stale.promise;
+  api.tokens = oldTokens.promise;
+  const ready = start();
+  api.enabled = false;
+  api.tokens = [];
+  api.devices = devices.slice(1);
+  get('refresh-tokens').click();
+  await settle();
+  stale.resolve(devices);
+  oldTokens.resolve(tokens);
+  await ready;
+  assert.equal(get('tokens-tbody').textContent.trim(), 'No API tokens created yet.');
+  assert.deepEqual(boxes().map(box => box.value), [devices[1].installation_id]);
+  boxes()[0].click();
+  get('token-label').value = 'disabled';
+  await submit();
+  scope.click();
+  await submit();
+  assert.equal(get('create-token').disabled, true);
+  assert.equal(api.posts.length, 0);
+});
+
+test('denied access invalidates cached checks and pending replies in both directions', async t => {
+  const {get, start, api, boxes, submit} = boot(t, {checked: true});
+  await start();
+  boxes()[0].click();
+  const clocks = Promise.withResolvers();
+  api.devices = clocks.promise;
+  api.sessionLost = true;
+  get('refresh-tokens').click();
+  await settle();
+  clocks.resolve(devices);
+  await settle();
+  assert.equal(get('tokens-tbody').rows.length, 0);
+  assert.equal(boxes().length, 0);
+  assert.equal(get('create-token').disabled, true);
+  api.sessionLost = false;
+  api.deviceDenied = true;
+  const entries = Promise.withResolvers();
+  api.tokens = entries.promise;
+  get('refresh-tokens').click();
+  await settle();
+  entries.resolve(tokens);
+  await settle();
+  assert.equal(get('tokens-tbody').rows.length, 0);
+  assert.equal(get('create-token').disabled, true);
+  api.deviceDenied = false;
+  api.tokens = tokens;
+  get('retry-devices').click();
+  await settle();
+  assert.equal(boxes()[0].checked, false);
+  assert.equal(get('token-form-result').textContent, '');
+  boxes()[0].click();
+  api.failPost = 403;
+  get('token-label').value = 'withdrawn';
+  await submit();
+  assert.equal(boxes().length, 0);
+  assert.equal(get('create-token').disabled, true);
+});
+
+test('older server resolves names with one shared inventory, only for referenced IDs', async t => {
+  const {get, api, scope, start, boxes} = boot(t);
+  delete api.names;
+  api.tokens = [{...tokens[0], candidate_devices: []}];
+  await start();
+  assert.deepEqual(api.requests, ['GET /admin/api/tokens']);
+  api.tokens = tokens;
+  const clocks = Promise.withResolvers();
+  api.devices = clocks.promise;
+  get('refresh-tokens').click();
+  await settle();
+  scope.click();
+  clocks.resolve([...devices, {...devices[0], installation_id: devices[0].installation_id.toUpperCase(),
+    friendly_name: 'Last <&>', blocked_at: 1}]);
+  await settle();
+  assert.equal(boxes().length, 2);
+  assert.equal(get('tokens-tbody').rows[0].cells[2].textContent,
+    'Last <&> (ABC00000), ABC00001, Blocked (ABC00002), Retired (ABC00003), deadbeef');
+  assert.equal(api.requests.filter(r => r.endsWith('/devices')).length, 1);
+});
+
+test('new nicknames, revoke and empty lists need no inventory while the picker is closed', async t => {
+  const {get, api, start} = boot(t);
+  await start();
+  api.names = {[devices[0].installation_id]: '<b>Changed</b>'};
+  get('refresh-tokens').click();
+  await settle();
+  assert.match(get('tokens-tbody').textContent, /<b>Changed<\/b>/);
+  assert.equal(get('tokens-tbody').querySelector('b'), null);
+  get('tokens-tbody').querySelector('button').click();
+  await settle();
+  assert.equal(get('tokens-tbody').textContent.trim(), 'No API tokens created yet.');
+  assert.deepEqual(api.requests, ['GET /admin/api/tokens', 'GET /admin/api/tokens',
+    'POST /admin/api/tokens/example/revoke', 'GET /admin/api/tokens']);
 });

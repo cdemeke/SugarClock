@@ -168,6 +168,56 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
             self.assertIsNotNone(audit)
             self.assertNotIn(secret, audit["summary_json"])
 
+    def test_token_names_are_session_only_scoped_and_match_device_order(self):
+        path = "/admin/api/tokens"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self._login_session()
+        self.assertEqual(self.client.get(path).get_json()["candidate_names"], {})
+        missing = "abcdef12-2222-4333-8444-555555555555"
+        record, _ = self._mint(
+            ["rollouts:candidate"], candidate_devices=[DEV_CLOCK_UUID, missing]
+        )
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("UPDATE devices SET blocked_at=1 WHERE id=1")
+            conn.execute(
+                "INSERT INTO devices(installation_id, credential_hash, friendly_name, hardware, "
+                "management_protocol, first_seen, last_seen, firmware_version, timezone, retired_at) "
+                "SELECT upper(installation_id), 'stub', 'Old <&>', hardware, management_protocol, "
+                "first_seen, last_seen - 1, firmware_version, timezone, 1 FROM devices WHERE id=1"
+            )
+            conn.commit()
+
+        devices = self.client.get("/admin/api/devices").get_json()["devices"]
+        names = {d["installation_id"].lower(): d["friendly_name"] for d in devices}
+        result = self.client.get(path)
+        self.assertEqual(result.get_json()["candidate_names"], {DEV_CLOCK_UUID: names[DEV_CLOCK_UUID]})
+        self.assertEqual(names[DEV_CLOCK_UUID], "Old <&>")
+        self.assertNotIn("Public clock", result.text)
+        self.assertNotIn(OTHER_CLOCK_UUID, result.text)
+        self.assertNotIn("credential_hash", result.text)
+        self.assertEqual(result.get_json()["tokens"], [record])
+
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("UPDATE devices SET friendly_name='' WHERE id=3")
+            tokens.revoke_token(conn, record["id"], "cdemeke")
+        self.assertEqual(self.client.get(path).get_json()["candidate_names"], {DEV_CLOCK_UUID: ""})
+        self.app.config["GITHUB_ALLOWLIST"] = "someone-else"
+        denied = self.client.get(path)
+        self.assertEqual(denied.status_code, 401)
+        self.assertNotIn("candidate_names", denied.text)
+
+    def test_many_allowlists_do_not_expose_unreferenced_devices(self):
+        self._login_session()
+        for offset in range(0, 1100, 100):
+            ids = [f"{i:08x}-2222-4333-8444-555555555555" for i in range(offset, offset + 100)]
+            ids[-1] = DEV_CLOCK_UUID
+            self._mint(["rollouts:candidate"], candidate_devices=ids)
+        result = self.client.get("/admin/api/tokens").get_json()
+        self.assertEqual(len(result["tokens"]), 11)
+        self.assertEqual(result["candidate_names"], {DEV_CLOCK_UUID: "USB test clock"})
+
     def test_validation_requires_candidate_devices_for_candidate_scope(self):
         csrf = self._login_session()
         missing = self.client.post(
