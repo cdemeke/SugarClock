@@ -28,7 +28,7 @@ struct Peer {
 } peer;
 
 uint32_t millis() { return UINT32_MAX - 2000 + peer.elapsed; }
-void delay(unsigned ms) { peer.elapsed += ms; assert(peer.elapsed <= 20000); }
+void delay(unsigned ms) { peer.elapsed += ms; assert(peer.elapsed <= 310000); }
 
 struct String : std::string {
     using std::string::string;
@@ -207,6 +207,36 @@ int main() {
     peer.encoding = HTTPC_TE_CHUNKED;
     peer.fragments = {{0, "2; ext=ok\r\n{}\r\n0\r\nX-1:"}, {4500, "\tvalue\r\nX-2:\r\n\r\n"}};
     expect(200, 4500, "{}");
+    // A peer can keep a tiny response open by trickling only metadata.
+    // Exercise both sides of the payload, including a valid-looking prefix.
+    for (bool plain : {false, true}) {
+        for (const char* prefix : {"2;ext=", "2\r\n{}\r\n0\r\nX-Request: "}) {
+            peer.encoding = HTTPC_TE_CHUNKED;
+            peer.fragments = {{0, prefix}};
+            for (unsigned t = 4000; t <= 300000; t += 4000)
+                peer.fragments.emplace_back(t, "x");
+            peer.close_at = 301000;
+            expect(-1, 40000, "", plain);
+        }
+    }
+    // The framing budget restarts at each payload. Even if each byte
+    // takes a whole idle interval, normal chunk boundaries still fit.
+    peer.encoding = HTTPC_TE_CHUNKED;
+    unsigned arrival = 0;
+    for (char c : std::string("1\r\n{\r\n1\r\n}\r\n0\r\n\r\n"))
+        peer.fragments.emplace_back(arrival += 5000, std::string(1, c));
+    expect(200, arrival, "{}");
+    // Update authorization uses a longer idle timeout. Accept all bytes
+    // already buffered at the framing deadline, but never a later terminator.
+    for (unsigned end : {80000, 80001}) {
+        peer.encoding = HTTPC_TE_CHUNKED;
+        peer.fragments = {{0, "2\r\n{}\r\n0\r\nX: "}};
+        for (unsigned t = 9000; t <= 72000; t += 9000)
+            peer.fragments.emplace_back(t, "x");
+        peer.fragments.emplace_back(end, "\r\n\r\n");
+        if (end == 80000) expect(200, 80000, "{}", false, 10000);
+        else expect(-1, 80000, "", false, 10000);
+    }
     for (const auto* invalid : {"FFFFFFFFFFFFFFFF", "2001", "z\r\n", "1\r\naZZ", "0\r\n\n"}) {
         peer.encoding = HTTPC_TE_CHUNKED;
         peer.fragments = {{0, invalid}};

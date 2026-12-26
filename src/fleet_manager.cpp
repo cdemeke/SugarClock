@@ -191,6 +191,7 @@ public:
         if (_transferEncoding == HTTPC_TE_IDENTITY) return readBlock(output, _size);
         if (_transferEncoding != HTTPC_TE_CHUNKED || _size != -1) return false;
 
+        framing_start_ms_ = last_read_ms_;
         for (;;) {
             int size = 0;
             int c = nextByte();
@@ -217,7 +218,9 @@ public:
                 }
                 return nextByte() == '\n';
             }
-            if (!readBlock(output, size) || nextByte() != '\r' || nextByte() != '\n') return false;
+            if (!readBlock(output, size)) return false;
+            framing_start_ms_ = last_read_ms_;
+            if (nextByte() != '\r' || nextByte() != '\n') return false;
         }
     }
 
@@ -227,12 +230,13 @@ private:
     // and trailers. Even an endless line of zeroes must eventually fail.
     int framing_left_ = 6 * MAX_BODY;
     uint32_t last_read_ms_ = 0;
+    uint32_t framing_start_ms_ = 0;
 
     // Positive byte count, zero for orderly EOF, negative for timeout/error.
-    int readSome(uint8_t* data, int capacity) {
+    int readSome(uint8_t* data, int capacity, uint32_t timeout_ms) {
         for (;;) {
             int pending = _client->available();
-            if (uint32_t(millis() - last_read_ms_) > _tcpTimeout) return -1;
+            if (uint32_t(millis() - last_read_ms_) > timeout_ms) return -1;
             // In this SDK connected() probes TLS again and loses the error.
             // Only close_notify can finish an unframed HTTPS response.
             if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
@@ -241,7 +245,7 @@ private:
                 if (count < 0) return -1;
                 if (count > 0) {
                     uint32_t now = millis();
-                    if (uint32_t(now - last_read_ms_) > _tcpTimeout) return -1;
+                    if (uint32_t(now - last_read_ms_) > timeout_ms) return -1;
                     last_read_ms_ = now;
                     return count;
                 }
@@ -254,7 +258,7 @@ private:
                 if (n < 0 && errno != EWOULDBLOCK) return -1;
             }
 #endif
-            if (uint32_t(millis() - last_read_ms_) >= _tcpTimeout) return -1;
+            if (uint32_t(millis() - last_read_ms_) >= timeout_ms) return -1;
             delay(1);
         }
     }
@@ -262,8 +266,14 @@ private:
     int nextByte() {
         if (!framing_left_) return -1;
         --framing_left_;
+        // Even "\r\n2000\r\n" fits at one byte per idle interval. Don't let
+        // extension or trailer bytes alone renew the network lease forever.
+        uint32_t budget = 8U * _tcpTimeout;
+        uint32_t elapsed = last_read_ms_ - framing_start_ms_;
+        if (elapsed > budget) return -1;
+        uint32_t left = budget - elapsed;
         uint8_t byte;
-        return readSome(&byte, 1) == 1 ? byte : -1;
+        return readSome(&byte, 1, left < _tcpTimeout ? left : _tcpTimeout) == 1 ? byte : -1;
     }
 
     static bool tokenByte(int c) {
@@ -282,7 +292,7 @@ private:
         // ESP32 String::concat copies the terminator as well as the data.
         uint8_t buffer[257];
         while (remaining != 0) {
-            int count = readSome(buffer, remaining > 0 && remaining < 256 ? remaining : 256);
+            int count = readSome(buffer, remaining > 0 && remaining < 256 ? remaining : 256, _tcpTimeout);
             if (count <= 0) return count == 0 && remaining == -1;
             buffer[count] = 0;
             if (output.length() + count > MAX_BODY ||
