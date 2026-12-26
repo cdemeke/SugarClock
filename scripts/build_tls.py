@@ -6,11 +6,14 @@ sources with the application's profile. Crypto, X.509 and certificate-bundle
 archives stay unchanged: record-capacity macros do not change their code or
 the public SSL context layout in this pinned version.
 """
+from contextlib import contextmanager
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 
 IDF_COMMIT = "38eeba213aa695aabfd6d89aa9f5078dbe5a94c3"
@@ -26,22 +29,61 @@ TLS_SOURCES = (
 PORT_SOURCES = ("mbedtls_debug.c", "net_sockets.c")
 
 
+def local_cache_dir(project_dir):
+    return Path(project_dir) / ".pio/tls-source" / MBEDTLS_COMMIT
+
+
+def resolve_cache_dir(project_dir):
+    override = os.environ.get("SUGARCLOCK_TLS_CACHE_DIR")
+    if override:
+        return Path(override).expanduser() / MBEDTLS_COMMIT
+    local = local_cache_dir(project_dir)
+    if all((local / (repo + ".tar.gz")).is_file() for repo in ARCHIVES):
+        return local
+    core = os.environ.get("PLATFORMIO_CORE_DIR") or "~/.platformio"
+    shared = Path(core).expanduser() / ".cache/sugarclock-tls" / MBEDTLS_COMMIT
+    try:
+        shared.mkdir(parents=True, exist_ok=True)
+        # An existing directory may be read-only (e.g. a CI cache mount).
+        with tempfile.NamedTemporaryFile(dir=shared):
+            pass
+    except OSError:
+        return local
+    return shared
+
+
+@contextmanager
+def atomic_output(path):
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with out:
+            yield out
+        os.replace(out.name, path)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
+
+
+def sha256_stream(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def checked_archive(cache, repo):
     commit, digest = ARCHIVES[repo]
     archive = cache / (repo + ".tar.gz")
     if not archive.exists():
-        temporary = archive.with_suffix(".download")
-        try:
+        with atomic_output(archive) as out:
             url = "https://codeload.github.com/espressif/{}/tar.gz/{}".format(repo, commit)
-            with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as out:
+            with urllib.request.urlopen(url, timeout=120) as response:
                 shutil.copyfileobj(response, out)
-            if hashlib.sha256(temporary.read_bytes()).hexdigest() != digest:
+            out.seek(0)
+            if sha256_stream(out) != digest:
                 raise RuntimeError("TLS source download checksum mismatch: " + repo)
-            temporary.replace(archive)
-        finally:
-            temporary.unlink(missing_ok=True)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-        raise RuntimeError("TLS source cache checksum mismatch: " + str(archive))
+    with archive.open("rb") as source:
+        if sha256_stream(source) != digest:
+            raise RuntimeError("TLS source cache checksum mismatch: " + repo)
     return archive
 
 
@@ -55,7 +97,8 @@ def member_bytes(archive, name):
 def write_if_changed(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists() or path.read_bytes() != content:
-        path.write_bytes(content)
+        with atomic_output(path) as out:
+            out.write(content)
 
 
 def prepare_sources(cache, sdk):
@@ -97,7 +140,7 @@ def configure(env):
     expected = sorted(name + ".obj" for name in TLS_SOURCES + PORT_SOURCES)
     if sorted(members) != expected:
         raise RuntimeError("SDK TLS archive members changed; re-audit the rebuild integration")
-    cache = Path(env.subst("$PROJECT_DIR")) / ".pio/tls-source" / MBEDTLS_COMMIT
+    cache = resolve_cache_dir(env.subst("$PROJECT_DIR"))
     source = prepare_sources(cache, sdk)
     tls_env = env.Clone()
     tls_env.Append(CFLAGS=["-std=gnu99"])
