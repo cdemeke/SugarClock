@@ -23,19 +23,21 @@ class DisplayFrameTests(unittest.TestCase):
             # Baseline 72a761a sent 1,200 frames in each simulated minute.
             # Each row is (transfers, changes in RGB or brightness, first change in ms).
             for mode, expected in {
-                'glucose': (104, 0, 0),
+                'glucose': (105, 0, 0),
                 'time': (242, 60, 800),
-                'drop': (191, 48, 10100),
-                'low': (110, 1, 10050),
-                'lost-low': (110, 1, 10100),
-                'lost-low-twice': (110, 1, 10150),
-                'lost-low-thrice': (110, 1, 10200),
-                'lost-reading': (110, 1, 10200),  # In range, with no low lock.
-                'lost-reading-four': (110, 1, 10250),
-                'lost-low-four': (110, 1, 10250),
-                'lost-reading-five': (110, 1, 10300),
-                'lost-low-five': (110, 1, 10300),
-                'lost-low-six': (110, 1, 10700),  # Original refresh deadline.
+                'drop': (192, 48, 10100),
+                'low': (112, 1, 10050),
+                'lost-low': (112, 1, 10100),
+                'lost-low-twice': (112, 1, 10150),
+                'lost-low-thrice': (112, 1, 10200),
+                'lost-reading': (112, 1, 10200),  # In range, with no low lock.
+                'lost-reading-four': (112, 1, 10250),
+                'lost-low-four': (112, 1, 10250),
+                'lost-reading-five': (112, 1, 10300),
+                'lost-low-five': (112, 1, 10300),
+                'lost-reading-six': (112, 1, 10350),
+                'lost-low-six': (112, 1, 10350),
+                'lost-low-seven': (112, 1, 10700),  # Original refresh deadline.
                 'changing': (1200, 1199, 100),
             }.items():
                 with self.subTest(mode=mode):

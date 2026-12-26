@@ -138,7 +138,7 @@ static void update_leds(bool force) {
     static uint32_t last_refresh_ms = 0;
     // Count attempts for the current change. Zero means periodic refresh only.
     static uint8_t attempts = 0;
-    constexpr uint8_t glucose_attempts = 6;
+    constexpr uint8_t glucose_attempts = 7;
     constexpr uint32_t refresh_ms = 600;
     // Half a normal render interval spaces out fast pairing submissions while
     // allowing the next 50 ms render to retry even with scheduling jitter.

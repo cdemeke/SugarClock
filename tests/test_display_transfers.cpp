@@ -38,7 +38,7 @@ static void test_lost_flash(int losses) {
     }
 }
 
-static void test_reading_during_flash() {
+static void test_reading_during_flash(unsigned losses) {
     cfg.alert_enabled = true;
     cfg.alert_low = 80;
     cfg.auto_brightness = false;
@@ -52,15 +52,15 @@ static void test_reading_during_flash() {
     for (unsigned phase = 0; phase < 150; ++phase) {
         const auto before = FastLED;
         reading.glucose = reading.glucose == 45 ? 58 : 45;
-        FastLED.drops_remaining = 5;
-        const unsigned recovery_ms = phase % 50 == 0 ? 250 : 200;
-        for (unsigned ms = 0; ms <= 250; ++ms) {
+        FastLED.drops_remaining = losses;
+        const unsigned recovery_ms = losses * 50 - (phase % 50 == 0 ? 0 : 50);
+        for (unsigned ms = 0; ms <= 300; ++ms) {
             alarm_output_on = alarm_pattern_at(ALARM_URGENT, 1150 + phase + ms).on;
             frame(ms == 0 ? 50 : 1);
             const bool updated = memcmp(before.last, FastLED.last, sizeof(before.last)) != 0;
             assert(updated == (ms >= recovery_ms));
         }
-        assert(FastLED.shows == before.shows + 6);
+        assert(FastLED.shows == before.shows + 7);
     }
 }
 
@@ -80,14 +80,15 @@ int main(int argc, char** argv) {
     cfg.color_clock = 0xFFFFFF;
     cfg.default_mode = !strcmp(mode, "time");
     const bool ordinary = !strcmp(mode, "lost-reading") || !strcmp(mode, "lost-reading-four") ||
-                          !strcmp(mode, "lost-reading-five");
+                          !strcmp(mode, "lost-reading-five") || !strcmp(mode, "lost-reading-six");
     int losses = 0;
     if (!strcmp(mode, "lost-low")) losses = 1;
     if (!strcmp(mode, "lost-low-twice")) losses = 2;
     if (!strcmp(mode, "lost-low-thrice") || !strcmp(mode, "lost-reading")) losses = 3;
     if (!strcmp(mode, "lost-low-four") || !strcmp(mode, "lost-reading-four")) losses = 4;
     if (!strcmp(mode, "lost-low-five") || !strcmp(mode, "lost-reading-five")) losses = 5;
-    if (!strcmp(mode, "lost-low-six")) losses = 6;
+    if (!strcmp(mode, "lost-low-six") || !strcmp(mode, "lost-reading-six")) losses = 6;
+    if (!strcmp(mode, "lost-low-seven")) losses = 7;
     cfg.glucose_only_when_low = !ordinary && (!strcmp(mode, "low") || losses > 0);
     reading.valid = true;
     reading.glucose = 120;
@@ -103,7 +104,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!strcmp(mode, "reading-during-flash")) {
-        test_reading_during_flash();
+        test_reading_during_flash(5);
+        test_reading_during_flash(6);
         return 0;
     }
 

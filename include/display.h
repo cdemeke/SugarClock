@@ -10,7 +10,7 @@ void display_init();
 void display_clear();
 
 // Compose competing renderers into one frame. Repeat changes twice, with
-// three additional attempts for glucose values. Direct calls stay immediate.
+// four additional attempts for glucose values. Direct calls stay immediate.
 void display_begin_frame();
 void display_end_frame();
 
