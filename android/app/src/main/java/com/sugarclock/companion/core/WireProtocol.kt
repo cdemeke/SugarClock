@@ -152,7 +152,7 @@ class ClockClient(
     val transport: ClockTransport,
     override var requestTimeoutMs: Long = 45_000L,
     private val pollDelayMs: Long = 200L,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : ClockRequesting {
     private var nextId: Int = 1
     private var busy: Boolean = false
@@ -192,16 +192,27 @@ class ClockClient(
             message["id"] = id
             message["op"] = operation
             val bytes = JsonCodec.encodeSorted(message).toByteArray(Charsets.UTF_8)
+            // Reserve one full post-pairing ATT wait inside the 45 s protocol budget.
+            // Count the request writes too, and never start a second wait at the cutoff.
+            val timeout = requestTimeoutMs
+            val settingsRead = operation == "settings.get" && timeout == 15_000L
+            val lastStart = if (settingsRead) nowMs() + 45_000L - timeout else Long.MAX_VALUE
             for (packet in Frame.split(bytes, id = id, packetLimit = transport.packetLimit)) {
                 coroutineContext.ensureActive()
+                if (nowMs() >= lastStart) {
+                    transport.close()
+                    throw ClockError.Timeout
+                }
                 transport.write(packet.toByteArray())
             }
             val assembly = Reassembly()
-            val deadline = nowMs() + requestTimeoutMs
+            var deadline = minOf(nowMs() + timeout, lastStart)
             var emptyReads = 0
             while (nowMs() < deadline) {
                 coroutineContext.ensureActive()
                 val frame = Frame.parse(transport.read())
+                // A read started in time can finish too late to poll or ACK again.
+                if (settingsRead && nowMs() >= lastStart) break
                 if (frame.id != id || frame.total == 0) {
                     emptyReads += 1
                     val sleepMs = SessionPolicy.mailboxDelayMs(emptyReads = emptyReads, maximumMs = pollDelayMs)
@@ -209,6 +220,7 @@ class ClockClient(
                     continue
                 }
                 emptyReads = 0
+                val before = assembly.size
                 val complete = assembly.append(frame, expectedId = id)
                 if (complete) {
                     val response = JsonCodec.decodeObjectOrNull(assembly.bytes.toString(Charsets.UTF_8))
@@ -225,6 +237,16 @@ class ClockClient(
                         throw ClockError.Rejected(error + fieldSuffix)
                     }
                     return response
+                }
+                if (settingsRead && frame.payload.size == 12) {
+                    val received = nowMs()
+                    if (received >= deadline) break
+                    // Firmware fills nonfinal frames. A 23-byte MTU leaves 12 bytes
+                    // after ATT and wire headers, regardless of the phone's write limit.
+                    // If less than half arrived in 15 s, the same rate would miss 30 s.
+                    if (assembly.size > before && assembly.size * 2 >= frame.total) {
+                        deadline = minOf(received + timeout, lastStart)
+                    }
                 }
                 transport.write(
                     Frame(flags = 2, id = id, offset = assembly.size, total = frame.total).toByteArray()

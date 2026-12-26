@@ -1,5 +1,6 @@
 package com.sugarclock.companion.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -16,13 +17,17 @@ private class MockClockTransport(override var packetLimit: Int = 20) : ClockTran
     val writes = ArrayList<ByteArray>()
     val replies = ArrayDeque<ByteArray>()
     var closed = false
+    var time = 0L
+    val readTimes = ArrayDeque<Long>()
+    var readError: Exception = ClockError.Disconnected
 
     override suspend fun write(packet: ByteArray) {
         writes.add(packet)
     }
 
     override suspend fun read(): ByteArray {
-        if (replies.isEmpty()) throw ClockError.Disconnected
+        if (replies.isEmpty()) throw readError
+        if (readTimes.isNotEmpty()) time = readTimes.removeFirst()
         return replies.removeFirst()
     }
 
@@ -32,7 +37,7 @@ private class MockClockTransport(override var packetLimit: Int = 20) : ClockTran
 
     fun enqueueResponse(obj: Map<String, Any?>, id: Int = 1) {
         val bytes = JsonCodec.encodeSorted(obj).toByteArray(Charsets.UTF_8)
-        for (f in Frame.split(bytes, id = id, packetLimit = 20)) {
+        for (f in Frame.split(bytes, id = id, packetLimit = packetLimit)) {
             replies.addLast(Frame(flags = 1, id = id, offset = f.offset, total = f.total, payload = f.payload).toByteArray())
         }
     }
@@ -167,6 +172,78 @@ class WireAndFixtureTests {
         assertEquals(77, response["settings"].asStringMapOrNull()?.get("brightness").asIntOrNull())
         val requestStarts = transport.writes.map(Frame::parse).filter { it.flags == 0 && it.offset == 0 }
         assertEquals(2, requestStarts.size)
+    }
+
+    @Test
+    fun onlyProgressingSmallSettingsReadsGetMoreTime() = runTest {
+        for ((op, timeout, packet) in listOf(
+            Triple("settings.get", 15_000L, 20), Triple("settings.get", 14_000L, 20),
+            Triple("settings.get", 15_000L, 180), Triple("settings.patch", 15_000L, 20),
+            Triple("status.get", 15_000L, 20), Triple("schema.get", 15_000L, 20),
+            Triple("hello", 45_000L, 20),
+        )) {
+            val t = MockClockTransport(packet)
+            t.enqueueResponse(mapOf("v" to 1, "id" to 1, "state" to "applied", "value" to "a".repeat(packet * 3)))
+            val count = t.replies.size
+            for (i in 1..count) t.readTimes.addLast(21_000L * i / count)
+            val client = ClockClient(t, requestTimeoutMs = timeout, nowMs = { t.time })
+            val succeeds = op == "hello" || (op == "settings.get" && timeout == 15_000L && packet == 20)
+            if (succeeds) assertEquals("applied", client.request(op)["state"])
+            else assertThrowsSuspend<ClockError.Timeout> { client.request(op) }
+            assertEquals(op, !succeeds, t.closed)
+            assertEquals(op, succeeds, t.replies.isEmpty())
+        }
+    }
+
+    @Test
+    fun onlyNewBytesRenewSettingsDeadline() = runTest {
+        val first = Frame(1, 1, 0, 48, ByteArray(12) { 1 }).toByteArray()
+        val second = Frame(1, 1, 12, 48, ByteArray(12) { 2 }).toByteArray()
+        val empty = Frame(1, 0, 0, 0).toByteArray()
+        val stale = Frame(1, 2, 0, 48, byteArrayOf(1)).toByteArray()
+        for ((frames, times) in listOf(
+            listOf(empty, stale, empty) to listOf(5, 10, 15),
+            listOf(first, first, first) to listOf(5, 10, 15),
+            listOf(first, second, second, empty, stale) to listOf(5, 10, 16, 20, 25),
+            listOf(first, second) to listOf(5, 16),
+        )) {
+            val t = MockClockTransport()
+            t.replies.addAll(frames)
+            t.readTimes.addAll(times.map { it * 1_000L })
+            val client = ClockClient(t, requestTimeoutMs = 15_000L, pollDelayMs = 0L, nowMs = { t.time })
+            assertThrowsSuspend<ClockError.Timeout> { client.request("settings.get") }
+            assertTrue(t.closed)
+            assertEquals(times.last() * 1_000L, t.time)
+        }
+    }
+
+    @Test
+    fun interruptedSlowSettingsReadPropagatesWithoutReplay() = runTest {
+        for (cancel in listOf(false, true)) {
+            val t = MockClockTransport()
+            if (cancel) t.readError = CancellationException()
+            t.readTimes.addAll(listOf(5_000L, 10_000L, 18_000L))
+            repeat(3) { t.replies.addLast(Frame(1, 1, it * 12, 48, ByteArray(12) { 1 }).toByteArray()) }
+            val client = ClockClient(t, requestTimeoutMs = 15_000L, nowMs = { t.time })
+            if (cancel) assertThrowsSuspend<CancellationException> { client.request("settings.get") }
+            else assertThrowsSuspend<ClockError.Disconnected> { client.request("settings.get") }
+            assertEquals(18_000L, t.time)
+            assertEquals(1, t.writes.map(Frame::parse).count { it.flags == 0 && it.offset == 0 })
+        }
+    }
+
+    @Test
+    fun slowSettingsCannotStartAnotherWaitAfterThirtySeconds() = runTest {
+        for (last in listOf(30_000L, 44_000L)) {
+            val t = MockClockTransport()
+            t.readTimes.addAll(listOf(2_000L, 6_000L, 11_000L, 24_000L, 29_000L, last))
+            repeat(6) { t.replies.addLast(Frame(1, 1, it * 12, 72, ByteArray(12) { 1 }).toByteArray()) }
+            val client = ClockClient(t, requestTimeoutMs = 15_000L, nowMs = { t.time })
+            assertThrowsSuspend<ClockError.Timeout> { client.request("settings.get") }
+            assertTrue(t.closed)
+            assertEquals(last, t.time)
+            assertEquals(5, t.writes.map(Frame::parse).count { it.flags == 2 })
+        }
     }
 
     @Test

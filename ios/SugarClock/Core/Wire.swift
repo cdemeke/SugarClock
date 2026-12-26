@@ -83,7 +83,18 @@ public struct Reassembly {
     private var busy=false
     public var requestTimeout:TimeInterval
     private let pollDelay:UInt64
-    public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
+    private let now: () -> TimeInterval
+    public convenience init(transport: ClockTransport, timeout: TimeInterval=45, pollDelay: UInt64=200_000_000) {
+        let start=ContinuousClock.now
+        self.init(transport:transport,timeout:timeout,pollDelay:pollDelay) {
+            let elapsed=start.duration(to:.now).components
+            return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        }
+    }
+    init(transport: ClockTransport, timeout: TimeInterval=45, pollDelay: UInt64=200_000_000,
+         now: @escaping () -> TimeInterval) {
+        self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay;self.now=now
+    }
     /// Publish only a complete schema; verified same-boot checkpoints can resume.
     public func schema(progress:SchemaProgress?=nil) async throws -> [[String:Any]] {
         let progress=progress ?? SchemaProgress()
@@ -108,19 +119,30 @@ public struct Reassembly {
         let id=nextID;nextID+=1
         var message=fields;message["v"]=1;message["id"]=Int(id);message["op"]=operation
         let bytes=try JSONSerialization.data(withJSONObject:message,options:[.sortedKeys])
+        // Reserve one full post-pairing ATT wait inside the 45 s protocol budget.
+        // Count the request writes too, and never start a second wait at the cutoff.
+        let timeout=requestTimeout
+        let settingsRead=operation=="settings.get" && timeout==15
+        let lastStart=settingsRead ? now()+45-timeout : TimeInterval.infinity
         for packet in try Frame.split(bytes,id:id,packetLimit:transport.packetLimit) {
-            try Task.checkCancellation();try await transport.write(packet.data)
+            try Task.checkCancellation()
+            guard now()<lastStart else {transport.close();throw ClockError.timeout}
+            try await transport.write(packet.data)
         }
-        var assembly=Reassembly();let deadline=Date().addingTimeInterval(requestTimeout)
+        var assembly=Reassembly()
+        var deadline=min(now()+timeout,lastStart)
         var emptyReads=0
-        while Date()<deadline {
+        while now()<deadline {
             try Task.checkCancellation()
             let frame=try Frame(data:await transport.read())
+            // A read started in time can finish too late to poll or ACK again.
+            if settingsRead, now()>=lastStart {break}
             if frame.id != id || frame.total==0 {
                 emptyReads+=1
                 try await Task.sleep(nanoseconds:SessionPolicy.mailboxDelay(emptyReads:emptyReads,maximum:pollDelay));continue
             }
             emptyReads=0
+            let before=assembly.bytes.count
             let complete=try assembly.append(frame,expectedID:id)
             if complete {
                 guard let response=try JSONSerialization.jsonObject(with:assembly.bytes) as? [String:Any],
@@ -128,6 +150,16 @@ public struct Reassembly {
                       let state=response["state"] as? String, ["queued","applied","failed"].contains(state) else { throw ClockError.malformed }
                 if let error=response["error"] as? String { throw ClockError.rejected(error + (response["field"].map { ": \($0)" } ?? "")) }
                 return response
+            }
+            if settingsRead, frame.payload.count==12 {
+                let received=now()
+                guard received<deadline else {break}
+                // Firmware fills nonfinal frames. A 23-byte MTU leaves 12 bytes
+                // after ATT and wire headers, regardless of the phone's write limit.
+                // If less than half arrived in 15 s, the same rate would miss 30 s.
+                if assembly.bytes.count>before, assembly.bytes.count*2>=frame.total {
+                    deadline=min(received+timeout,lastStart)
+                }
             }
             try await transport.write(Frame(flags:2,id:id,offset:assembly.bytes.count,total:frame.total).data)
         }
