@@ -108,10 +108,10 @@
   /* ---------- Activity history: chart + selected-day panel ---------- */
 
   const chart = {width: 720, height: 240, left: 40, right: 14, top: 30, bottom: 30};
-  let historyDays = [], range = 30, selectedDay, chartSvg;
+  let historyDays = [], range = 30, selectedDay, historyView;
 
-  function rangeDays() {
-    const end = Date.parse(`${isoDay(Date.now())}T00:00:00Z`);
+  function rangeDays(today) {
+    const end = Date.parse(`${today}T00:00:00Z`);
     return Array.from({length: range}, (_, index) => isoDay(end - (range - 1 - index) * DAY));
   }
 
@@ -132,13 +132,15 @@
     renderRangeControl();
     const node = target('daily-counts');
     node.replaceChildren();
-    const calendar = rangeDays();
+    const today = isoDay(Date.now());
+    const calendar = rangeDays(today);
     const byDay = new Map(historyDays.map(day => [day.day, day]));
     const days = calendar.filter(day => byDay.has(day)).map(day => byDay.get(day));
     if (!days.length) {
       node.append(element('p', I18n.message("No snapshots in the last {0} days yet.", [range]), 'empty'));
       selectedDay = undefined;
-      renderDay();
+      historyView = undefined;
+      target('day-detail').replaceChildren(element('p', I18n.message('Select a day in the activity chart to see its snapshot.'), 'empty'));
       return;
     }
     if (!selectedDay || !calendar.includes(selectedDay)) selectedDay = days[days.length - 1].day;
@@ -173,8 +175,9 @@
       svg.append(label);
     });
 
-    const selectedIndex = calendar.indexOf(selectedDay);
-    svg.append(svgElement('rect', {x: x(selectedIndex) - Math.max(step, 8) / 2, y: chart.top - 10, width: Math.max(step, 8), height: plotHeight + 10, rx: 6, class: 'selected-band'}));
+    const bandWidth = Math.max(step, 8);
+    const band = svgElement('rect', {y: chart.top - 10, width: bandWidth, height: plotHeight + 10, rx: 6, class: 'selected-band'});
+    svg.append(band);
 
     // Solid between consecutive calendar days, dashed across days without a snapshot.
     const points = days.map(day => ({day, index: calendar.indexOf(day.day)})).map(point => ({...point, x: x(point.index), y: y(point.day.active_30d)}));
@@ -208,14 +211,27 @@
       svg.append(note);
     }
 
+    const radius = points.length === 1 ? 4 : range > 30 ? 2 : 3;
+    const dots = [];
     points.forEach(point => {
-      const selected = point.day.day === selectedDay;
-      svg.append(svgElement('circle', {cx: point.x, cy: point.y, r: selected ? 5 : points.length === 1 ? 4 : range > 30 ? 2 : 3, class: `activity-dot${selected ? ' selected' : ''}`}));
+      const dot = svgElement('circle', {cx: point.x, cy: point.y, r: radius, class: 'activity-dot'});
+      dots[point.index] = dot;
+      svg.append(dot);
     });
+    let selectedDot;
+    function highlight(day) {
+      const index = calendar.indexOf(day);
+      band.setAttribute('x', x(index) - bandWidth / 2);
+      selectedDot?.setAttribute('class', 'activity-dot');
+      selectedDot?.setAttribute('r', radius);
+      selectedDot = dots[index]; // A gap has a band but no dot.
+      selectedDot?.setAttribute('class', 'activity-dot selected');
+      selectedDot?.setAttribute('r', 5);
+    }
 
     const tooltip = element('div', null, 'chart-tooltip');
     tooltip.setAttribute('aria-hidden', 'true');
-    const hide = () => tooltip.classList.remove('visible');
+    const hideTooltip = () => tooltip.classList.remove('visible');
     calendar.forEach((day, index) => {
       const hit = svgElement('rect', {x: x(index) - step / 2, y: 0, width: Math.max(step, 6), height: chart.height, class: 'activity-hit'});
       const snapshot = byDay.get(day);
@@ -231,14 +247,13 @@
       hit.addEventListener('click', () => selectDay(day));
       svg.append(hit);
     });
-    svg.addEventListener('mouseleave', hide);
+    svg.addEventListener('mouseleave', hideTooltip);
     svg.addEventListener('keydown', event => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       stepDay(event.key === 'ArrowLeft' ? -1 : 1);
-      chartSvg?.focus?.(); // The chart re-renders on selection; keep keyboard focus on it.
+      if (historyView?.svg !== svg) historyView?.svg.focus?.();
     });
-    chartSvg = svg;
 
     const wrap = element('div', null, 'activity-plot');
     wrap.append(svg, tooltip);
@@ -247,6 +262,8 @@
     if (gaps) legend.append(element('span', I18n.message('No snapshot recorded'), 'legend-gap'));
     legend.append(element('span', I18n.message("{0} of {1} days recorded", [number(days.length),number(range)]), 'mono'));
     node.append(wrap, legend, snapshotTable(days));
+    historyView = {today, calendar, svg, hideTooltip, highlight, title: historyView?.title || renderDayHeader()};
+    highlight(selectedDay);
     renderDay();
   }
 
@@ -276,26 +293,24 @@
     return detail;
   }
 
-  function selectDay(day) {
+  function selectDay(day, today = isoDay(Date.now())) {
+    historyView.hideTooltip();
+    if (day === selectedDay && historyView.today === today) return;
     selectedDay = day;
-    renderHistory();
+    if (historyView.today !== today) return renderHistory();
+    historyView.highlight(day);
+    renderDay();
   }
   function stepDay(direction) {
-    const calendar = rangeDays();
+    // A tab left open past UTC midnight needs the new window before clamping.
+    const today = isoDay(Date.now());
+    const calendar = historyView.today === today ? historyView.calendar : rangeDays(today);
     const index = calendar.indexOf(selectedDay);
     const next = calendar[Math.min(calendar.length - 1, Math.max(0, (index < 0 ? calendar.length - 1 : index) + direction))];
-    if (next !== selectedDay) selectDay(next);
+    if (next !== selectedDay || historyView.today !== today) selectDay(next, today);
   }
 
-  function renderDay() {
-    const node = target('day-detail');
-    node.replaceChildren();
-    if (!selectedDay) {
-      node.append(element('p', I18n.message('Select a day in the activity chart to see its snapshot.'), 'empty'));
-      return;
-    }
-    const snapshot = historyDays.find(day => day.day === selectedDay);
-    const previous = snapshotOnOrBefore(historyDays, isoDay(Date.parse(`${selectedDay}T00:00:00Z`) - DAY));
+  function renderDayHeader() {
     const header = element('div', null, 'day-header');
     const back = element('button', '‹', 'icon-button');
     back.type = 'button';
@@ -306,10 +321,19 @@
     next.setAttribute('aria-label', 'Next day');
     next.addEventListener('click', () => stepDay(1));
     const title = element('div', null, 'day-title');
-    title.append(element('strong', dayLabel(selectedDay, {weekday: 'long', month: 'long', day: 'numeric'})),
-      element('span', selectedDay === isoDay(Date.now()) ? I18n.message('Today · updates hourly') : I18n.message("{0} · UTC", [selectedDay]), 'mono'));
     header.append(back, title, next);
-    node.append(header);
+    target('day-detail').replaceChildren(header);
+    return title;
+  }
+
+  function renderDay() {
+    const node = target('day-detail');
+    // Keep the header mounted so previous/next retain keyboard focus.
+    while (node.children.length > 1) node.removeChild(node.children[1]);
+    const snapshot = historyDays.find(day => day.day === selectedDay);
+    const previous = snapshotOnOrBefore(historyDays, isoDay(Date.parse(`${selectedDay}T00:00:00Z`) - DAY));
+    historyView.title.replaceChildren(element('strong', dayLabel(selectedDay, {weekday: 'long', month: 'long', day: 'numeric'})),
+      element('span', selectedDay === historyView.today ? I18n.message('Today · updates hourly') : I18n.message("{0} · UTC", [selectedDay]), 'mono'));
     if (!snapshot) {
       node.append(element('p', I18n.message('No snapshot was recorded this day. Snapshots are taken while the service runs, so a quiet or offline day can be skipped.'), 'day-note'));
       return;

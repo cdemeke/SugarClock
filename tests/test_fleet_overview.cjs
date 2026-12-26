@@ -12,9 +12,15 @@ class Element {
     this.attributes = {};
     this.style = {};
     this.listeners = {};
-    this.classList = {add() {}, remove() {}};
+    const classes = new Set();
+    this.classList = {add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name)};
   }
   append(...children) { this.children.push(...children); }
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    assert.notEqual(index, -1);
+    this.children.splice(index, 1);
+  }
   replaceChildren(...children) { this.text = ''; this.children = children; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(event, callback) { this.listeners[event] = callback; }
@@ -34,7 +40,7 @@ function payload(overrides = {}) {
     location_counts: {'Washington, US': 5, Unknown: 2}, daily: [], ...overrides,
   };
 }
-async function boot(initial) {
+async function boot(initial, clock = Date) {
   const nodes = new Map();
   const node = id => {if (!nodes.has(id)) nodes.set(id, new Element('div')); return nodes.get(id);};
   let response = initial;
@@ -45,7 +51,7 @@ async function boot(initial) {
     async request(...args) {calls.push(args); if (response instanceof Error) throw response; return typeof response === 'function' ? response(...args) : response;},
     async action(button, output, callback) {button.disabled = true; try {await callback();} finally {button.disabled = false;}},
   };
-  vm.runInNewContext(source, {fleet, I18n, document: {getElementById: node, createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element('#text', text)}, Date, Number, Math});
+  vm.runInNewContext(source, {fleet, I18n, document: {getElementById: node, createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element('#text', text)}, Date: clock, Number, Math});
   await settle();
   return {node, calls, respond(value) {response = value;}, async refresh() {await node('refresh').listeners.click();}, async cleanup() {await node('cleanup').listeners.click();}};
 }
@@ -110,6 +116,13 @@ test('a single zero snapshot is a real point, not an invented trend', async () =
   assert.equal(byClass(history, 'circle', 'activity-dot').length, 1);
   assert.match(history.textContent, /View 1 recorded snapshot/);
   assert.match(app.node('day-detail').textContent, /Active · 30 days0/);
+  const dot = byClass(history, 'circle', 'activity-dot')[0];
+  app.node('day-detail').all('button')[0].listeners.click();
+  assert.equal(dot.attributes.r, '4');
+  assert.equal(dot.attributes.class, 'activity-dot');
+  app.node('day-detail').all('button')[1].listeners.click();
+  assert.equal(dot.attributes.r, '5');
+  assert.equal(dot.attributes.class, 'activity-dot selected');
 });
 
 test('selecting a day shows that snapshot and compares it with the previous recorded snapshot', async () => {
@@ -139,11 +152,86 @@ test('hovering shows a tooltip and day navigation stays within the range', async
   assert.match(tooltip.textContent, /5active/);
   hits[29].listeners.mouseenter();
   assert.match(tooltip.textContent, /7active · \+2/);
+  assert.ok(tooltip.classList.contains('visible'));
+  hits[29].listeners.click();
+  assert.ok(!tooltip.classList.contains('visible'));
   const next = app.node('day-detail').all('button')[1];
   next.listeners.click(); // Already on the latest day.
   assert.match(app.node('day-detail').textContent, /Today/);
   app.node('day-detail').all('button')[0].listeners.click();
   assert.match(app.node('day-detail').textContent, new RegExp(day(1)));
+});
+
+test('keyboard, chart and button selection reuse the plot, open table and controls across gaps', async () => {
+  const app = await boot(payload({daily: [{day: day(0), active_30d: 8}, {day: day(2), active_30d: 3}]}));
+  const range = app.node('activity-range');
+  range.children[2].listeners.click();
+  const control = range.children[2];
+  const history = app.node('daily-counts'), panel = app.node('day-detail');
+  const [svg] = history.all('svg'), [details] = history.all('details'), [table] = history.all('table');
+  details.open = true;
+  const [back, next] = panel.all('button');
+  const [band] = byClass(history, 'rect', 'selected-band');
+  const [earlier, latest] = byClass(history, 'circle', 'activity-dot');
+  const center = () => Number(band.attributes.x) + Number(band.attributes.width) / 2;
+  const keydown = key => {
+    let prevented = false;
+    svg.listeners.keydown({key, preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  assert.equal(keydown('Tab'), false);
+  assert.equal(keydown('ArrowLeft'), true);
+  assert.match(panel.textContent, /No snapshot/);
+  assert.equal(latest.attributes.r, '2');
+  assert.equal(byClass(history, 'circle', 'selected').length, 0);
+  assert.ok(center() > Number(earlier.attributes.cx) && center() < Number(latest.attributes.cx));
+  back.listeners.click();
+  assert.equal(center(), Number(earlier.attributes.cx));
+  assert.equal(earlier.attributes.r, '5');
+  assert.equal(earlier.attributes.class, 'activity-dot selected');
+  next.listeners.click();
+  assert.equal(keydown('ArrowRight'), true);
+  assert.equal(center(), Number(latest.attributes.cx));
+  assert.equal(latest.attributes.r, '5');
+  assert.match(panel.textContent, /Today/);
+  byClass(history, 'rect', 'activity-hit')[0].listeners.click();
+  keydown('ArrowLeft');
+  assert.equal(center(), 40);
+  assert.equal(history.all('svg')[0], svg);
+  assert.equal(history.all('table')[0], table);
+  assert.equal(history.all('details')[0].open, true);
+  assert.equal(range.children[2], control);
+  assert.equal(panel.all('button')[0], back);
+  assert.equal(panel.all('button')[1], next);
+});
+
+test('UTC rollover, refresh and range changes replace the window used for selection', async () => {
+  let now = Date.parse('2026-12-31T23:59:59Z');
+  const app = await boot(payload({daily: [{day: '2026-12-31', active_30d: 6}]}), class extends Date {
+    static now() { return now; }
+  });
+  const history = app.node('daily-counts'), panel = app.node('day-detail');
+  const [oldSvg] = history.all('svg');
+  now += 1000;
+  oldSvg.listeners.keydown({key: 'ArrowRight', preventDefault() {}});
+  assert.notEqual(history.all('svg')[0], oldSvg);
+  assert.match(panel.textContent, /Today.*No snapshot/);
+  assert.equal(byClass(history, 'circle', 'selected').length, 0);
+  app.respond(payload({daily: [{day: '2026-12-31', active_30d: 6}, {day: '2027-01-01', active_30d: 9}]}));
+  await app.refresh();
+  assert.equal(panel.all('dd')[0].textContent, '9+3');
+  app.node('activity-range').children[0].listeners.click();
+  panel.all('button')[0].listeners.click();
+  assert.match(panel.textContent, /2026-12-31/);
+  const [prior, latest] = byClass(history, 'circle', 'activity-dot');
+  assert.equal(prior.attributes.r, '5');
+  assert.equal(latest.attributes.r, '3');
+  const [band] = byClass(history, 'rect', 'selected-band');
+  assert.equal(Number(band.attributes.x) + Number(band.attributes.width) / 2, Number(prior.attributes.cx));
+  app.respond(payload());
+  await app.refresh();
+  assert.equal(panel.all('button').length, 0);
+  assert.match(panel.textContent, /Select a day/);
 });
 
 test('range buttons rescale the window without dropping the stored history', async () => {
