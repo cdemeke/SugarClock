@@ -17,21 +17,20 @@
 #define NTP_RETRY_INTERVAL_MS  (60UL * 1000)           // between attempt starts
 #define NTP_TIMEOUT_MS         5000UL
 #define NTP_POLL_MS            50UL
+static constexpr time_t MIN_VALID_EPOCH = 1600000000;
 
 enum class NtpState { Idle, Waiting, Backoff, Ready };
 static NtpState ntp_state = NtpState::Idle;
 static uint32_t ntp_since_ms = 0;
 static uint32_t last_ntp_poll_ms = 0;
 
-// A valid local clock (including an RTC seed) satisfies the scheduler. Only
-// the SNTP callback can establish network trust for glucose readers.
-static std::atomic<bool> sntp_time_received{false};
-static std::atomic<bool> sntp_update_pending{false};
+// Publish trust and the pending clock correction together. The loop may
+// coalesce callbacks because it reads the latest clock, never the SDK pointer.
+enum class SntpUpdate : uint32_t { None, Pending, Seen };
+static std::atomic<SntpUpdate> sntp_update{SntpUpdate::None};
 
 static void on_sntp_time_sync(struct timeval* tv) {
-    (void)tv;
-    sntp_time_received = true;
-    sntp_update_pending = true;
+    if (tv && tv->tv_sec >= MIN_VALID_EPOCH) sntp_update.store(SntpUpdate::Pending);
 }
 static bool rtc_available = false;
 static std::atomic<bool> rtc_timezone_update_pending{false};
@@ -39,7 +38,7 @@ static unsigned long boot_millis = 0;
 
 static bool get_valid_local_time(struct tm* out) {
     time_t now = time(nullptr);
-    if (now < 1600000000) return false;
+    if (now < MIN_VALID_EPOCH) return false;
     return localtime_r(&now, out) != nullptr;
 }
 
@@ -101,7 +100,7 @@ static bool rtc_read_time() {
     t.tm_isdst = -1;
 
     time_t epoch = mktime(&t);
-    if (epoch < 1600000000) return false; // sanity check
+    if (epoch < MIN_VALID_EPOCH) return false;
 
     struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     settimeofday(&tv, NULL);
@@ -157,7 +156,10 @@ void time_loop() {
     }
 
     bool check_time = false;
-    if (ntp_state == NtpState::Idle && wifi_is_connected()) {
+    // A reply can arrive during backoff, even on the pass that would restart
+    // the SNTP client. Let that reply satisfy the retry first.
+    if (ntp_state == NtpState::Idle && wifi_is_connected() &&
+        sntp_update.load() != SntpUpdate::Pending) {
         ntp_since_ms = now;
         ntp_state = NtpState::Waiting;
         configTzTime(config_get().timezone, "pool.ntp.org", "time.nist.gov", "time.google.com");
@@ -169,14 +171,15 @@ void time_loop() {
 
     // SNTP can correct an RTC seed or deliver a late response after timeout.
     // Service both kinds of RTC update on the loop task, even after WiFi drops.
-    const bool received = sntp_update_pending.exchange(false);
+    auto pending = SntpUpdate::Pending;
+    const bool received = sntp_update.compare_exchange_strong(pending, SntpUpdate::Seen);
     const bool timezone_changed = rtc_timezone_update_pending.exchange(false);
     if (!check_time && !received && !timezone_changed) return;
 
     last_ntp_poll_ms = now;
     struct tm timeinfo;
     if (get_valid_local_time(&timeinfo)) {
-        if (ntp_state == NtpState::Waiting || (received && ntp_state == NtpState::Backoff)) {
+        if (ntp_state == NtpState::Waiting || (received && ntp_state != NtpState::Ready)) {
             ntp_state = NtpState::Ready;
             ntp_since_ms = now;
             Serial.printf("[TIME] Clock ready: %02d:%02d:%02d\n",
@@ -190,11 +193,11 @@ void time_loop() {
 }
 
 bool time_is_network_synced() {
-    return sntp_time_received;
+    return sntp_update.load() != SntpUpdate::None && time_is_available();
 }
 
 bool time_is_available() {
-    return time(nullptr) >= 1600000000;
+    return time(nullptr) >= MIN_VALID_EPOCH;
 }
 
 int time_get_hour() {

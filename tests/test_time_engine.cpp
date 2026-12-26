@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <thread>
 #include <sys/time.h>
 #include "config_manager.h"
 #include "wifi_manager.h"
@@ -12,6 +13,7 @@ static AppConfig config{};
 static bool online = false;
 static uint32_t tick = 0;
 static time_t epoch = 0;
+static bool reply_during_start = false;
 static unsigned starts = 0, reads = 0;
 static constexpr uint32_t six_hours = 21600000;
 static constexpr time_t jan1 = 1704088923; // 2024-01-01 06:02:03 UTC
@@ -22,6 +24,11 @@ unsigned long millis() { return tick; }
 void configTzTime(const char* zone, const char*, const char*, const char*) {
     assert(online && sync_callback && !strcmp(zone, config.timezone));
     ++starts;
+    if (reply_during_start) {
+        epoch = jan1;
+        timeval tv = {epoch, 0};
+        sync_callback(&tv);
+    }
 }
 time_t fake_time(time_t* out) {
     ++reads;
@@ -78,6 +85,7 @@ static void dropped_and_slow() {
     advance(six_hours - 1);
     assert(starts == 2 && Wire.writes == 1);
     epoch = 0; // Even a failed periodic refresh must back off.
+    assert(!time_is_network_synced());
     advance(1);
     assert(starts == 3);
     advance(5000);
@@ -99,7 +107,12 @@ static void offline_and_seeded() {
     online = true;
     time_loop();
     assert(starts == 1 && Wire.writes == 1 && !time_is_network_synced());
-    advance(60000);
+    timeval bad = {1599999999, 0};
+    sync_callback(nullptr);
+    sync_callback(&bad);
+    advance(1);
+    assert(!time_is_network_synced() && Wire.writes == 1);
+    advance(59999);
     assert(starts == 1 && !time_is_network_synced());
     receive(jan1 + 30);
     advance(0);
@@ -152,6 +165,52 @@ static void valid_at_deadline() {
     assert(starts == 1 && Wire.writes == 1);
 }
 
+static void late_at_retry(bool reconnect) {
+    tick = UINT32_MAX - 2500;
+    Wire.present = true;
+    online = true;
+    time_init();
+    advance(5000);
+    online = false;
+    tick += 55000;
+    if (reconnect) time_loop(); // Retry became due while still offline.
+    receive(jan1);
+    receive(jan1 + 1);
+    online = true;
+    advance(0);
+    assert(starts == 1 && Wire.writes == 1 && Wire.registers[0] == 0x04);
+    advance(six_hours - 1);
+    assert(starts == 1);
+    advance(1);
+    assert(starts == 2);
+}
+
+static void concurrent_updates() {
+    Wire.present = true;
+    online = reply_during_start = true;
+    time_init();
+    assert(time_is_network_synced() && Wire.writes == 1);
+    advance(0);
+    assert(Wire.writes == 1); // The startup callback was already consumed.
+
+    // Only the loop accesses Wire. Concurrent callbacks must never clear the
+    // trust seen by a reader while the loop consumes their notifications.
+    std::thread network([] {
+        timeval tv = {jan1, 0};
+        for (int i = 0; i < 10000; ++i) sync_callback(&tv);
+    });
+    for (int i = 0; i < 10000; ++i) {
+        advance(1);
+        assert(time_is_network_synced());
+    }
+    network.join();
+    advance(0);
+    assert(starts == 1 && Wire.writes > 1);
+    const unsigned writes = Wire.writes;
+    advance(0);
+    assert(Wire.writes == writes);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     strcpy(config.timezone, "UTC0");
@@ -159,5 +218,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[1], "seeded")) offline_and_seeded();
     else if (!strcmp(argv[1], "wrap")) retry_across_wrap();
     else if (!strcmp(argv[1], "deadline")) valid_at_deadline();
+    else if (!strcmp(argv[1], "late")) late_at_retry(false);
+    else if (!strcmp(argv[1], "reconnect")) late_at_retry(true);
+    else if (!strcmp(argv[1], "concurrent")) concurrent_updates();
     else return 1;
 }

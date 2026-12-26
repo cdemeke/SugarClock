@@ -548,6 +548,9 @@ void http_loop() {
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
        last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
+    // Libre requires network time. An early scheduled worker would consume
+    // a poll interval before it can send a request. Keep manual tests responsive.
+    if(!force && cfg.data_source==3 && !time_is_network_synced()) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
     last_poll_ms=millis();fetch_running=true;

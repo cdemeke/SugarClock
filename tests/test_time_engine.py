@@ -14,9 +14,10 @@ class TimeEngineTests(unittest.TestCase):
             exe = Path(tmp) / 'time-engine'
             subprocess.run([
                 os.environ.get('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra',
-                '-Werror', '-Itests/engine_stubs', '-Iinclude',
+                '-Werror', '-pthread', '-Itests/engine_stubs', '-Iinclude',
                 'tests/test_time_engine.cpp', '-o', exe,
             ], cwd=ROOT, check=True)
-            for scenario in ('dropped', 'seeded', 'wrap', 'deadline'):
+            for scenario in ('dropped', 'seeded', 'wrap', 'deadline',
+                             'late', 'reconnect', 'concurrent'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, scenario], check=True, timeout=5)
