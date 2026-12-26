@@ -15,6 +15,7 @@
 #include "http_client.h"
 #include "notify_engine.h"
 #include "ota_manager.h"
+#include "ota_policy.h"
 #include "ota_trusted_roots.h"
 #include "sensors.h"
 #include "time_engine.h"
@@ -253,14 +254,67 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     DisplayFlashGuard display_guard;
     Preferences prefs;
     if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+    // An older ID may still be stored. It must go before the details it needs.
+    prefs.remove("ota_cmd");
     prefs.remove("ota_outcome");
     prefs.remove("ota_reason");
-    bool ok = prefs.putString("ota_cmd", pending_ota_command) &&
-              prefs.putString("ota_version", pending_ota_version) &&
+    // load_identity treats ota_cmd as the commit marker. Publish it only after
+    // a reboot can identify this as a target and use the correct result URL.
+    bool ok = prefs.putString("ota_version", pending_ota_version) &&
               prefs.putString("ota_channel", pending_ota_channel) &&
-              prefs.putBool("ota_target", true) && prefs.putBool("ota_started", false);
+              prefs.putBool("ota_target", true) && prefs.putBool("ota_started", false) &&
+              prefs.putString("ota_cmd", pending_ota_command);
     prefs.end();
     return ok;
+}
+
+static uint32_t download_dropped_ms = 0;  // Uptime at the last drop; 0 is this boot.
+
+// Count a dropped firmware transfer against its target. Kept in flash so a
+// restart can't reset the limit; if it can't be saved the failure stays final.
+static bool schedule_download_retry() {
+    DisplayFlashGuard display_guard;
+    Preferences prefs;
+    if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+    char target[37] = "";
+    prefs.getString("dl_target", target, sizeof(target));
+    const bool same = strcmp(target, pending_ota_command) == 0;
+    const unsigned drops = (same ? prefs.getUChar("dl_drops", 0) : 0) + 1U;
+    const uint32_t wait_seconds = ota_retry_delay_ms(drops) / 1000U;
+    const bool saved = drops < FLEET_DOWNLOAD_ATTEMPTS &&
+                       (same || prefs.putString("dl_target", pending_ota_command)) &&
+                       prefs.putUChar("dl_drops", drops) &&
+                       prefs.putUInt("dl_retry_at", static_cast<uint32_t>(time(nullptr)) + wait_seconds);
+    prefs.end();
+    download_dropped_ms = millis();
+    return saved;
+}
+
+static bool download_retry_waiting(const char* id) {
+    Preferences prefs;
+    if (!prefs.begin(FLEET_NAMESPACE, true)) return false;
+    char target[37] = "";
+    prefs.getString("dl_target", target, sizeof(target));
+    const uint32_t retry_at = strcmp(target, id) == 0 ? prefs.getUInt("dl_retry_at", 0) : 0;
+    prefs.end();
+    if (!retry_at) return false;
+    const uint32_t now = static_cast<uint32_t>(time(nullptr));
+    if (fleet_download_retry_waiting(now, retry_at,
+                                     ota_retry_delay_ms(FLEET_DOWNLOAD_ATTEMPTS) / 1000U)) return true;
+
+    // Give a recovering source a chance between radio pauses, including after
+    // reboot. Bound the extra wait so an offline source cannot block updates.
+    // Uptime counts too, so correcting the clock's time can't skip this.
+    const uint32_t since_drop = static_cast<uint32_t>(millis()) - download_dropped_ms;
+    if ((now < retry_at || now - retry_at >= 30U * 60U) && since_drop >= 30U * 60U * 1000U) return false;
+    if (!config_has_server()) return false;
+    {
+        ConfigGuard guard;
+        if (!config_get().glucose_enabled) return false;
+    }
+    // The reading must be newer than the drop, and recent.
+    const uint32_t oldest_allowed = since_drop < ota_retry_delay_ms(1) ? since_drop : ota_retry_delay_ms(1);
+    return !http_has_ever_received() || http_time_since_last_reading() >= oldest_allowed;
 }
 
 static void clear_pending_ota() {
@@ -554,6 +608,8 @@ static void handle_update_offer(JsonObjectConst offer, bool manual) {
     if (offer.isNull() || pending_ota_command[0] || ota_is_busy()) return;
     const char* id = offer["target_id"] | "";
     const char* version = offer["version"] | "";
+    // Wait out a dropped download; only a new local button press may skip this.
+    if (!manual && download_retry_waiting(id)) return;
     if (strlen(id) != 36 || !*version || strlen(version) >= sizeof(pending_ota_version)) return;
     const char* local_block = fleet_local_install_block(
         manual, config_get().auto_update_enabled && maintenance_automatic, minute_in_window());
@@ -820,9 +876,11 @@ bool fleet_request_failed() { return local_request_failed; }
 bool fleet_record_update_outcome(bool deferred, const char* error) {
     if (!pending_is_target || !pending_ota_command[0]) return deferred;
     bool transient = !deferred && fleet_preflight_error_is_retryable(error, pending_install_authorized);
-    deferred = deferred || transient;
+    const bool dropped = !deferred && !transient && pending_install_authorized &&
+                         fleet_download_error_is_retryable(error) && schedule_download_retry();
+    deferred = deferred || transient || dropped;
     copy_text(pending_outcome_reason, sizeof(pending_outcome_reason),
-              transient ? "transient_update_error" : deferred ? "local_safety" : "update_failed");
+              dropped ? "download_interrupted" : transient ? "transient_update_error" : deferred ? "local_safety" : "update_failed");
     copy_text(pending_outcome, sizeof(pending_outcome), deferred ? "deferred" : "failed");
     {
         DisplayFlashGuard display_guard;

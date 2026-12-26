@@ -552,7 +552,7 @@ int main() {
     assert(!fleet_authorization_valid(100, 160, true, false, true));
     assert(!fleet_authorization_valid(100, 160, true, true, false));
     // Transport availability before authorization is retriable; invalid metadata
-    // and failures after authorization still need an explicit administrator retry.
+    // is not, and this check never covers failures after authorization.
     for (const char* error : {"wifi_unavailable", "time_unavailable", "https_begin_failed",
          "manifest_transport_failed", "manifest_read_failed", "manifest_http_408",
          "manifest_http_429", "manifest_http_503", "heap_low", "task_create_failed"}) {
@@ -563,6 +563,22 @@ int main() {
          "manifest_too_large", "manifest_http_404", "manifest_http_401", "redirect_not_https"})
         assert(!fleet_preflight_error_is_retryable(error, false));
     assert(!fleet_preflight_error_is_retryable(nullptr, false));
+    // After authorization, only a lost transfer may start over.
+    for (const char* error : {"firmware_transport_failed", "firmware_short_read", "firmware_timeout",
+         "firmware_http_408", "firmware_http_425", "firmware_http_429", "firmware_http_503"})
+        assert(fleet_download_error_is_retryable(error));
+    for (const char* error : {"sha256_mismatch", "firmware_size_mismatch", "ota_write_failed",
+         "ota_begin_failed", "invalid_esp_image", "image_version_mismatch", "set_boot_partition_failed",
+         "pending_metadata_failed", "rollback_detected", "install_failed", "heap_low", "redirect_not_https",
+         "too_many_redirects", "firmware_http_404", "firmware_http_403", "firmware_http_5030", "firmware_http_",
+         "manifest_http_503", "invalid_signature", "managed_version_mismatch"})
+        assert(!fleet_download_error_is_retryable(error));
+    assert(!fleet_download_error_is_retryable(nullptr));
+    assert(fleet_download_retry_waiting(1000, 1900, 14400));
+    assert(!fleet_download_retry_waiting(1900, 1900, 14400));
+    assert(!fleet_download_retry_waiting(1000, 0, 14400));
+    // A clock set back must not strand the update behind a far-off deadline.
+    assert(!fleet_download_retry_waiting(1000, 1000 + 14401, 14400));
     assert(strcmp(fleet_local_install_block(false, false, true), "auto_update_disabled") == 0);
     assert(strcmp(fleet_local_install_block(false, true, false), "outside_maintenance_window") == 0);
     assert(fleet_local_install_block(false, true, true) == nullptr);

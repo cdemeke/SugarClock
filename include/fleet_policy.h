@@ -20,6 +20,13 @@ bool fleet_authorization_valid(uint32_t now, uint32_t expires_at, bool clock_ava
 
 // Only known transient errors may retry before authorization; trust failures stay final.
 bool fleet_preflight_error_is_retryable(const char* error, bool install_authorized);
+
+// After authorization only a lost firmware transfer may start over, and only
+// this many times per fleet target. Image, flash and boot failures stay final.
+static const unsigned FLEET_DOWNLOAD_ATTEMPTS = 5;
+bool fleet_download_error_is_retryable(const char* error);
+// An implausibly distant deadline means the clock was corrected; don't wait for it.
+bool fleet_download_retry_waiting(uint32_t now, uint32_t retry_at, uint32_t longest_wait);
 const char* fleet_local_install_block(bool manual, bool automatic_enabled, bool inside_window);
 
 // Local button intent is RAM-only, expires while waiting, and is consumed once.
