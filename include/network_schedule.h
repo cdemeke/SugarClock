@@ -52,13 +52,11 @@ struct ReadingTimer {
   return gap+WOBBLE-60<=2*WOBBLE ? 60 : gap+WOBBLE-300<=2*WOBBLE ? 300 : 0;
  }
  uint32_t next_wait(uint32_t interval) const {return wait && wait<interval ? wait : interval;}
- // After a failed request, the next one is a full interval later, as always.
- void failed() {wait=0;}
  // Go back to the fixed interval, at the times it had before.
  void stop(uint32_t now, uint32_t interval) {
-  if(confirmed && moved) {
+  if(moved) {
    wait=interval-(now-fixedAt)%interval;
-   if(wait<STEP_MS) wait=STEP_MS;
+   if(wait<STEP_MS) wait=STEP_MS; // The next good reply corrects this.
   }
   confirmed=false;rhythm=0;newest=0;
  }
@@ -108,12 +106,14 @@ struct ReadingTimer {
 
   const int32_t late=int32_t(delay-offset-rhythm*1000);
   wait=late<0 ? uint32_t(-late)                       // Ask when the next one is due.
-      : late<int32_t(STEP_MS) ? STEP_MS               // It is late: ask once more,
+      : late<int32_t(STEP_MS) ? STEP_MS               // It is late: ask again soon,
       : rhythm*1000-uint32_t(late)%(rhythm*1000);     // then when the one after is due.
-  // Longer than the interval: ask in between, in equal parts that end on time.
+  // At a long interval, look for a late reading twice more, a minute apart.
+  const uint32_t longest=late>=int32_t(STEP_MS) && late<2*60000 && interval>60000 ? 60000 : interval;
+  // Longer than that: ask in between, in equal parts that end on time.
   const uint32_t slack=WOBBLE*1000;
-  if(wait>interval+slack) wait/=(wait-slack+interval-1)/interval;
-  wait=wait<STEP_MS ? STEP_MS : wait>interval ? interval : wait;
+  if(wait>longest+slack) wait/=(wait-slack+longest-1)/longest;
+  wait=wait<STEP_MS ? STEP_MS : wait>longest ? longest : wait;
   if(wait!=interval) moved=true;
  }
  // Five failures in a row silence glucose alarms. A moved request can meet an

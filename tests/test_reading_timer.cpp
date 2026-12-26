@@ -35,6 +35,7 @@ struct World {
  double jitter=0,late=0,missing=0,flaky=0;     // ms, then chances per reading or request.
  double reply=1000,replySpread=0,failure=1000; // How long requests take.
  double outageFrom=NEVER,outageTo=NEVER,frozenFrom=NEVER;
+ double noTaskFrom=NEVER,noTaskTo=NEVER;       // Too little memory to start a request.
  double syncedAt=0,clockError=0,contention=0;
  bool stampsRequestTime=false,timestamps=true;
  uint32_t bootMillis=5000;
@@ -137,7 +138,9 @@ typedef int portMUX_TYPE;
 #define portEXIT_CRITICAL(mux) (void)(mux)
 constexpr int pdPASS=1;
 static int xTaskCreate(void (*task)(void*),const char*,int,void* parameter,int,void*) {
- requestAt=now;requests.push_back(now);task(parameter);return pdPASS;
+ requestAt=now;requests.push_back(now);
+ if(now>=world.noTaskFrom && now<world.noTaskTo) return pdPASS-1;
+ task(parameter);return pdPASS;
 }
 static void vTaskDelete(void*) {}
 static unsigned uxTaskGetStackHighWaterMark(void*) {return 0;}
@@ -167,7 +170,7 @@ static void note_alarm(double at) {
  }
  if(due==ALARM_TECHNICAL && result.noDataAt==NEVER) result.noDataAt=at;
  sounding=due;
- if(at<min(world.outageFrom,world.frozenFrom)) result.soundingBefore=due==ALARM_URGENT;
+ if(at<min(min(world.outageFrom,world.noTaskFrom),world.frozenFrom)) result.soundingBefore=due==ALARM_URGENT;
 }
 // Moves the clock, noting to the ms when a reading's age ends or starts an alarm.
 static void advance(double to) {
@@ -276,10 +279,10 @@ static void test_lookalikes_are_left_alone() {
   w.seed=seed;w.phase=-w.cadence*hash01(seed);
   run(w,24*3600000.,false);
   int early=0;
-  for(size_t i=1;i<requests.size();++i) early+=requests[i]-requests[i-1]<w.interval*1000-1;
+  for(size_t i=1;i<requests.size();++i) early+=requests[i]-requests[i-1]<w.interval*1000-100;
   assert(early<=5 && reading_timer.unsuitable);
-  // The one minute source is worst: it must not be left just before a new reading.
-  assert(int32_t(uint32_t(last_poll_ms)-reading_timer.fixedAt+20000)%int32_t(w.interval*1000)<=40000);
+  // Back at the times it had before, not up to 16 s off for good.
+  assert((uint32_t(last_poll_ms)-reading_timer.fixedAt)%uint32_t(w.interval*1000)<100);
  }
 }
 static void test_source_and_settings_changes() {
@@ -311,6 +314,44 @@ static void test_counted_failures() {
   assert(counts==(fixed ? std::vector<int>{1,2,3,4,5,6} : std::vector<int>{1,1,2,3,4,5}));
  }
 }
+// Without memory to start a request there is no reply to set the next wait. Each
+// failure must still be a full interval apart, and end the alarm no sooner.
+static void test_requests_that_cannot_start() {
+ for(int source : {0,3}) for(double cadence : {60000.,300000.}) for(int interval : {60,300}) for(bool once : {false,true}) {
+  if(cadence<interval*1000) continue;  // Left at the fixed interval.
+  World w;w.source=source;w.cadence=cadence;w.interval=interval;w.seed=3;w.phase=-20000;
+  cfg.stale_timeout_min=60;
+  start(w,false);run_until(4*3600000.);
+  while(next_wait()>20000) run_until(now+100);  // About to ask again after 16 s.
+  w.noTaskFrom=now;w.noTaskTo=once ? now+20000 : NEVER;
+  const double end=now+3600000;
+  const Result before=run(w,end,true),after=run(w,end,false);
+  size_t first=0;
+  while(requests[first]<w.noTaskFrom) ++first;
+  assert(requests[first]-requests[first-1]<20000);
+  assert(requests[first+1]-requests[first]>=interval*1000);
+  if(once) {assert(after.silentAt==NEVER && http_get_failure_count()==0);continue;}
+  for(size_t i=first+1;i<requests.size();++i) assert(requests[i]-requests[i-1]>=interval*1000);
+  assert(before.silencedByFailures && after.silentAt>=before.silentAt-100);
+ }
+}
+// At a long interval a late reading is not left until the next one is due. If an
+// outage starts meanwhile, the fixed interval may have it and we would not.
+static void test_late_readings_at_a_long_interval() {
+ int newerBefore=0;
+ const int RUNS=4000;
+ for(int i=0;i<RUNS;++i) {
+  World w;w.seed=uint64_t(i)+1;w.source=i%2 ? 3 : 0;w.interval=300;w.cadence=300000;
+  w.phase=-w.cadence*hash01(w.seed*7+1);w.publish=2000+43000*hash01(w.seed*7+2);
+  w.jitter=60000*hash01(w.seed*7+3);w.late=.1;w.missing=.05;
+  w.outageFrom=w.cadence*(20+30*hash01(w.seed*7+4));cfg.stale_timeout_min=20;
+  const Result before=run(w,w.outageFrom+1000,true);
+  newerBefore+=before.lastTimestamp>run(w,w.outageFrom+1000,false).lastTimestamp;
+  check_spacing(w);
+ }
+ printf("late readings at 300 s: the fixed interval had a newer one in %d of %d outages\n",newerBefore,RUNS);
+ assert(newerBefore<RUNS*3/200);
+}
 // Random outages and frozen sources, each run both ways with a low reading.
 static void test_alarms_never_end_sooner() {
  std::mt19937_64 random_(7);
@@ -330,7 +371,10 @@ static void test_alarms_never_end_sooner() {
   w.bootMillis=uint32_t(random_());
   cfg.stale_timeout_min=i%6 ? 20 : 5;
   const double from=w.cadence*(2+14*any(random_));
-  (i%4==3 ? w.frozenFrom : w.outageFrom)=from;
+  (i%4==3 ? w.frozenFrom : i%9==0 ? w.noTaskFrom : w.outageFrom)=from;
+  // Or one failure well before it. (If they are closer than an interval, only
+  // one of the two may get a good reply in between and start counting again.)
+  if(i%10==0 && w.noTaskFrom==NEVER) {w.noTaskFrom=from-w.interval*(3000+2000*any(random_));w.noTaskTo=w.noTaskFrom+w.interval*1000;}
   const double end=from+3600000;
   const Result before=run(w,end,true);
   const Result after=run(w,end,false);
@@ -358,6 +402,8 @@ int main() {
  test_lookalikes_are_left_alone();
  test_source_and_settings_changes();
  test_counted_failures();
+ test_requests_that_cannot_start();
+ test_late_readings_at_a_long_interval();
  test_alarms_never_end_sooner();
 }
 #endif

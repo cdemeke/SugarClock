@@ -493,7 +493,6 @@ static void fetch_worker(void* parameter) {
   else {generic_fetch();ok=!failure_count;}
   const uint32_t epoch=time_is_network_synced() ? uint32_t(time(nullptr)) : 0, timestamp=current_reading.timestamp;
   if(ok) reading_timer.replied(last_poll_ms,timestamp,epoch,dexcom_fallback_seconds*1000);
-  else reading_timer.failed();
   // How old a reading is when first seen shows how soon its source publishes it.
   Serial.printf("[NET SCHEDULE] Reading age=%ds rhythm=%us next=%us result=%s\n",epoch && timestamp ? int(epoch-timestamp) : -1,
       unsigned(reading_timer.rhythm),unsigned(reading_timer.next_wait(dexcom_fallback_seconds*1000)/1000),ok ? "reading":"retry");
@@ -559,6 +558,7 @@ void http_loop() {
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
        last_poll_ms && millis()-last_poll_ms<reading_timer.next_wait(interval_ms))) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
+    reading_timer.wait=0; // Only a good reply shortens the wait after this request.
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
     last_poll_ms=millis();fetch_running=true;
     fetch_wifi_generation=wifi_connection_generation();
