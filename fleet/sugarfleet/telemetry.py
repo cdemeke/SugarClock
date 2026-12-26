@@ -259,26 +259,31 @@ def cleanup(connection, now):
 
 def prune_history(connection, now):
     """Bound history while preserving live stable fallback and candidate assignments."""
-    keep = set()
-    latest = connection.execute(
-        "SELECT id,previous_stable_id FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    if latest:
-        keep.update(item for item in latest if item is not None)
-    keep.update(
-        row[0]
-        for row in connection.execute(
-            "SELECT MAX(ro.id) FROM rollouts ro JOIN rollout_targets t ON t.rollout_id=ro.id JOIN devices d ON d.installation_id=t.installation_id WHERE ro.kind='candidate' GROUP BY t.installation_id"
-        )
+    cutoff = now - 180 * 86400
+    expired = dict(
+        connection.execute("SELECT id,kind FROM rollouts WHERE created_at<?", (cutoff,))
     )
-    obsolete = [
-        row[0]
-        for row in connection.execute(
-            "SELECT id FROM rollouts WHERE created_at<?", (now - 180 * 86400,)
+    keep = set()
+    if expired:
+        latest = connection.execute(
+            "SELECT id,previous_stable_id FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if latest:
+            keep.update(item for item in latest if item is not None)
+    if "candidate" in expired.values():
+        # Look up targets by candidate rollout ID, including newer assignments.
+        keep.update(
+            row[0]
+            for row in connection.execute(
+                "SELECT MAX(t.rollout_id) FROM rollout_targets t "
+                "JOIN devices d ON d.installation_id=t.installation_id "
+                "WHERE t.rollout_id IN (SELECT id FROM rollouts WHERE kind='candidate') "
+                "GROUP BY t.installation_id"
+            )
         )
-        if row[0] not in keep
-    ]
-    for rollout_id in obsolete:
+    for rollout_id in expired:
+        if rollout_id in keep:
+            continue
         connection.execute(
             "UPDATE rollouts SET previous_stable_id=NULL WHERE previous_stable_id=?",
             (rollout_id,),
@@ -290,5 +295,5 @@ def prune_history(connection, now):
     )
     connection.execute(
         "DELETE FROM audit_events WHERE created_at<? AND id NOT IN (SELECT audit_event_id FROM commands)",
-        (now - 180 * 86400,),
+        (cutoff,),
     )

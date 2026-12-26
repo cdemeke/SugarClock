@@ -8,6 +8,7 @@ import uuid
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
+from fleet.sugarfleet.telemetry import prune_history
 from fleet.sugarfleet.util import now_epoch
 
 CREDENTIAL = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -427,6 +428,83 @@ class RolloutTests(unittest.TestCase):
             self.client.get("/admin/api/rollouts").json["rollouts"][0]["target_count"],
             0,
         )
+
+    def _prune_without_target_query(self, db, now):
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            prune_history(db, now)
+        finally:
+            db.set_trace_callback(None)
+        self.assertEqual([sql for sql in statements if "rollout_targets" in sql.lower()], [])
+
+    def test_prune_at_rollout_cutoff_still_cleans_commands_and_audit(self):
+        clock = self.clock()
+        release = self.release(channel="preview")
+        for _ in range(2):
+            self.create(release, "candidate", ids=[clock])
+        now = now_epoch()
+        cutoff = now - 180 * 86400
+        with self.app.app_context():
+            db = get_db()
+            db.execute("UPDATE rollouts SET created_at=?", (cutoff,))
+            db.executemany(
+                "INSERT INTO audit_events(administrator,action,summary_json,created_at,result) "
+                "VALUES('admin',?,'{}',?,'succeeded')",
+                [("old", cutoff - 1), ("boundary", cutoff), ("linked", cutoff - 1)],
+            )
+            db.executemany(
+                "INSERT INTO commands(id,device_id,type,payload_json,status,created_at,expires_at,administrator,audit_event_id) "
+                "SELECT ?,1,'test','{}',?,?,?,'admin',id FROM audit_events WHERE action=?",
+                [
+                    ("done", "succeeded", now - 90 * 86400 - 1, now, "old"),
+                    ("recent", "expired", now - 90 * 86400, now, "linked"),
+                    ("pending", "queued", cutoff - 1, now, "linked"),
+                ],
+            )
+            self._prune_without_target_query(db, now)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rollouts").fetchone()[0], 2)
+            self.assertEqual(
+                {r[0] for r in db.execute("SELECT id FROM commands")},
+                {"recent", "pending"},
+            )
+            events = db.execute(
+                "SELECT action FROM audit_events WHERE created_at<=?", (cutoff,)
+            )
+            self.assertEqual({r[0] for r in events}, {"boundary", "linked"})
+
+    def test_prune_keeps_latest_stable_and_fallback_without_candidate_query(self):
+        clock = self.clock()
+        for version in ("1.1.0", "1.2.0", "1.3.0"):
+            self.create(self.release(version), percentage=100)
+        self.create(self.release("1.4.0"), "candidate", ids=[clock])
+        now = now_epoch()
+        with self.app.app_context():
+            db = get_db()
+            db.execute(
+                "UPDATE rollouts SET created_at=? WHERE kind='stable'",
+                (now - 180 * 86400 - 1,),
+            )
+            self._prune_without_target_query(db, now)
+            rows = db.execute("SELECT id,previous_stable_id FROM rollouts ORDER BY id")
+            self.assertEqual(
+                [tuple(r) for r in rows],
+                [(2, None), (3, 2), (4, None)],
+            )
+
+    def test_prune_old_candidates_uses_latest_assignment_per_existing_device(self):
+        first, second, removed = self.clock(), self.clock(), self.clock()
+        release = self.release(channel="preview")
+        for ids in ([first, second], [first], [removed], [first]):
+            self.create(release, "candidate", ids=ids)
+        now = now_epoch()
+        cutoff = now - 180 * 86400
+        with self.app.app_context():
+            db = get_db()
+            db.execute("DELETE FROM devices WHERE installation_id=?", (removed,))
+            db.execute("UPDATE rollouts SET created_at=? WHERE id<4", (cutoff - 1,))
+            prune_history(db, now)
+            self.assertEqual({r[0] for r in db.execute("SELECT id FROM rollouts")}, {1, 4})
 
     def test_registration_cleanup_recovers_ceiling_and_preserves_retired(self):
         active = self.clock()
