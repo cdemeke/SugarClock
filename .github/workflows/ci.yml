@@ -26,7 +26,7 @@ jobs:
       - name: Launch metadata and committed asset validation
         run: python3 ios/launch-kit/verify.py
       - name: Site analytics tests
-        run: node --test tests/test_site_analytics.cjs tests/test_video_*.mjs
+        run: node --test tests/test_site_analytics.cjs tests/test_setup_handoff.cjs tests/test_video_*.mjs
 
   firmware:
     runs-on: ubuntu-latest

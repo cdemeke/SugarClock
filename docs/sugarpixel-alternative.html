@@ -31,6 +31,7 @@
           "description": "Compare SugarClock (~$40 Ulanzi TC001, free open-source firmware) with commercial blood sugar displays like SugarPixel and other DIY CGM clocks.",
           "url": "https://sugarclock.com/sugarpixel-alternative.html",
           "inLanguage": "en",
+          "dateModified": "2026-12-25",
           "image": "https://sugarclock.com/images/hero.png",
           "isPartOf": { "@id": "https://sugarclock.com/#website" }
         },
@@ -95,6 +96,7 @@
       <a href="#choose-sugarclock">When SugarClock fits best</a>
       <a href="#choose-commercial">When a commercial display fits better</a>
       <a href="#other-diy">How SugarClock compares to other DIY firmwares</a>
+      <a href="#before">Before you choose</a>
       <a href="#try-it">See it in action</a>
     </nav>
 
@@ -108,7 +110,7 @@
 
     <section id="overview">
       <h2>Side-by-side comparison</h2>
-      <p>Commercial displays like SugarPixel are built specifically for plug-and-play convenience and deep-sleeper alerts, while open-source DIY displays like SugarClock trade 5 minutes of browser flashing for dramatically lower cost and full ownership of the software.</p>
+      <p>SugarPixel is a ready-made glucose display and alert system. SugarClock is free software you install yourself on a general-purpose pixel clock: it costs less, and you do the setup.</p>
       <div class="guide-table-wrap">
         <table>
           <caption>Key differences across popular blood sugar display approaches</caption>
@@ -116,15 +118,15 @@
             <tr>
               <th>Category</th>
               <th>SugarClock (Ulanzi TC001)</th>
-              <th>Commercial displays (e.g. SugarPixel)</th>
+              <th>SugarPixel Mini and SugarPixel+</th>
               <th>DIY ESP32 LCD / bare-board builds</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Typical hardware cost</strong></td>
-              <td>~$40 for the Ulanzi TC001; software is free (MIT)</td>
-              <td>~$100–$180+</td>
+              <td><strong>Hardware price</strong></td>
+              <td>About $40 for the Ulanzi TC001; software is free (MIT)</td>
+              <td>US list price: Mini $85, or $120 with bed shaker; SugarPixel+ $175, or $210 with bed shaker</td>
               <td>~$20–$35 (often needs a case or 3D print)</td>
             </tr>
             <tr>
@@ -135,51 +137,58 @@
             </tr>
             <tr>
               <td><strong>Initial setup</strong></td>
-              <td>~5 min via the Chrome or Edge browser installer (no coding or soldering)</td>
-              <td>Out-of-the-box Wi-Fi setup via mobile app</td>
+              <td>Computer with Chrome or Edge and a USB-C data cable; about 5 minutes, no coding or soldering</td>
+              <td>Ready-made device with the maker's app; follow its user manual</td>
               <td>USB flasher or PlatformIO/Arduino; may need assembly</td>
             </tr>
             <tr>
-              <td><strong>CGM sources</strong></td>
+              <td><strong>Data sources</strong></td>
               <td>Dexcom Share, FreeStyle Libre (LibreLinkUp), Nightscout (via JSON adapter)</td>
-              <td>Dexcom Share, LibreLinkUp, Nightscout, Gluroo (varies by model)</td>
+              <td>Both: Dexcom, LibreLinkUp, Nightscout, Gluroo. SugarPixel+ also lists Eversense 365, MiniMed, Tandem and Twiist</td>
               <td>Varies by firmware (usually Nightscout, some Dexcom/Libre)</td>
             </tr>
             <tr>
               <td><strong>Alerts &amp; waking up</strong></td>
               <td>Built-in buzzer with high/low/urgent patterns, snooze button, low-glucose screen lock</td>
-              <td>Loud audio + optional under-pillow vibration puck on select models</td>
+              <td>Audio alerts and an optional wireless bed shaker; SugarPixel+ adds spoken alerts and a backup battery</td>
               <td>Usually silent unless you wire a piezo buzzer</td>
             </tr>
             <tr>
-              <td><strong>Bedside &amp; room features</strong></td>
-              <td>Auto brightness (light sensor), scheduled night mode, stale-reading color cue, 7 animated Pixel Companions, weather, clock, Pomodoro</td>
-              <td>Dedicated glucose focus, auto/manual dimming, multi-follower options on some units</td>
+              <td><strong>Display</strong></td>
+              <td>Small LED matrix; auto brightness, night mode, stale-reading color cue, 7 Pixel Companions, weather, clock, Pomodoro</td>
+              <td>Mini: 2.79-inch screen with a night mode. SugarPixel+: 8.68-inch touchscreen with 24-hour graph and time in range</td>
               <td>Custom graphs and layouts, depends on firmware</td>
             </tr>
             <tr>
-              <td><strong>School / enterprise Wi-Fi</strong></td>
-              <td>Built-in WPA2-Enterprise (PEAP / EAP-TTLS) with optional CA certificate</td>
-              <td>Typically standard home WPA2 Wi-Fi</td>
-              <td>Rarely supported out of the box</td>
+              <td><strong>People followed</strong></td>
+              <td>One per clock</td>
+              <td>Mini: one. SugarPixel+: up to four</td>
+              <td>Varies by firmware</td>
+            </tr>
+            <tr>
+              <td><strong>Wi-Fi</strong></td>
+              <td>2.4 GHz, including WPA2-Enterprise (PEAP / EAP-TTLS); no browser sign-in pages</td>
+              <td>Mini: 2.4 GHz. SugarPixel+: 2.4 or 5 GHz, including enterprise and sign-in-page networks</td>
+              <td>Depends on firmware</td>
             </tr>
             <tr>
               <td><strong>Source code &amp; updates</strong></td>
-              <td>100% open source (MIT) with signed Wi-Fi OTA updates &amp; automatic rollback</td>
-              <td>Proprietary firmware and vendor support</td>
+              <td>Open source (MIT) with signed Wi-Fi OTA updates &amp; automatic rollback</td>
+              <td>Maker-supplied software and support</td>
               <td>Open source; updates are usually manual over USB</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p class="guide-caption">SugarPixel details come from the maker's <a href="https://customtypeone.com/products/sugarpixel-mini" target="_blank" rel="noopener">SugarPixel Mini</a> and <a href="https://customtypeone.com/products/sugarpixel-plus" target="_blank" rel="noopener">SugarPixel+</a> store pages, checked December 25, 2026. Prices, bundles and features can change, and taxes or shipping may apply.</p>
     </section>
 
     <section id="choose-sugarclock">
       <h2>When SugarClock is the right fit</h2>
       <ul>
-        <li><strong>You want multiple displays around the house without spending $300+.</strong> At ~$40 per Ulanzi TC001, you can put one on a nightstand, one on the kitchen counter, and one on a work desk for less than the price of a single commercial unit.</li>
+        <li><strong>You want a lower hardware price.</strong> A Ulanzi TC001 is about $40, and the SugarClock software is free. Each display needs its own clock.</li>
         <li><strong>You want a friendly, glanceable display for a shared family space or kid's room.</strong> SugarClock's 7 animated Pixel Companions (Pip, Boo, Mochi, Sprout, Pebble, Inky, and Maple), animated weather, and Pomodoro timer make the clock useful all day while keeping blood sugar front and center—and urgent readings automatically take over the screen.</li>
-        <li><strong>You need school, dorm, or office Wi-Fi support.</strong> SugarClock includes native WPA2-Enterprise (PEAP and EAP-TTLS) configuration with optional CA certificate verification.</li>
+        <li><strong>You need school, dorm, or office Wi-Fi with a username and password.</strong> SugarClock includes WPA2-Enterprise (PEAP and EAP-TTLS) configuration with optional CA certificate verification. SugarPixel+ also lists enterprise Wi-Fi support.</li>
         <li><strong>You care about open source and local control.</strong> All firmware and local dashboard code is MIT-licensed on GitHub, and CGM credentials stay locally on your clock.</li>
       </ul>
     </section>
@@ -187,10 +196,22 @@
     <section id="choose-commercial">
       <h2>When a commercial display like SugarPixel may fit better</h2>
       <ul>
-        <li><strong>You rely on an under-pillow vibration puck to wake up from lows.</strong> The Ulanzi TC001 has a built-in audible buzzer (and SugarClock includes loud alarm patterns and low-glucose lock), but it does not have a vibrating bed shaker.</li>
-        <li><strong>You want zero-flash, plug-and-play setup with dedicated vendor customer support.</strong> SugarClock takes about 5 minutes to flash over USB-C and is community-supported rather than backed by a commercial warranty.</li>
-        <li><strong>You want built-in multi-user switching or direct native Nightscout URL support without an adapter.</strong> SugarClock currently displays one person per clock, and Nightscout requires a lightweight JSON adapter (see the <a href="nightscout-clock.html">Nightscout guide</a>).</li>
+        <li><strong>You rely on a bed shaker to wake up.</strong> The Ulanzi TC001 has a built-in buzzer, but no vibrating bed shaker. SugarPixel offers one as an option.</li>
+        <li><strong>You want a ready-made device with vendor support, or you don't have a computer.</strong> SugarClock must first be installed from a computer over USB-C, and it is community-supported.</li>
+        <li><strong>You want more than one person or a larger screen.</strong> SugarPixel+ lists up to four users, graphs and pump data. SugarClock shows one person per clock.</li>
+        <li><strong>You want to connect Nightscout without an adapter.</strong> SugarClock needs a small JSON adapter (see the <a href="nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="compare_choose" data-track-target="nightscout">Nightscout guide</a>).</li>
       </ul>
+    </section>
+
+    <section id="before">
+      <h2>Before you choose SugarClock</h2>
+      <ul>
+        <li><strong>Computer and cable:</strong> Chrome or Edge on a computer, plus a USB-C cable that carries data, not only power.</li>
+        <li><strong>Glucose data:</strong> current readings in the account your source uses. See the <a href="dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="compare_checklist" data-track-target="dexcom">Dexcom</a> or <a href="freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="compare_checklist" data-track-target="libre">FreeStyle Libre</a> requirements.</li>
+        <li><strong>Wi-Fi:</strong> a 2.4 GHz network with internet access and no browser sign-in page.</li>
+        <li><strong>Alarms:</strong> keep your CGM's own alarms on, whichever display you choose.</li>
+      </ul>
+      <p><a class="btn" href="./#install" data-track-event="install_cta_clicked" data-track-location="compare_checklist">Install SugarClock</a></p>
     </section>
 
     <section id="other-diy">
@@ -207,7 +228,7 @@
     <section id="try-it">
       <h2>See SugarClock in action</h2>
       <p>Watch the Ulanzi TC001 show a glucose reading and trend arrow on its 32×8 LED display.</p>
-      <p><a class="btn" href="./#video">Watch the video →</a></p>
+      <p><a class="btn" href="./#video">Watch the video</a></p>
     </section>
 
     <aside class="guide-notice">
@@ -217,7 +238,7 @@
 
     <section class="guide-next">
       <h2>Keep going</h2>
-      <p><a href="./#install" data-track-event="install_cta_clicked" data-track-location="compare_footer">Install SugarClock</a> · <a href="dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="dexcom">Dexcom guide</a> · <a href="freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="libre">FreeStyle Libre guide</a> · <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="compare_footer">Help &amp; FAQ</a></p>
+      <p><a href="./#install" data-track-event="install_cta_clicked" data-track-location="compare_footer">Install SugarClock</a> · <a href="dexcom-blood-sugar-clock.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="dexcom">Dexcom guide</a> · <a href="freestyle-libre-display.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="libre">FreeStyle Libre guide</a> · <a href="nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="nightscout">Nightscout guide</a> · <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="compare_footer" data-track-target="all">All connection guides</a> · <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="compare_footer">Help &amp; FAQ</a></p>
     </section>
   </main>
 

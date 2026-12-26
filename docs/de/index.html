@@ -204,6 +204,9 @@
         <p class="lead">
           <span data-i18n="See your blood sugar and trend arrow from across the room.">Lies deinen Blutzucker und den Trendpfeil quer durch den Raum ab.</span>
         </p>
+        <p class="requirement">
+          <span data-i18n="First-time setup requires a computer and a USB-C data cable.">Zur Ersteinrichtung brauchst du einen Computer und ein USB-C-Datenkabel.</span>
+        </p>
         <a class="btn" href="#process" data-track-event="install_cta_clicked" data-track-location="hero">
           <span data-i18n="Get started">Loslegen</span>
           <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true">
@@ -247,6 +250,22 @@
       <div>
         <div class="tag"><span data-i18n="Compatibility">Kompatibilität</span></div>
         <h2><span data-i18n="Supported CGMs &amp; services">Unterstützte CGMs und Dienste</span></h2>
+        <ul class="source-links">
+          <li>
+            <a href="../guides.html" data-track-event="guide_link_clicked" data-track-location="compatibility">
+              <span data-i18n="Connection guides">Verbindungsanleitungen</span>
+            </a>
+          </li>
+          <li>
+            <a
+              href="../sugarpixel-alternative.html"
+              data-track-event="compare_link_clicked"
+              data-track-location="compatibility"
+            >
+              <span data-i18n="Compare SugarClock and SugarPixel">SugarClock und SugarPixel vergleichen</span>
+            </a>
+          </li>
+        </ul>
       </div>
       <div class="rails">
         <details>
@@ -453,13 +472,13 @@
           <div class="install-intro">
             <h3><span data-i18n="Ready to install?">Bereit zur Installation?</span></h3>
             <p>
-              <span data-i18n="Use Chrome or Edge on a computer. On a phone, copy the link for later.">Nutze Chrome oder Edge am Computer. Kopiere auf dem Handy den Link für später.</span>
+              <span data-i18n="Use Chrome or Edge on a computer with a USB-C data cable.">Nutze Chrome oder Edge an einem Computer mit einem USB-C-Datenkabel.</span>
             </p>
             <p class="install-help" id="desktop-browser-card" hidden>
               <span data-i18n="Open this page in Chrome or Edge to connect over USB.">Öffne diese Seite in Chrome oder Edge für die USB-Verbindung.</span>
             </p>
             <p class="install-help" id="mobile-install-card" hidden>
-              <span data-i18n="First-time setup requires a computer and a USB-C data cable.">Zur Ersteinrichtung brauchst du einen Computer und ein USB-C-Datenkabel.</span>
+              <span data-i18n="On a phone or tablet, send this setup link to your computer and open it there.">Am Handy oder Tablet: Sende diesen Installationslink an deinen Computer und öffne ihn dort.</span>
             </p>
             <noscript>Enable JavaScript to use the browser installer.</noscript>
           </div>
@@ -481,7 +500,10 @@
                   </button>
                 </esp-web-install-button>
               </div>
-              <button class="copy-setup-link" hidden type="button" data-track-event="setup_link_copied">
+              <button class="btn share-setup-link" hidden type="button">
+                <span data-i18n="Share setup link">Installationslink teilen</span>
+              </button>
+              <button class="copy-setup-link" hidden type="button">
                 <span data-i18n="Copy setup link">Link kopieren</span>
               </button>
             </div>
