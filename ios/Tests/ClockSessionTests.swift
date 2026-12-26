@@ -24,6 +24,7 @@ import CoreBluetooth
     var failNextRead=false
     var failSave=false
     var failStatus=false
+    var ota:[String:Any]=["state":"idle"]
     var failSettings=false
     var settingsFailuresRemaining=0
     var failPersistence=false
@@ -88,7 +89,7 @@ import CoreBluetooth
             if failSettingsAfterSave,operations.contains("settings.patch") {failSettingsAfterSave=false;throw ClockError.timeout}
             reply["settings"]=storedSettings
             if let durable {reply["saved"]=durable}
-        case "status.get":if failStatus {throw ClockError.timeout};reply["status"]=["data_received":true,"ota":["state":"idle"]]
+        case "status.get":if failStatus {throw ClockError.timeout};reply["status"]=["data_received":true,"ota":ota]
         case "schema.get":
             let page=request["page"] as! Int;schemaRequests.append(page)
             if page==failSchemaPage,schemaFailuresRemaining>0 {schemaFailuresRemaining-=1;if rebootOnSchemaFailure {bootID+=1};throw ClockError.timeout}
@@ -231,6 +232,52 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(radio.attempts,2)
         XCTAssertTrue(model.sessionReady)
         XCTAssertTrue(model.canSend)
+        model.suspend()
+    }
+    func testFirmwareProgressSkipsSettingsAndRechecksValidationAfterSync() async {
+        let store=FailingLocalSettingsStore()
+        let (model,radio,defaults,id)=fixture(store:store)
+        radio.ota=["state":"update_available","available_version":"2"]
+        await model.connect(id)
+        model.updatePollInterval=2_000_000
+        store.saveCount=0
+        radio.ota=["state":"idle","request_pending":true]
+        await model.command("ota.install")
+        await settle {model.updateMessage.contains("idle")}
+        let synced=model.lastSettingsRefresh
+        radio.ota=["state":"downloading","progress":42,"current_version":"2","pending_verification":true]
+        await settle {model.updateMessage.contains("42%")}
+        XCTAssertEqual(store.saveCount,1)
+        XCTAssertEqual(model.lastSettingsRefresh,synced)
+        XCTAssertTrue(model.updatingClock)
+
+        // A candidate version alone is not enough. It must still be verified
+        // when the slow settings read completes.
+        radio.holdSettings=true
+        radio.ota["pending_verification"]=false
+        await settle {radio.waiting != nil}
+        XCTAssertEqual(defaults.string(forKey:"update.expected.clock-a"),"2")
+        var draft=model.settingsDraft
+        draft.setText("120",key:"brightness")
+        model.setDraft(draft)
+        radio.storedSettings["brightness"]=88
+        radio.ota["pending_verification"]=true
+        radio.ota["progress"]=60
+        radio.holdSettings=false
+        radio.waiting?.resume();radio.waiting=nil
+        await settle {model.updateMessage.contains("60%")}
+        XCTAssertTrue(model.updatingClock)
+        XCTAssertEqual(defaults.string(forKey:"update.expected.clock-a"),"2")
+
+        radio.storedSettings["brightness"]=99
+        radio.ota["pending_verification"]=false
+        await settle {!model.updatingClock}
+        XCTAssertTrue(model.updateMessage.contains("passed startup validation"))
+        XCTAssertNil(defaults.string(forKey:"update.expected.clock-a"))
+        XCTAssertEqual(model.settings["brightness"] as? Int,99)
+        XCTAssertEqual(model.settingsDraft.text["brightness"],"120")
+        XCTAssertEqual(model.pendingChangeCount,1)
+        XCTAssertEqual(radio.operations.filter {$0=="ota.install"}.count,1)
         model.suspend()
     }
     func testFirmwareWatchDeadlineCancelsAStalledSettingsRead() async {

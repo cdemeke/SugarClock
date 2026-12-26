@@ -1572,6 +1572,9 @@ class ClockCoordinator(
         }
     }
 
+    private fun firmwareValidated(ota: Map<String, Any?>, expected: String?): Boolean =
+        expected != null && ota["current_version"] == expected && ota["pending_verification"] == false
+
     private fun monitorUpdate(clock: SavedClock, expected: String?) {
         updateMonitor?.cancel()
         val watchId = UUID.randomUUID().toString()
@@ -1597,6 +1600,7 @@ class ClockCoordinator(
                 }
             }
             var ownsBusy = false
+            var firstPoll = true
             try {
                 while (isActive) {
                     delay(updatePollIntervalMs)
@@ -1605,14 +1609,25 @@ class ClockCoordinator(
                     ownsBusy = true
                     _state.update { it.copy(busy = true) }
                     try {
-                        if (!linkConnectedInternal()) establish(clock.peripheral)
-                        refresh()
+                        // Keep single-poll requests on the normal refresh path.
+                        // Establishment already reads settings, but may reuse status.
+                        val reconnecting = !linkConnectedInternal()
+                        if (reconnecting) establish(clock.peripheral)
+                        else if (firstPoll) refreshSettings()
+                        refreshStatus()
+                        var ota = _state.value.status["ota"].asStringMapOrNull() ?: emptyMap()
+                        if (!firstPoll && !reconnecting && (updateRequestSettled(ota) || firmwareValidated(ota, expected))) {
+                            // Progress only needs status. Recheck a possible result
+                            // after syncing settings, which can take several seconds.
+                            refresh()
+                            ota = _state.value.status["ota"].asStringMapOrNull() ?: emptyMap()
+                        }
+                        firstPoll = false
                         coroutineContext.ensureActive()
-                        val ota = _state.value.status["ota"].asStringMapOrNull() ?: emptyMap()
                         val otaState = (ota["state"] as? String) ?: ""
                         val progress = ota["progress"].asIntOrNull() ?: 0
                         _state.update { it.copy(updateMessage = "Clock update: $otaState · $progress%") }
-                        if (expected != null && ota["current_version"] == expected && ota["pending_verification"] == false) {
+                        if (firmwareValidated(ota, expected)) {
                             preferences.remove("update.expected.${clock.id}")
                             ownsBusy = false
                             _state.update {
