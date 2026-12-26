@@ -118,6 +118,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift test --package-path ios
       - run: xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - name: Mac installer backup extraction
+        run: |
+          helpers=onboarding/TC001Setup/TC001Setup/Helpers
+          swiftc -parse-as-library tests/test_mac_backup.swift "$helpers/FirmwareManager.swift" \
+            "$helpers/ProcessRunner.swift" -o "$RUNNER_TEMP/test-mac-backup"
+          "$RUNNER_TEMP/test-mac-backup"
 
   localization-browser:
     runs-on: ubuntu-latest
