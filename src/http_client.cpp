@@ -140,6 +140,7 @@ public:
         for (int attempt = 0; ; ++attempt) {
             if (!config_snapshot().glucose_enabled) return 0;
             response.clear();
+            response.discard = false;
             client.setTimeout(login ? 15 : 10);
             if (!http.begin(client, host, 443, path, true)) return -1;
 
@@ -234,11 +235,13 @@ static bool dexcom_request_readings(DexcomResponse& payload) {
     const AppConfig cfg = config_snapshot();
     if (!cfg.glucose_enabled) return false;
     DexcomConnection connection(cfg.dexcom_us);
+    bool logged_in = false;
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!dexcom_session_id[0] ||
             millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS) {
             if (!dexcom_login(connection, cfg)) return false;
+            logged_in = true;
         }
 
         char path[256];
@@ -249,9 +252,10 @@ static bool dexcom_request_readings(DexcomResponse& payload) {
         if (last_response_code == HTTP_CODE_OK) return true;
         if (last_response_code != 500) break;
 
-        // Allow one immediate re-login. A second 500 also invalidates the ID
-        // so the next scheduled fetch starts cleanly.
+        // Only a cached session gets an immediate re-login. A 500 after
+        // login may indicate an outage, so defer further auth to the next poll.
         dexcom_session_id[0] = '\0';
+        if (logged_in) break;
         Serial.println("[DEXCOM] Session expired");
     }
     Serial.printf("[DEXCOM] Fetch failed: HTTP %d\n", last_response_code);

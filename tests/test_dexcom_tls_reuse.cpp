@@ -50,7 +50,7 @@ std::deque<Reply> replies;
 int handshakes, sockets, clients, httpClientsCreated;
 
 struct WiFiClientSecure {
-    bool open = false;
+    bool open = false, unread = false;
     int timeout = 0;
     WiFiClientSecure() { ++clients; assert(clients == 1); }
     ~WiFiClientSecure() { stop(); --clients; }
@@ -58,13 +58,13 @@ struct WiFiClientSecure {
     void setTimeout(int seconds) { timeout = seconds; }
     void stop() {
         if (open) --sockets;
-        open = false;
+        open = unread = false;
     }
 };
 
 struct HTTPClient {
     WiFiClientSecure* client = nullptr;
-    bool reuse = false, accept = false, json = false, pending = false, drained = false;
+    bool reuse = false, accept = false, json = false, pending = false;
     HTTPClient() { ++httpClientsCreated; }
     ~HTTPClient() { if (client) client->stop(); }
     void setReuse(bool enabled) { reuse = enabled; }
@@ -90,11 +90,15 @@ struct HTTPClient {
         const bool read = strstr(reply.path, "?sessionId=");
         assert(json == !read && client->timeout == (read ? 10 : 15));
         assert(body == (read ? "" : strstr(reply.path, "Authenticate") ? "auth" : "account"));
-        if (!connected()) {
+        if (connected()) {
+            // A terminal error can leave a body unread only if the socket closes.
+            assert(!client->unread);
+        } else {
             client->open = true;
             ++handshakes;
             ++sockets;
         }
+        client->unread = getSize() != 0;
         if (reply.disable) cfg.glucose_enabled = false;
         // A stale socket can still look connected until explicitly stopped.
         return reply.status;
@@ -103,16 +107,16 @@ struct HTTPClient {
     int writeToStream(StreamString* output) {
         const Reply& reply = replies.front();
         const size_t size = strlen(reply.body);
-        drained = output->write(reinterpret_cast<const uint8_t*>(reply.body), size) == size;
+        const auto written = output->write(reinterpret_cast<const uint8_t*>(reply.body), size);
+        client->unread = reply.truncated || written != size;
         if (reply.status == 500) assert(output->empty());
-        return reply.truncated ? -5 : getSize();
+        return client->unread ? -5 : getSize();
     }
     void end() {
         assert(pending);
-        if (getSize()) assert(drained);
         if (!reuse || replies.front().close) client->stop();
         replies.pop_front();
-        pending = accept = json = drained = false;
+        pending = accept = json = false;
     }
 };
 
@@ -132,6 +136,7 @@ void fetch(std::initializer_list<Reply> sequence, int expectedCode, int expected
     DexcomResponse payload;
     assert(dexcom_request_readings(payload) == (expectedCode == 200));
     if (expectedCode == 200) assert(payload == "reading");
+    if (expectedCode == 403) assert(!payload.discard);
     assert(last_response_code == expectedCode && replies.empty());
     assert(handshakes == expectedHandshakes && httpClientsCreated == 1);
     assert(!clients && !sockets);
@@ -146,12 +151,16 @@ int main() {
     fetch({{auth.path, 200, auth.body, true}, login, readNew}, 200, 2); // Connection: close
     fetch({auth, {login.path, -2}, {login.path, -5}}, -5, 2);
     fetch({{auth.path, -1}}, -1, 1);
-    fetch({auth, {login.path, 403}}, 403, 1);
+    fetch({auth, {login.path, 403, "forbidden"}}, 403, 1);
     fetch({auth, {login.path, -2, "", false, false, true}}, 0, 1); // Disabled before retry.
 
+    // A 500 on a fresh session must stop after the first three POSTs.
+    fetch({auth, login, {readNew.path, 500, "err"}}, 500, 1);
+    assert(!dexcom_session_id[0]);
     fetch({expired, auth, login, readNew}, 200, 1, "old-session");
+    fetch({expired, auth, login, {readNew.path, 403, "forbidden"}}, 403, 1, "old-session");
     fetch({{expired.path, 500, "partial", false, true}, auth, login, readNew}, 200, 2, "old-session");
     fetch({expired, auth, login, {readNew.path, 500}}, 500, 1, "old-session");
     assert(!dexcom_session_id[0]);
-    fetch({expired, {auth.path, 401}}, 401, 1, "old-session");
+    fetch({expired, {auth.path, 401, "unauthorized"}}, 401, 1, "old-session");
 }
