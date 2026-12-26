@@ -236,6 +236,33 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 403, f"{method} {path}: {resp.text}")
             self.assertEqual(resp.get_json()["error"]["code"], "insufficient_scope")
 
+    def test_release_view_requires_read_scope_and_valid_parameters(self):
+        path = "/admin/api/releases"
+        _, writer = self._mint(["releases:sync"])
+        denied = self.client.get(path + "?view_limit=1", headers=self._bearer(writer))
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json["error"]["code"], "insufficient_scope")
+
+        _, reader = self._mint(["read"], label="reader")
+        headers = self._bearer(reader)
+        for query in (
+            "view_limit=", "view_limit=0", "view_limit=101", "view_limit=1.5",
+            "view_limit=1&view_limit=2", "channel=", "channel=beta", "channel=preview&channel=stable",
+        ):
+            response = self.client.get(path + "?" + query, headers=headers)
+            self.assertEqual(response.status_code, 400, query)
+        response = self.client.get(path + "?view_limit=100&channel=preview", headers=headers)
+        self.assertEqual(response.json["total_matching"], 1)
+        self.assertNotIn("approved_by", response.json["releases"][0])
+        self.assertNotIn("imported_at", response.json["releases"][0])
+
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("DELETE FROM releases WHERE channel='preview'")
+            conn.commit()
+        empty = self.client.get(path + "?channel=preview&view_limit=1", headers=headers)
+        self.assertEqual(empty.json, {"total_matching": 0, "releases": []})
+
     def test_candidate_scope_enforces_dev_clock_allowlist_and_blocks_stable(self):
         _rec, secret = self._mint(
             ["read", "rollouts:candidate"],

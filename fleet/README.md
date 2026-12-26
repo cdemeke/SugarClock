@@ -166,3 +166,10 @@ Agents can inspect fleet status, synchronize signed releases, and manage rollout
    python3 -m fleet.demo --demo-token-file /tmp/sugarclock-demo.token
    python3 -m fleet.mcp_server check --url http://127.0.0.1:8081 --token-file /tmp/sugarclock-demo.token
    ```
+
+`fleet_list_releases` requests the newest 30 releases by default. On
+`GET /admin/api/releases`, the optional `channel` filter (`stable` or `preview`)
+applies before `view_limit` (1–100). Either parameter adds `total_matching`
+before the limit. Omitting both preserves the full dashboard response.
+Older servers send the full list for local filtering, subject to the client's
+4 MiB response limit.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -284,7 +285,7 @@ class FleetClient:
             raise FleetClientError(
                 self._scrub(f"Failed to connect to Fleet API at {self.base_url}: {exc.reason}")
             ) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.IncompleteRead) as exc:
             raise FleetClientError(
                 self._scrub(f"Fleet API request failed: {exc}")
             ) from None
@@ -304,8 +305,15 @@ class FleetClient:
             raise FleetClientError("device_id must be a positive integer")
         return self.request("GET", f"/admin/api/devices/{device_id}")
 
-    def list_releases(self) -> dict:
-        return self.request("GET", "/admin/api/releases")
+    def list_releases(
+        self, *, view_limit: int | None = None, channel: str | None = None
+    ) -> dict:
+        params = {}
+        if view_limit is not None:
+            params["view_limit"] = str(view_limit)
+        if channel:
+            params["channel"] = channel
+        return self.request("GET", "/admin/api/releases", params=params)
 
     def list_rollouts(self) -> dict:
         return self.request("GET", "/admin/api/rollouts")

@@ -1,5 +1,6 @@
 """Unit and end-to-end tests for the local SugarClock Fleet MCP server."""
 
+import http.client
 import io
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -141,6 +143,53 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         stable_mcp = self._make_mcp(enable_stable=True)
         self.assertIn("fleet_create_stable_rollout", stable_mcp.tool_names)
         self.assertIn("fleet_update_rollout", stable_mcp.tool_names)
+
+    def test_release_view_filters_before_limit_and_response_cap(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        full = client.list_releases()
+        self.assertEqual(set(full), {"releases"})
+        # The demo publishes all three releases at the same time.
+        self.assertEqual([r["id"] for r in full["releases"]], [2, 1, 3])
+        stable = full["releases"][1:]
+        self.assertEqual(
+            client.list_releases(channel="stable"), {"releases": stable, "total_matching": 2}
+        )
+        self.assertEqual(
+            client.list_releases(view_limit=1), {"releases": full["releases"][:1], "total_matching": 3}
+        )
+        expected = {"releases": stable[:1], "total_matching": 2}
+        args = {"channel": "stable", "limit": 1}
+        with patch("fleet.client.MAX_RESPONSE_BYTES", len(json.dumps(expected).encode())):
+            error, result = self._call(mcp, "fleet_list_releases", args)
+            self.assertFalse(error, result)
+            result.pop("observed_at")
+            self.assertEqual(result, expected)
+            with self.assertRaisesRegex(FleetClientError, "exceeded size limit"):
+                client.list_releases()
+
+        # A legacy server ignores both parameters. Never retry with a wider query.
+        with patch.object(client, "request", return_value=full) as request:
+            error, result = self._call(mcp, "fleet_list_releases", args)
+            self.assertFalse(error, result)
+            result.pop("observed_at")
+            self.assertEqual(result, expected)
+            request.assert_called_once()
+
+    def test_release_read_errors_do_not_retry_or_stop_mcp(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        for failure in (TimeoutError(), ConnectionResetError(), http.client.IncompleteRead(b'{"releases":')):
+            with patch.object(client._opener, "open") as opener:
+                opener.return_value.__enter__.return_value.read.side_effect = failure
+                error, result = self._call(mcp, "fleet_list_releases")
+                self.assertTrue(error)
+                self.assertIn("request failed", result["error"])
+                opener.assert_called_once()
+                self.assertTrue(opener.call_args.args[0].full_url.endswith("/releases?view_limit=30"))
+        error, result = self._call(mcp, "fleet_list_releases")
+        self.assertFalse(error, result)
+        self.assertEqual(result["total_matching"], 3)
 
     def test_stdio_jsonrpc_handshake_and_errors(self):
         mcp = self._make_mcp(read_only=True)
