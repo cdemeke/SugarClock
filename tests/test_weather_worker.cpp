@@ -29,6 +29,7 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
 struct ConfigGuard {~ConfigGuard() {}};
 bool ble_is_connected() {return false;}
 bool ble_network_is_busy() {return lease;}
+void ble_cancel_network_wait() {}
 bool http_request_due_within(uint32_t) {return false;}
 bool weather_do_fetch(const AppConfig&,WeatherSnapshot& result) {
     assert(lease);++fetches;result.http_code=fetchOK ? 200:503;

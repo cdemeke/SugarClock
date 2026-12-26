@@ -260,7 +260,7 @@ void weather_loop() {
     // A refresh makes the regular poll due for this pass only. If it cannot start,
     // as when a phone has just connected, the next pass restores the schedule and
     // checks everything again.
-    if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;}
+    if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;ble_cancel_network_wait();}
     const bool refresh_due=refresh && refresh!=refresh_done && refresh_may_start();
     if(refresh_due) {held_poll_ms=last_poll_ms;last_poll_ms=0;}
     if(fetch_complete.exchange(false)) {

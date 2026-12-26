@@ -54,11 +54,13 @@ void time_apply_timezone() {++timezones;}
 // The phone. A network request stops Bluetooth, which drops a connected phone.
 namespace phone {
 bool connected=false,enabled=true,secure=true,suspended=false,appOpen=false;
-bool queued=false,working=false,responsePending=false,networkLease=false;
+bool queued=false,working=false,responsePending=false;
+std::atomic<bool> networkLease{false};
+std::atomic<uint32_t> networkReleasedAt{0};
 void* mutex=nullptr;
 struct Guard {~Guard() {}};
 struct {unsigned used=0;} receiver;
-uint32_t lastActivity=0,connectedAt=0,networkWaitingSince=0,networkReleasedAt=0,resumedAt=0;
+uint32_t lastActivity=0,connectedAt=0,networkWaitingSince=0,resumedAt=0;
 unsigned drops=0;
 void ble_suspend_for_ota() {drops+=connected;enabled=connected=false;suspended=true;}
 bool ble_is_connected() {return connected;}
@@ -82,6 +84,7 @@ bool ble_acquire_network() {
 }
 void ble_release_network() {phone::ble_release_network();}
 bool ble_network_is_busy() {return phone::ble_network_is_busy();}
+void ble_cancel_network_wait() {phone::ble_cancel_network_wait();}
 
 // One background request runs at a time; it finishes after its service replies.
 void (*task)(void*)=nullptr;
@@ -363,6 +366,19 @@ void test_phone_reconnects_during_acquisition() {
     city("Paris,FR");connectOnAcquire=true;
     run(5);assert(phone::connected && weatherRequests==0 && last_poll_ms==polled);
 }
+void test_refused_try_leaves_bluetooth_alone() {
+    // A phone connects as a refresh starts, then is mid-transfer when glucose is
+    // due. Glucose must still give the transfer its usual time to finish.
+    begin(180);city("Paris,FR");connectOnAcquire=true;
+    run(5);assert(phone::connected && weatherRequests==0);
+    while(!http_dexcom_due_within(1000)) step();
+    assert(!glucose::fetch_running && phone::connected);
+    phone::mutex=&phone::connected;phone::responsePending=true;
+    run(10);assert(phone::connected && !phone::drops);
+    // The transfer still cannot hold glucose back for more than 45 seconds.
+    run(36);assert(phone::drops==1 && glucose::latest<=45050);
+    phone::responsePending=false;phone::mutex=nullptr;
+}
 void test_libre_without_network_time() {
     // Libre cannot use its turn yet, so weather must not wait for it.
     begin(180,3);glucose::networkTime=false;glucose::last_poll_ms=0;
@@ -405,6 +421,7 @@ void test_glucose_goes_first() {
 int main() {
     test_city_change();test_other_changes();test_units();test_change_during_a_request();
     test_many_changes();test_failure_and_rejected_save();test_offline_paused_and_restart();
+    test_refused_try_leaves_bluetooth_alone();
     test_short_dexcom_fallback();test_libre_without_network_time();test_phone_reconnects_during_acquisition();
     test_phone_keeps_its_connection();test_glucose_goes_first();
 }
