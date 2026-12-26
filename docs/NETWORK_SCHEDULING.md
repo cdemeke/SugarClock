@@ -41,11 +41,12 @@ shutdown. This can also reuse another ordinary request's pause.
 If a Dexcom poll is expected within five minutes, management waits for its pause,
 up to five minutes beyond the management target. Otherwise, it may start
 separately 60 seconds after its target. Unavailable glucose data or demo mode
-cannot starve it. Existing
-pairing/transfer protection still applies when acquiring the lease. Failures keep
-the existing one-minute, five-minute and one-hour circuit backoff, and can wait
-up to the same bounded grouping deadline; they are never retried early. Task-allocation
-failures use this same backoff rather than repeatedly retrying in a batch window.
+cannot starve it. Pairing and transfer protections still apply when acquiring
+the lease. After consecutive Fleet failures, the clock waits one minute, then
+five minutes, then ten minutes for the third and subsequent failures. These
+delays also apply when a task cannot start. Automatic retries can wait for
+the same bounded grouping window and never start early. A successful check-in
+resets the failure count. The ten-minute cap applies to the retry delay alone.
 
 Grouping trades fewer interruptions for a potentially longer individual pause.
 Remote commands are normally discovered roughly every five minutes rather than

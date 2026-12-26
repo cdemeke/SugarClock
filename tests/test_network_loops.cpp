@@ -97,7 +97,15 @@ int main() {
  otaBusy=false;failTask=true;fleet_loop();
  assert(!worker_running && !lease && !http_paused && !weatherPaused);
  pausedWindow=true;unsigned before=acquisitions;fleet_loop();assert(acquisitions==before);
- failTask=false;now=next_attempt_ms+60000;fleet_loop();assert(fleetTasks==3);
+ // Even with a radio pause available, failed tasks wait 1, 5, then 10 minutes.
+ assert(next_attempt_ms==now+60000UL);
+ for (uint32_t delay : {300000U,600000U,600000U}) {
+  now=next_attempt_ms-1;fleet_loop();assert(acquisitions==before);
+  ++now;fleet_loop();++before;
+  assert(acquisitions==before && !worker_running && !lease);
+  assert(next_attempt_ms==now+delay);
+ }
+ failTask=false;now=next_attempt_ms;fleet_loop();assert(fleetTasks==3);
  // A manual install runs at once, without a pause to join or a retry delay, so
  // the worker still sees the intent before its 60 s permission expires.
  worker_running=false;lease=false;pausedWindow=false;failure_count=1;glucoseExpected=true;
