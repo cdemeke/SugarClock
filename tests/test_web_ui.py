@@ -2,6 +2,8 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +21,10 @@ class Elements(HTMLParser):
 
 
 class ConfigurationUITests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node required for device page tests')
+    def test_device_info_loading(self):
+        subprocess.run(['node', '--test', 'tests/test_device_info.cjs'], cwd=ROOT, check=True)
+
     def test_hints_are_styled_outside_form_groups(self):
         css = (WEB / 'style.css').read_text()
         rule = re.search(r'^\.hint\s*\{([^}]+)\}', css, re.MULTILINE).group(1)
