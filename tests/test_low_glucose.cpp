@@ -85,6 +85,9 @@ static bool weather_data = false;
 bool weather_has_data() { return weather_data; }
 WeatherReading weather_get_reading() { return {}; }
 void weather_set_pre_fetch_callback(WeatherPreFetchCallback) {}
+static WeatherReadyCallback weather_ready_cb;
+void weather_set_ready_callback(WeatherReadyCallback cb) { weather_ready_cb = cb; }
+static void publish_weather_reading() { weather_data = true; weather_ready_cb(); }
 void display_set_brightness(uint8_t value) { brightness = value; }
 void display_set_transition_level(uint8_t level) { frame_level = level; }
 void display_clear() {}
@@ -314,14 +317,53 @@ int main() {
 
     // A weather startup screen waits for the first reading after boot.
     cfg.data_source = 0; age_ms = 0; cfg.default_mode = 2; cfg.auto_cycle_enabled = false;
-    weather_data = false; engine_init();
-    assert(user_mode == STATE_GLUCOSE_DISPLAY);
-    weather_data = true; engine_rebuild_toggle_order();
+    engine_clear_force();
+    cfg.glucose_enabled = false;
+    weather_data = false; engine_init(); tick(5050); tick(600); tick(600);
+    assert(engine_get_state() == STATE_TIME_DISPLAY && frame_level == 255);
+    publish_weather_reading();
+    tick(49); assert(user_mode == STATE_TIME_DISPLAY);
+    tick(1);
     assert(user_mode == STATE_WEATHER_DISPLAY && default_mode == STATE_WEATHER_DISPLAY);
-    // A manual selection before the first reading takes precedence.
-    weather_data = false; engine_init(); engine_toggle_mode();
-    const DisplayState chosen = user_mode;
-    weather_data = true; engine_rebuild_toggle_order();
-    assert(user_mode == chosen && chosen != STATE_WEATHER_DISPLAY);
+    tick(600); assert(engine_get_state() == STATE_WEATHER_DISPLAY && frame_level == 0);
+    tick(); assert(frame_level > 0 && frame_level < 255 && brightness);
+    tick(550); assert(frame_level == 255);
+
+    // A manual choice before publication or before the next frame always wins.
+    for (bool before : {true, false}) {
+        weather_data = false; engine_init();
+        if (before) assert(engine_toggle_mode());
+        publish_weather_reading();
+        if (!before) assert(engine_toggle_mode_prev());
+        const DisplayState chosen = user_mode;
+        tick();
+        assert(user_mode == chosen && chosen != STATE_WEATHER_DISPLAY);
+    }
+    weather_data = false; engine_init(); engine_set_default_mode(STATE_TIME_DISPLAY);
+    publish_weather_reading(); tick(); assert(user_mode == STATE_TIME_DISPLAY);
+    weather_data = false; engine_init(); cfg.default_mode = 1;
+    publish_weather_reading(); tick(); assert(user_mode == STATE_TIME_DISPLAY);
+    cfg.default_mode = 2;
+    weather_data = false; engine_init(); cfg.weather_enabled = false;
+    publish_weather_reading(); tick(); assert(user_mode == STATE_TIME_DISPLAY);
+
+    // The periodic fallback still works if a notification is missed.
+    cfg.weather_enabled = true; weather_data = false; engine_init();
+    weather_data = true; tick(5050); assert(user_mode == STATE_WEATHER_DISPLAY);
+
+    // A cycle due at publication cannot skip the startup selection.
+    cfg.auto_cycle_enabled = true; weather_data = false; engine_init();
+    engine_reset_auto_cycle(); publish_weather_reading(); tick(3000);
+    assert(user_mode == STATE_WEATHER_DISPLAY);
+    tick(3000); assert(user_mode != STATE_WEATHER_DISPLAY);
+
+    // Higher-priority screens still win until they clear.
+    cfg.auto_cycle_enabled = false; cfg.glucose_enabled = true;
+    cfg.glucose_only_when_low = true; reading.glucose = 55; notification = true;
+    weather_data = false; engine_init(); tick(5050);
+    publish_weather_reading(); assert_low_frame();
+    assert(user_mode == STATE_WEATHER_DISPLAY);
+    reading.glucose = 112; settle(); assert(engine_get_state() == STATE_NOTIFY_DISPLAY);
+    notification = false; settle(); assert(engine_get_state() == STATE_WEATHER_DISPLAY);
     return 0;
 }

@@ -33,6 +33,23 @@ void redraw() {++redraws;}
 #include "weather_worker.inc"
 
 int main() {
+    static int ready = 0;
+    weather_set_ready_callback([] {
+        assert(weather_has_data());
+        ++ready;
+    });
+    // An invalid snapshot cannot wake the engine. A subsequent valid one can,
+    // and later refreshes must not keep requesting rebuilds.
+    weather_init();
+    WeatherSnapshot result{};
+    result.ever_received=true;
+    publish_weather(result);
+    assert(ready == 0);
+    result.reading.valid=true;
+    publish_weather(result);
+    publish_weather(result);
+    assert(ready == 1);
+    ready=0;
     weather_init();pre_fetch_cb=redraw;
     weather_set_paused(true);assert(!weather_force_fetch());
     weather_set_paused(false);assert(weather_force_fetch());
@@ -48,7 +65,9 @@ int main() {
     pendingWorker(nullptr);
     assert(!lease && releases==1 && weather_force_pending());
     assert(!weather_has_data()); // Incomplete publication is never visible.
+    assert(ready == 0);
     weather_set_paused(true);weather_loop();
+    assert(ready == 1);
     assert(weather_has_data() && weather_get_reading().temp==70);
     assert(weather_last_force_ok() && weather_force_generation()==1 && !weather_force_pending());
     weather_set_paused(false);taskFails=true;assert(weather_force_fetch());weather_loop();
@@ -58,6 +77,7 @@ int main() {
     assert(weather_has_data()); // Failure keeps the last valid reading.
     taskFails=false;fetchOK=false;assert(weather_force_fetch());weather_loop();
     pendingWorker(nullptr);weather_loop();
+    assert(ready == 1); // A failed request retains the last reading.
     assert(weather_force_generation()==3 && !weather_last_force_ok());
     assert(weather_snapshot().http_code==503 && releases==acquisitions);
     // Regular polling uses the same worker and lease, even with no queued test.

@@ -154,8 +154,9 @@ void engine_rebuild_toggle_order() {
     }
     if (cfg.time_display_enabled) toggle_order[toggle_count++] = STATE_TIME_DISPLAY;
     // Never cycle into a permanent loading placeholder when weather is unconfigured
-    // or its first fetch failed. The periodic rebuild admits it once data arrives.
-    if (cfg.weather_enabled && weather_has_data()) toggle_order[toggle_count++] = STATE_WEATHER_DISPLAY;
+    // or its first fetch failed. Use the same decision for startup and navigation.
+    const bool weather_ready = cfg.weather_enabled && weather_has_data();
+    if (weather_ready) toggle_order[toggle_count++] = STATE_WEATHER_DISPLAY;
     if (cfg.ambient_enabled) toggle_order[toggle_count++] = STATE_AMBIENT_CREATURE_DISPLAY;
     if (cfg.timer_enabled) toggle_order[toggle_count++] = STATE_TIMER_DISPLAY;
     if (cfg.stopwatch_enabled) toggle_order[toggle_count++] = STATE_STOPWATCH_DISPLAY;
@@ -166,10 +167,12 @@ void engine_rebuild_toggle_order() {
 
     if (weather_startup_pending && (cfg.default_mode != 2 || !cfg.weather_enabled)) {
         weather_startup_pending = false;
-    } else if (weather_startup_pending && weather_has_data()) {
+    } else if (weather_startup_pending && weather_ready) {
         weather_startup_pending = false;
         default_mode = STATE_WEATHER_DISPLAY;
         user_mode = STATE_WEATHER_DISPLAY;
+        // A cycle due on this frame must not skip the requested startup screen.
+        last_cycle_ms = millis();
     }
 
     // Reset toggle_index to match current user_mode
@@ -395,6 +398,10 @@ void engine_init() {
 
     // Keep the compact weather frame coherent during blocking HTTP calls
     weather_set_pre_fetch_callback(on_weather_pre_fetch);
+    // Wait for the next normal frame so input and display priorities still apply.
+    weather_set_ready_callback([] {
+        if (weather_startup_pending) toggle_rebuild_pending = true;
+    });
 
     // Show initial boot frame (scrolling animation starts in engine_loop)
     display_clear();

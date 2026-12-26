@@ -15,6 +15,7 @@ static portMUX_TYPE weather_mux=portMUX_INITIALIZER_UNLOCKED;
 static std::atomic<bool> weather_paused{false};
 static unsigned long last_poll_ms=0;
 static WeatherPreFetchCallback pre_fetch_cb=nullptr;
+static WeatherReadyCallback ready_cb=nullptr;
 static std::atomic<bool> force_requested{false},force_inflight{false};
 static std::atomic<bool> fetch_running{false},fetch_complete{false};
 static WeatherSnapshot worker_result;
@@ -26,7 +27,12 @@ WeatherSnapshot weather_snapshot() {
     return snapshot;
 }
 static void publish_weather(const WeatherSnapshot& result) {
-    portENTER_CRITICAL(&weather_mux);published=result;portEXIT_CRITICAL(&weather_mux);
+    portENTER_CRITICAL(&weather_mux);
+    const bool became_ready = result.ever_received && result.reading.valid &&
+                              !(published.ever_received && published.reading.valid);
+    published=result;
+    portEXIT_CRITICAL(&weather_mux);
+    if (became_ready && ready_cb) ready_cb();
 }
 
 // Detect whether the location string looks like a zip/postal code.
@@ -253,6 +259,10 @@ unsigned long weather_force_generation() {return weather_snapshot().force_genera
 int weather_get_last_http_code() {return weather_snapshot().http_code;}
 WeatherReading weather_get_reading() {return weather_snapshot().reading;}
 bool weather_has_data() {const auto snapshot=weather_snapshot();return snapshot.ever_received && snapshot.reading.valid;}
+
+void weather_set_ready_callback(WeatherReadyCallback cb) {
+    ready_cb = cb;
+}
 
 void weather_set_pre_fetch_callback(WeatherPreFetchCallback cb) {
     pre_fetch_cb = cb;

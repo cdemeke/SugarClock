@@ -53,6 +53,10 @@ void weather_set_mock(float temp, const char* desc, int condition_id);
 typedef void (*WeatherPreFetchCallback)();
 void weather_set_pre_fetch_callback(WeatherPreFetchCallback cb);
 
+// Register on the engine task. Called there after the first usable publication.
+typedef void (*WeatherReadyCallback)();
+void weather_set_ready_callback(WeatherReadyCallback cb);
+
 // Pause background weather traffic during OTA download.
 void weather_set_paused(bool paused);
 bool weather_is_paused();
