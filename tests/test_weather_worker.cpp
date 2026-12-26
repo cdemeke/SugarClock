@@ -7,29 +7,54 @@
 using std::max;
 using portMUX_TYPE=int;
 constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1;
-void portENTER_CRITICAL(int*) {}
+bool configLocked=false;
+void portENTER_CRITICAL(int*) {assert(!configLocked);}
 void portEXIT_CRITICAL(int*) {}
-struct AppConfig {bool weather_enabled=false;char weather_api_key[48]="test";char weather_city[64]="London,GB";int weather_poll_min=5;} cfg;
-AppConfig config_snapshot() {return cfg;}
+struct AppConfig {
+    bool weather_enabled=false;
+    char weather_api_key[48]="test",weather_city[64]="London,GB";
+    int weather_poll_min=5;
+    AppConfig()=default;
+    AppConfig(const AppConfig&)=delete;
+    AppConfig& operator=(const AppConfig&)=default;
+} cfg;
+struct ConfigGuard {
+    ConfigGuard() {assert(!configLocked);configLocked=true;}
+    ~ConfigGuard() {configLocked=false;}
+};
+AppConfig& config_get() {assert(configLocked);return cfg;}
 unsigned long now=1000;
-unsigned long millis() {return now;}
+unsigned long millis() {assert(!configLocked);return now;}
 bool online=true,lease=false,taskFails=false,fetchOK=true;
 unsigned acquisitions=0,releases=0,fetches=0,tasks=0,redraws=0;
 void (*pendingWorker)(void*)=nullptr;
-bool wifi_is_connected() {return online;}
-bool ble_acquire_network() {if(lease) return false;lease=true;++acquisitions;return true;}
-void ble_release_network() {assert(lease);lease=false;++releases;}
+void (*onAcquire)()=nullptr;
+bool wifi_is_connected() {assert(!configLocked);return online;}
+bool ble_acquire_network() {
+    assert(!configLocked);
+    if(lease) return false;
+    lease=true;++acquisitions;
+    if(onAcquire) onAcquire();
+    return true;
+}
+void ble_release_network() {assert(!configLocked && lease);lease=false;++releases;}
 void vTaskDelete(void*) {}
 int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
+    assert(!configLocked);
     if(taskFails) return 0;
     ++tasks;pendingWorker=worker;return pdPASS;
 }
-bool weather_do_fetch(const AppConfig&,WeatherSnapshot& result) {
-    assert(lease);++fetches;result.http_code=fetchOK ? 200:503;
+bool weather_do_fetch(const AppConfig& settings,WeatherSnapshot& result) {
+    assert(!configLocked);++fetches;
+    result.http_code=0;
+    if(!online || !settings.weather_api_key[0] || !settings.weather_city[0]) {
+        assert(!lease);return false;
+    }
+    assert(lease);result.http_code=fetchOK ? 200:503;
     if(fetchOK) {result.reading.temp=70;result.reading.valid=true;result.ever_received=true;}
     return fetchOK;
 }
-void redraw() {++redraws;}
+void redraw() {assert(!configLocked);++redraws;}
 #include "weather_worker.inc"
 
 int main() {
@@ -65,4 +90,32 @@ int main() {
     assert(fetch_running && !weather_force_pending() && lease);
     pendingWorker(nullptr);weather_loop();
     assert(!lease && weather_force_generation()==3);
+
+    // A gate that fails must not overwrite the worker's previous settings.
+    strcpy(cfg.weather_city,"Paris,FR");cfg.weather_poll_min=10;now+=300000;
+    weather_loop();assert(!fetch_running);
+    cfg.weather_poll_min=5;online=false;weather_loop();assert(!fetch_running);
+    online=true;cfg.weather_api_key[0]=0;weather_loop();assert(!fetch_running);
+    strcpy(cfg.weather_api_key,"new");lease=true;weather_loop();assert(!fetch_running);
+    assert(!strcmp(worker_config.weather_city,"London,GB"));
+    lease=false;
+    // Recheck settings after acquiring BLE, before consuming a force or launching.
+    onAcquire=[] {cfg.weather_enabled=false;};
+    weather_loop();assert(!fetch_running && !lease && releases==acquisitions);
+    assert(weather_force_fetch());
+    onAcquire=[] {cfg.weather_city[0]=0;};
+    weather_loop();assert(!fetch_running && !lease && weather_force_pending());
+    assert(!strcmp(worker_config.weather_city,"London,GB"));
+    onAcquire=nullptr;weather_loop();assert(fetch_running && !lease);
+    pendingWorker(nullptr);weather_loop();
+    assert(weather_force_generation()==4 && !weather_last_force_ok());
+    online=false;strcpy(cfg.weather_city,"Paris,FR");
+    assert(weather_force_fetch());weather_loop();assert(fetch_running && !lease);
+    pendingWorker(nullptr);weather_loop();
+    assert(weather_force_generation()==5 && !weather_last_force_ok());
+    online=true;cfg.weather_enabled=true;now+=300000;weather_loop();
+    assert(fetch_running && lease && !strcmp(worker_config.weather_api_key,"new"));
+    strcpy(cfg.weather_city,"Boston,US");
+    assert(!strcmp(worker_config.weather_city,"Paris,FR"));
+    pendingWorker(nullptr);weather_loop();assert(releases==acquisitions);
 }
