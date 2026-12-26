@@ -59,3 +59,79 @@ require(process.argv[1]);
 })().catch(error=>{console.error(error);process.exit(1)});
 '''
         subprocess.run(['node', '-e', script, str(ROOT / 'data/www/live-display.js')], check=True)
+
+    def test_whole_card_visibility_focus_and_late_replies(self):
+        script = r'''
+const assert = require('node:assert/strict');
+const events = new Map(), timers = new Map(), requests = [];
+const listen = (name, fn) => events.set(name, fn);
+const remove = (name, fn) => { assert.equal(events.get(name), fn); events.delete(name); };
+global.document = {hidden:false, activeElement:null, addEventListener:listen, removeEventListener:remove};
+const card = {contains:node=>node?.button, addEventListener:listen, removeEventListener:remove};
+const canvas = {closest:selector=>{assert.equal(selector,'.display-hero-card');return card;},
+    dataset:{}, setAttribute:(_,value)=>canvas.label=value};
+let observed, notify, pixels, mode;
+global.IntersectionObserver = class {
+    constructor(callback) {notify=callback;}
+    observe(target) {observed=target;}
+    disconnect() {observed=null;}
+};
+const intersect = (...ratios) => notify(ratios.map(ratio=>({isIntersecting:ratio>0,intersectionRatio:ratio})));
+global.setTimeout = (fn,ms) => {timers.set(fn,ms);return fn;};
+global.clearTimeout = fn => timers.delete(fn);
+global.MatrixDisplay = {draw:(_,rgb)=>pixels=rgb};
+global.fetch = (_,options) => new Promise((resolve,reject)=>requests.push({...options,resolve,reject}));
+const settle = () => new Promise(resolve=>setImmediate(resolve));
+const frame = value => ({ok:true,status:200,headers:{get:()=>String(value)},
+    arrayBuffer:async()=>new Uint8Array(768).fill(value).buffer});
+require(process.argv[1]);
+(async()=>{
+    const status = {};
+    const client = startLiveDisplay({canvas,status,onMode:value=>mode=value});
+    assert.equal(observed,card);
+    intersect(0);await client.refresh();assert.equal(requests.length,0);
+    intersect(0,0.001);requests[0].resolve(frame(1));await settle();
+    assert.equal(pixels[0],1);assert.equal(mode,'1');
+    intersect(1);assert.deepEqual([...timers.values()],[250]);
+    client.refresh();assert.equal(requests[1].headers['If-None-Match'],'1');
+    let finishBody;
+    requests[1].resolve({...frame(2),arrayBuffer:()=>new Promise(resolve=>finishBody=resolve)});
+    await settle();
+    intersect(0);
+    assert.ok(requests[1].signal.aborted);assert.equal(timers.size,0);
+    await client.refresh();assert.equal(requests.length,2);
+    intersect(1);
+    assert.deepEqual(requests[2].headers,{});
+    finishBody(await frame(2).arrayBuffer());await settle(); // Late body cannot repaint or cancel the new timeout.
+    assert.deepEqual([...timers.values()],[3000]);
+    requests[2].resolve({status:204});await settle();
+    assert.ok(pixels.every(value=>value===0));assert.equal(canvas.dataset.frameSequence,undefined);
+    assert.match(status.textContent,/Waiting/);assert.match(canvas.label,/Waiting/);assert.equal(mode,'1');
+    assert.deepEqual([...timers.values()],[250]);
+    client.refresh();requests[3].resolve(frame(3));await settle();
+    assert.equal(pixels[0],3);assert.equal(mode,'3');
+
+    document.activeElement={button:true};events.get('focusin')();intersect(0);await settle();
+    client.refresh();assert.equal(requests.length,5);
+    document.hidden=true;events.get('visibilitychange')();assert.ok(requests[4].signal.aborted);
+    document.hidden=false;events.get('visibilitychange')();assert.equal(requests.length,6);
+    requests[4].reject(Error('late abort'));await settle();
+    assert.doesNotMatch(status.textContent,/disconnected/);
+    document.activeElement=null;events.get('focusout')();await settle();
+    assert.ok(requests[5].signal.aborted);assert.equal(timers.size,0);
+    document.activeElement={button:true};events.get('focusin')();await settle();
+    requests[5].resolve(frame(5));await settle();assert.equal(mode,'3');
+    assert.equal(requests.length,7);
+    const [timeout] = timers.keys();
+    timeout();assert.ok(requests[6].signal.aborted);
+    requests[6].reject(Error('timeout'));await settle();
+    assert.match(status.textContent,/disconnected/);assert.deepEqual([...timers.values()],[1500]);
+    const [retry] = timers.keys();
+    retry();assert.equal(requests.length,8);
+    client.stop();assert.ok(requests[7].signal.aborted);
+    requests[7].resolve(frame(7));intersect(1);await client.refresh();await settle();
+    assert.equal(requests.length,8);assert.equal(mode,'3');
+    assert.equal(observed,null);assert.equal(events.size,0);assert.equal(timers.size,0);
+})().catch(error=>{console.error(error);process.exit(1)});
+'''
+        subprocess.run(['node', '-e', script, str(ROOT / 'data/www/live-display.js')], check=True)
