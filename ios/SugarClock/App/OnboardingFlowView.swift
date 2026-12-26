@@ -1670,16 +1670,16 @@ struct OnboardingFlowView: View {
 
         await model.command("wifi.trial", fields: ["patch": patch])
         if !model.message.isEmpty,
-           !model.message.hasPrefix("Request queued"),
-           !model.message.hasPrefix("Request applied") {
+           !model.wifiTrialAcknowledged {
             wifiError = model.message
-            return
         }
+        guard model.wifiTrialAcknowledged, !Task.isCancelled else { return }
 
         var sawTrialInProgress = false
         for _ in 0..<16 {
-            try? await Task.sleep(for: .seconds(1.5))
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
             guard (try? await model.refresh()) != nil else { continue }
+            guard !Task.isCancelled else { return }
             let trial = (model.status["trial"] as? String ?? "").lowercased()
             if trial.hasPrefix("failed") {
                 let detail = model.status["trial_detail"] as? String ?? ""

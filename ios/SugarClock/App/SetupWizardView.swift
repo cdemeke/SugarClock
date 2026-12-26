@@ -444,6 +444,7 @@ struct SetupWizardView:View {
                     .buttonStyle(SugarButtonStyle())
                     .disabled(!model.canSubmitWiFi(ssid:selectedSSID.trimmingCharacters(in:.whitespacesAndNewlines), joining:wifiConnecting))
                 }
+                .disabled(wifiConnecting)
 
                 Button("Skip for now") {step = .glucose}
                     .font(.subheadline).foregroundStyle(SugarTheme.secondary).frame(maxWidth:.infinity)
@@ -756,7 +757,8 @@ struct SetupWizardView:View {
         let ssid = selectedSSID.trimmingCharacters(in:.whitespacesAndNewlines)
         guard model.canSubmitWiFi(ssid:ssid, joining:wifiConnecting) else {return}
         wifiConnecting=true;wifiError="";wifiStatusText="Sending Wi-Fi credentials…"
-        defer {wifiConnecting=false}
+        defer {wifiConnecting=false;wifiStatusText=""}
+        let submittedPassword=wifiPassword
 
         var patch:[String:Any]=["wifi_ssid":ssid,"wifi_security":wifiEnterprise ? 1:0]
         if wifiEnterprise {
@@ -771,24 +773,22 @@ struct SetupWizardView:View {
         let savedSameSSID = ssid == currentSSID
         await model.command("wifi.trial",fields:["patch":patch])
         wifiPassword=""
-        if !model.message.isEmpty,
-           !model.message.hasPrefix("Request queued"),
-           !model.message.hasPrefix("Request applied") {
-            wifiError = model.message
-            wifiStatusText = ""
+        guard model.wifiTrialAcknowledged, !Task.isCancelled else {
+            wifiPassword=submittedPassword
+            wifiError=model.message
             return
         }
 
         wifiStatusText="Connecting to \(ssid)…"
         var sawTrialInProgress = false
         for _ in 0..<16 {
-            try? await Task.sleep(for:.seconds(1.5))
+            do {try await Task.sleep(for:.seconds(1.5))} catch {return}
             guard (try? await model.refresh()) != nil else { continue }
+            guard !Task.isCancelled else {return}
             let trial=(model.status["trial"] as? String ?? "").lowercased()
             if trial.hasPrefix("failed") {
                 let detail=model.status["trial_detail"] as? String ?? ""
                 wifiError = detail.isEmpty ? "Couldn’t connect to \(ssid). Check the password and make sure it’s a 2.4 GHz network." : detail
-                wifiStatusText=""
                 return
             }
             if trial == "associating" || trial == "authenticating" || trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
@@ -808,7 +808,6 @@ struct SetupWizardView:View {
             }
         }
         wifiError="Couldn't confirm that the clock joined \(ssid). Check the clock’s Wi-Fi before trying again."
-        wifiStatusText=""
     }
 
     private func saveGlucoseSource() async {

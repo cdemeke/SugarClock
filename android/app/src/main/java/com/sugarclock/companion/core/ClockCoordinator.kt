@@ -1559,14 +1559,22 @@ class ClockCoordinator(
         }
     }
 
-    /** False means perform skipped the command. An attempted command can still fail. */
+    /** Only return true after a positive reply and the command's follow-up work. */
     suspend fun command(op: String, fields: Map<String, Any?> = emptyMap()): Boolean {
         var attempted = false
+        var acknowledged = false
         _state.update { it.copy(operationTitle = "Updating clock…") }
         perform {
+            if (op == "wifi.trial") coroutineContext.ensureActive()
             attempted = true
             val activeClient = client ?: throw ClockError.Disconnected
             val result = activeClient.request(op, fields)
+            if (op == "wifi.trial") {
+                coroutineContext.ensureActive()
+                if (result["state"] != "queued" && result["state"] != "applied") {
+                    throw ClockError.Rejected("The clock rejected the Wi-Fi request.")
+                }
+            }
             val msg = if (result["state"] == "queued") {
                 "Request queued. The clock is completing the operation."
             } else {
@@ -1583,8 +1591,17 @@ class ClockCoordinator(
             } else {
                 refresh()
             }
+            acknowledged = true
         }
-        return attempted
+        if (op == "wifi.trial") {
+            coroutineContext.ensureActive()
+            if (!attempted) {
+                _state.update { it.copy(message = "Couldn’t send the Wi-Fi request. Try again when the clock is ready.") }
+            } else if (!acknowledged && _state.value.message.isEmpty()) {
+                _state.update { it.copy(message = "Couldn't confirm the Wi-Fi request. Check the clock before trying again.") }
+            }
+        }
+        return acknowledged
     }
 
     private fun monitorUpdate(clock: SavedClock, expected: String?) {

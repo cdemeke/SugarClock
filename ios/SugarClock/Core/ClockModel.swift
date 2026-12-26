@@ -65,6 +65,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var scanningWiFi=false
     @Published private(set) var wifiScanMessage=""
     @Published var message=""
+    // Only a fresh queued/applied reply can authorize Wi-Fi polling or draft removal.
+    private(set) var wifiTrialAcknowledged=false
     @Published private(set) var saveReceipts:[String:SaveReceipt]=[:]
     @Published private(set) var lastSettingsRefresh:Date?
     @Published private(set) var lastStatusRefresh:Date?
@@ -1017,16 +1019,34 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
     }
     func command(_ op:String,fields:[String:Any]=[:]) async {
+        var attempted=false, acknowledged=false
         operationTitle="Updating clock…"
         await perform {
+            if op=="wifi.trial" {try Task.checkCancellation()}
+            attempted=true
             guard let client=self.client else {throw ClockError.disconnected}
             let result=try await client.request(op,fields:fields)
             self.message=result["state"] as? String=="queued" ? "Request queued. The clock is completing the operation." : "Request applied."
+            if op=="wifi.trial" {
+                try Task.checkCancellation()
+                guard let state=result["state"] as? String, state=="queued" || state=="applied" else {
+                    throw ClockError.rejected("The clock rejected the Wi-Fi request.")
+                }
+            }
             if op.hasPrefix("ota."),let clock=self.selected {
                 let ota=self.status["ota"] as? [String:Any] ?? [:]
                 let expected=op=="ota.install" ? ota["available_version"] as? String:nil
                 self.monitorUpdate(clock:clock,expected:expected)
             } else {try await self.refresh()}
+            acknowledged=true
+        }
+        if op=="wifi.trial" {
+            wifiTrialAcknowledged=acknowledged && !Task.isCancelled
+            if !attempted {
+                message="Couldn’t send the Wi-Fi request. Try again when the clock is ready."
+            } else if !wifiTrialAcknowledged && (message.isEmpty || Task.isCancelled) {
+                message="Couldn't confirm the Wi-Fi request. Check the clock before trying again."
+            }
         }
     }
     // A queued request leaves OTA state unchanged until its fleet visit runs;

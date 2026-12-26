@@ -708,12 +708,7 @@ fun OnboardingScreen(
 
             // The transport can disconnect before its state reaches Compose.
             if (!coordinator.command("wifi.trial", mapOf("patch" to patch))) {
-                wifiError = "Couldn't send the request. Check the clock connection and try again."
-                return
-            }
-            val msg = coordinator.state.value.message
-            if (msg.isNotEmpty() && !msg.startsWith("Request queued") && !msg.startsWith("Request applied")) {
-                wifiError = msg
+                wifiError = coordinator.state.value.message
                 return
             }
             var sawInProgress = false

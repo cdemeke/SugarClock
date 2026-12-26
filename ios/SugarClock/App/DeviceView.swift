@@ -935,6 +935,7 @@ struct WiFiView: View {
             defer { testing = false }
             guard model.wifiJoinUnavailableReason == nil else { return }
             await model.command("wifi.trial", fields: ["patch": patch])
+            guard model.wifiTrialAcknowledged else { return }
             password = ""
             secretAction = 0
         }
