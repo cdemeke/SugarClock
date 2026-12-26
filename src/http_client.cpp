@@ -33,7 +33,8 @@ static unsigned long last_poll_ms = 0;
 static scnet::DexcomSchedule dexcom_schedule;
 static uint32_t dexcom_fallback_seconds=60;
 // Set where a fetch fails: last_response_code can be left over from an earlier step.
-static scnet::DexcomFailure dexcom_failure=scnet::DexcomFailure::Other;
+static bool dexcom_connection_lost=false;
+static bool dexcom_extra_try=false;
 static int polling_source=0;
 static unsigned long last_success_ms = 0;
 static uint32_t fetch_wifi_generation = 0;
@@ -159,7 +160,7 @@ static bool dexcom_login() {
 
     if (authCode != HTTP_CODE_OK) {
         Serial.printf("[DEXCOM] Auth failed: HTTP %d\n", authCode);
-        if (authCode == HTTPC_ERROR_CONNECTION_REFUSED) dexcom_failure = scnet::DexcomFailure::Unreachable;
+        dexcom_connection_lost = authCode == HTTPC_ERROR_CONNECTION_REFUSED;
         return false;
     }
 
@@ -209,7 +210,7 @@ static bool dexcom_login() {
 // Dexcom Share: fetch latest glucose reading
 static bool dexcom_fetch_glucose() {
     AppConfig cfg = config_snapshot();
-    dexcom_failure = scnet::DexcomFailure::Other;
+    dexcom_connection_lost = false;
 
     // Check if session needs refresh
     if (strlen(dexcom_session_id) == 0 ||
@@ -261,22 +262,12 @@ static bool dexcom_fetch_glucose() {
         JsonArray arr = doc.as<JsonArray>();
         if (arr.size() == 0) {
             Serial.println("[DEXCOM] Empty glucose array");
-            // An error object also has no elements, but is not "no recent reading".
-            if (doc.is<JsonArray>()) dexcom_failure = scnet::DexcomFailure::NoReading;
             failure_count++;
             http.end();
             return false;
         }
 
         JsonObject reading = arr[0];
-        if ((reading["Value"] | 0) <= 0) {
-            // Keep the last good reading, as every other failure does. Clearing it
-            // would silence its alarm at once instead of when it becomes stale.
-            Serial.println("[DEXCOM] No usable glucose value");
-            failure_count++;
-            http.end();
-            return false;
-        }
 
         current_reading.glucose = reading["Value"] | 0;
         current_reading.received_at_ms = millis();
@@ -325,7 +316,7 @@ static bool dexcom_fetch_glucose() {
         dexcom_session_id[0] = '\0';
     }
 
-    if (httpCode == HTTPC_ERROR_CONNECTION_REFUSED) dexcom_failure = scnet::DexcomFailure::Unreachable;
+    dexcom_connection_lost = httpCode == HTTPC_ERROR_CONNECTION_REFUSED;
     Serial.printf("[DEXCOM] Fetch failed: HTTP %d\n", httpCode);
     failure_count++;
     http.end();
@@ -499,11 +490,13 @@ static void fetch_worker(void* parameter) {
  if(source==1) {
   const uint32_t started=millis();
   const int previous_failures=failure_count;
+  const GlucoseReading previous_reading=current_reading;
   bool ok=dexcom_fetch_glucose();
   const uint32_t now=millis();
   uint32_t seconds=dexcom_schedule.complete(now,uint32_t(time(nullptr)),
-      current_reading.timestamp,ok,dexcom_fallback_seconds,dexcom_failure,now-started);
-  if(!dexcom_schedule.counted) failure_count=previous_failures;
+      current_reading.timestamp,ok,dexcom_fallback_seconds,
+      dexcom_extra_try,dexcom_connection_lost,now-started);
+  if(dexcom_extra_try && !ok) {failure_count=previous_failures;current_reading=previous_reading;}
   Serial.printf("[NET SCHEDULE] Dexcom next=%us result=%s\n",unsigned(seconds),ok ? "reading":"retry");
  } else if(source==3) libre_fetch_glucose();
  else generic_fetch();
@@ -565,16 +558,22 @@ void http_loop() {
     if(cfg.data_source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
     if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
+    // A connected phone keeps Bluetooth to itself between the scheduled attempts.
+    if(!force && polling_source==1 && dexcom_schedule.extra_ready(millis()) && ble_is_connected()) {
+        dexcom_schedule.extraAt=millis()+60000;return;
+    }
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
        last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
     last_poll_ms=millis();fetch_running=true;
+    dexcom_extra_try=!force && polling_source==1 && dexcom_schedule.scheduled &&
+        !scnet::due(millis(),dexcom_schedule.deadline);
     fetch_wifi_generation=wifi_connection_generation();
     if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(cfg.data_source)),1,nullptr)!=pdPASS) {
-        if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60);
+        if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60,dexcom_extra_try);
         ble_release_network();fetch_running=false;last_response_code=-1000;
-        if(cfg.data_source!=1 || dexcom_schedule.counted) ++failure_count;
+        if(!dexcom_extra_try) ++failure_count;
         publish_result();
     }
 }

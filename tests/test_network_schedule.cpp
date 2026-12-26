@@ -3,30 +3,34 @@
 #include <random>
 #include <vector>
 #include "network_schedule.h"
-constexpr uint32_t sampled=2000000000;
+struct Window {uint32_t from=0,to=0;bool has(uint32_t t) const {return t>=from && t<to;}};
 struct World {
- uint32_t start=0;                     // millis() at the first failure
- std::vector<scnet::DexcomFailure> reasons;
- std::vector<uint32_t> holds;          // seconds, by attempt
- std::vector<uint32_t> forced;         // seconds at which the owner asks for a fetch
- uint32_t offlineFrom=0,offlineTo=0;   // seconds without Wi-Fi
+ uint32_t start=0;            // millis() at the first failure
+ std::vector<bool> lost;      // by half minute: no connection, or any other failure
+ uint32_t hold=0;             // seconds each attempt takes
+ std::vector<uint32_t> forced;// seconds at which the owner asks for a fetch
+ Window offline,phone;        // seconds without Wi-Fi, and with a phone connected
 };
-// Seconds from the first failure to each counted one, on this schedule or, for
-// comparison, on the one before it: 60, 120, then 300 s, with every failure counted.
-static std::vector<uint32_t> counted_at(const World& w,scnet::DexcomSchedule s,bool before,uint32_t age) {
- std::vector<uint32_t> times;uint32_t t=0;
- for(size_t i=0;times.size()<10;++i) {
-  assert(i<w.reasons.size()); // The count never stalls.
-  if(i) t+=w.holds[i];
-  const uint32_t wait=s.complete(w.start+t*1000,sampled+age+t,sampled,false,60,w.reasons[i],w.holds[i]*1000);
-  const uint32_t old=i==0 ? 60 : i==1 ? 120 : 300;
-  // An HTTP error never brings the next request forward.
-  if(w.reasons[i]==scnet::DexcomFailure::Other) assert(wait==old);
-  assert(wait>=15 && wait<315);
-  if(before || s.counted) times.push_back(t);
-  uint32_t next=t+(before ? old:wait);
-  for(uint32_t f:w.forced) if(f>t && f<next) next=f;
-  if(next>=w.offlineFrom && next<w.offlineTo) next=w.offlineTo;
+// Seconds from the first failure to each counted one, with or without extra tries.
+static std::vector<uint32_t> counted_at(const World& w,scnet::DexcomSchedule s,bool extras) {
+ std::vector<uint32_t> times;uint32_t t=0,answered=0;bool extra=false;
+ while(times.size()<10) {
+  // The cause of a failure depends on when it happens, not on earlier tries.
+  const bool lost=w.lost[t/30%w.lost.size()];
+  if(!times.empty()) t+=w.hold;
+  s.complete(w.start+t*1000,0,0,false,60,extra,lost,w.hold*1000);
+  if(!extra) times.push_back(t);
+  else if(!lost) assert(++answered==1); // Dexcom sees at most one more request.
+  if(!lost) assert(!s.extraPlanned);
+  const uint32_t now=w.start+t*1000;
+  uint32_t next=scnet::due(now,s.deadline) ? t:t+(s.deadline-now)/1000;extra=false;
+  if(extras && s.extraPlanned) {
+   uint32_t at=t+60;
+   for(int j=0;j<2;++j) for(const Window& window:{w.offline,w.phone}) if(window.has(at)) at=window.to;
+   if(at<next && s.extra_ready(w.start+at*1000)) {next=at;extra=true;}
+  }
+  for(uint32_t f:w.forced) if(f>t && f<=next) {next=f;extra=false;}
+  if(w.offline.has(next)) next=w.offline.to;
   t=next;
  }
  return times;
@@ -70,104 +74,61 @@ int main() {
  assert(!s.ready(1000));assert(s.ready(313999));
  s={};assert(s.ready(0));
 
- constexpr auto unreachable=DexcomFailure::Unreachable,noReading=DexcomFailure::NoReading;
- // No connection: every minute, while the counted failures keep the old pace.
+ // No connection: the schedule is unchanged, with an extra try every minute.
  for(uint32_t start:{0U,UINT32_MAX-200000}) {
-  s={};unsigned counted=0;
+  s={};unsigned extras=0;
   for(uint32_t t=0;t<=780;t+=60) {
-   assert(s.complete(start+t*1000,epoch+t,0,false,60,unreachable)==60);
-   assert(!s.ready(start+t*1000+59999) && s.ready(start+t*1000+60000));
-   assert(s.counted==(t==0 || t==60 || t==180 || t==480 || t==780));counted+=s.counted;
+   const uint32_t now=start+t*1000;
+   const bool scheduled=t==0 || t==60 || t==180 || t==480 || t==780;
+   if(t) assert(s.ready(now) && s.extra_ready(now)==!scheduled);
+   s.complete(now,epoch+t,0,false,60,!scheduled,true);extras+=!scheduled;
+   assert(!s.ready(now+59999) && !s.extra_ready(now+59999));
   }
-  assert(counted==5);
+  assert(extras==9);
  }
- // A backoff left from before a very long Wi-Fi outage does not stop counting.
- s={};s.complete(0,epoch,0,false,60,unreachable);
- s.complete(3000000000U,epoch,0,false,60,unreachable);assert(s.counted && s.countedFailures==2);
- // Whatever ends an extra retry, it does not count, and an HTTP error still
- // waits as long as the same failure in a row always did.
- for(auto why:{DexcomFailure::Other,unreachable,noReading}) {
-  s={};s.complete(0,epoch,0,false,60,unreachable);s.complete(60000,epoch,0,false,60,unreachable);
-  assert(s.complete(120000,epoch,0,false,60,why)==(why==unreachable ? 60:300) && !s.counted);
-  s.complete(180000,epoch,0,false,60,why);assert(s.counted);
+ // No extra try so close to a scheduled one that it could delay it.
+ s={};s.complete(0,epoch,0,false,60,false,true);assert(!s.extraPlanned);
+ s.complete(60000,epoch,0,false,60,false,true);assert(s.extraPlanned && s.deadline==180000);
+ assert(s.extra_ready(150000) && !s.extra_ready(150001) && !s.ready(179999) && s.ready(180000));
+ // Any other result, or a stall, ends the extra tries until the next success,
+ // and still leaves the schedule alone.
+ for(uint32_t held:{0U,30001U}) {
+  s={};s.complete(0,epoch,0,false,60,false,true);s.complete(60000,epoch,0,false,60,false,true);
+  assert(s.complete(120000+held,epoch,0,false,60,true,held!=0,held)==(60000-held)/1000);
+  assert(!s.extraPlanned && s.deadline==180000 && s.failures==2);
+  for(uint32_t t=180000;t<1900000;t+=300000) {
+   assert(s.complete(t,epoch,0,false,60,false,true)==300 && !s.extraPlanned);
+  }
+  s.complete(2000000,epoch,epoch-20,true,60);assert(!s.failures && !s.extraPlanned);
+  assert(s.complete(2100000,epoch,0,false,60,false,true)==60);
+  s.complete(2160000,epoch,0,false,60,false,true);assert(s.extraPlanned);
  }
- // A success starts both the backoff and the count again.
- s.complete(181000,epoch,epoch-20,true,60);assert(s.counted && !s.failures && !s.countedFailures);
- assert(s.complete(182000,epoch,0,false,60)==60 && s.counted);
- // Empty list, from the third failure: 45 to 60 s after an expected sample.
- for(uint32_t age=1;age<=7200;++age) {
-  s={};s.complete(0,epoch,epoch,true,60);s.failures=2;
-  const uint32_t wait=s.complete(age*1000,epoch+age,epoch,false,60,noReading),phase=(age+wait)%300;
-  assert(wait>=15 && wait<315 && phase>=45 && phase<=60);
- }
- // No known sample, or a clock that is unset, behind it or out of range.
- for(uint32_t clock:{0U,epoch-1,epoch,4102444800U}) {
-  s={};s.complete(0,epoch,epoch,true,60);
-  assert(s.complete(0,clock,epoch,false,60,noReading)==60);
-  assert(s.complete(0,clock,epoch,false,60,noReading)==120);
-  assert(s.complete(0,clock,epoch,false,60,noReading)==300);
- }
- s={};s.failures=2;assert(s.complete(0,epoch,0,false,60,noReading)==300);
- // The rule that protects alarms: no mix of failures, holds, forced fetches or
- // lost Wi-Fi reaches a count sooner than the old schedule did.
+ // An extra try planned before weeks without Wi-Fi is no longer due.
+ assert(!s.extra_ready(s.deadline) && !s.extra_ready(s.deadline+3000000000U));
+ // The rule that protects alarms: whatever the mix of failures, forced fetches,
+ // phones and lost Wi-Fi, each failure is counted when it always was. Only a try
+ // that stalls past the 30 s left for it can delay that, and only once.
  std::mt19937 random(177);
  for(int run=0;run<20000;++run) {
   World w;w.start=run%3 ? uint32_t(random()):UINT32_MAX-random()%3000000;
-  const bool steady=run%2;const uint32_t hold=random()%(run%4<2 ? 4:31),only=random()%6;
-  for(int i=0;i<400;++i) {
-   w.reasons.push_back(DexcomFailure(only<3 ? only:random()%3));
-   w.holds.push_back(steady ? hold:random()%(hold+1));
-  }
-  // The old schedule makes fewer attempts, so give both the same hold when the
-  // time of an attempt matters.
-  if(steady) {
-   for(int i=random()%4;i>0;--i) w.forced.push_back(random()%2400);
-   if(random()%2) {w.offlineFrom=random()%2400;w.offlineTo=w.offlineFrom+random()%7200;}
-  }
-  s={};s.lastTimestamp=sampled;
+  w.hold=random()%(run%2 ? 31:151);
+  const unsigned mostly=random()%12;
+  for(int i=0;i<400;++i) w.lost.push_back(random()%12>=mostly);
+  // With no hold: a fetch forced during an extra try would have to wait for it.
+  if(random()%4==0) {w.hold=0;for(int i=1+random()%4;i>0;--i) w.forced.push_back(random()%2400);}
+  const bool offline=random()%2;
+  if(offline) {w.offline.from=random()%2400;w.offline.to=w.offline.from+random()%7200;}
+  if(random()%2) {w.phone.from=random()%2400;w.phone.to=w.phone.from+random()%2400;}
+  s={};
   if(random()%2) { // Leave state behind from an earlier run of failures.
-   for(int i=random()%6;i>0;--i) s.complete(w.start-random()%400000,sampled+700,0,false,60,DexcomFailure(random()%3));
-   s.complete(w.start,sampled+15,sampled,true,60);
+   uint32_t t=w.start-3000000;
+   for(int i=random()%6;i>0;--i,t+=60000) s.complete(t,0,0,false,60,false,random()%2);
+   s.complete(w.start-1000,epoch,epoch-20,true,60);
   }
-  const uint32_t age=600+random()%600;
-  const auto now=counted_at(w,s,false,age),old=counted_at(w,s,true,age);
-  for(size_t n=0;n<10;++n) assert(now[n]>=old[n]);
-  // Nor much later while one cause lasts and requests take a few seconds.
-  if(only<3 && steady && hold<4 && w.forced.empty() && !w.offlineTo) {
-   assert(now[4]-old[4]<=300 && now[9]-old[9]<=600);
-  }
+  const auto with=counted_at(w,s,true),without=counted_at(w,s,false);
+  if(w.hold<=30) assert(with==without);
+  else for(size_t n=0;n<10;++n) assert(with[n]>=without[n] && (offline || with[n]-without[n]<=w.hold-30));
  }
- // A stalled attempt is not repeated every minute.
- s={};assert(s.complete(0,epoch,0,false,60,unreachable,30000)==60);
- assert(s.complete(60000,epoch,0,false,60,unreachable,30001)==120);
- // Learn slow publishing from the next sample in sequence, and forget it again.
- s={};s.complete(0,epoch,epoch,true,60);
- s.complete(0,epoch+315,epoch,true,60);s.complete(0,epoch+345,epoch,true,60);
- s.complete(0,epoch+407,epoch+300,true,60);assert(s.sampleDelay==107);
- for(uint32_t age=1;age<=7200;++age) {
-  DexcomSchedule gap=s;gap.failures=2;
-  const uint32_t wait=gap.complete(0,epoch+300+age,epoch,false,60,noReading),phase=(age+wait)%300;
-  assert(wait>=15 && wait<315 && phase>=107 && phase<=122);
- }
- s.complete(0,epoch+615,epoch+600,true,60);assert(s.sampleDelay==45);
- // Neither an outage nor a poll held up by lost Wi-Fi changes what was learned.
- for(uint32_t learned:{45U,107U}) for(bool outage:{true,false}) for(uint32_t late:{16U,60U,240U}) {
-  DexcomSchedule flap;const uint32_t next=epoch+300;
-  flap.complete(0,next+15,epoch,true,60);assert(flap.late==1 && flap.deadline==30000);
-  flap.sampleDelay=learned;
-  if(outage) flap.complete(30000,next+45,0,false,60,unreachable);
-  flap.complete(flap.deadline+(outage ? 0:late*1000),next+45+late,next,true,60);
-  assert(flap.sampleDelay==learned && !flap.failures);
- }
- // A sample found after a missing one says nothing about publishing.
- s.complete(0,epoch+915,epoch+600,true,60);
- s.complete(0,epoch+1300,epoch+1200,true,60);assert(s.sampleDelay==45);
- // A replacement sensor on another rhythm moves the alignment.
- s={};s.complete(0,epoch,epoch,true,60);s.complete(0,epoch+1000,epoch,false,60,noReading);
- assert(s.complete(0,epoch+1150,epoch+1130,true,60)==295);
- s.failures=2;
- const uint32_t moved=(1800+s.complete(0,epoch+1800,epoch,false,60,noReading)-1130)%300;
- assert(moved>=45 && moved<=60);
 
  assert(management_interval(120)==300);
  assert(management_interval(450)==450);

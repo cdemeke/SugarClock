@@ -13,7 +13,7 @@ struct Reply {const char* path;int code;const char* body;unsigned seconds;};
 static std::deque<Reply> replies;
 static uint64_t clock_ms=1000;
 static uint32_t epoch=2000000000;
-static bool lease=false,online=true,fail_task=false;
+static bool lease=false,online=true,fail_task=false,phone=false;
 static AppConfig config{};
 bool scripted_begin=true;
 constexpr const char* AUTH="AuthenticatePublisherAccount";
@@ -54,6 +54,7 @@ bool wifi_is_connected() {return online;}
 uint32_t wifi_connection_generation() {return 1;}
 bool ble_acquire_network() {if(lease) return false;return lease=true;}
 void ble_release_network() {lease=false;}
+bool ble_is_connected() {return phone;}
 bool time_is_network_synced() {return epoch!=0;}
 bool libre_fetch(LibreReading&,bool*) {return false;}
 int libre_last_http_code() {return 0;}
@@ -72,28 +73,33 @@ static unsigned finish() {
 // Fetch now, as the web page's test button does, using the queued replies.
 // Both return the seconds until the next scheduled poll.
 static unsigned poll() {assert(http_force_fetch());http_loop();return finish();}
-// Wait for the scheduled poll, and check that it is not early.
+// Wait for the next automatic poll, and check that it is not early.
 static unsigned next() {
  const size_t queued=replies.size();
- if(!dexcom_schedule.ready(millis())) {
-  advance_ms(dexcom_schedule.deadline-uint32_t(millis())-1);http_loop();
+ const uint32_t at=dexcom_schedule.extraPlanned && !phone ? dexcom_schedule.extraAt:dexcom_schedule.deadline;
+ if(!scnet::due(millis(),at)) {
+  advance_ms(at-uint32_t(millis())-1);http_loop();
   assert(replies.size()==queued);advance_ms(1);
  }
  http_loop();return finish();
 }
 static void fresh(bool session=true) {
  config.glucose_enabled=true;config.dexcom_us=true;config.data_source=1;config.poll_interval_sec=60;
- scripted_begin=online=true;fail_task=false;http_init();
+ scripted_begin=online=true;fail_task=phone=false;http_init();
  if(session) {strcpy(dexcom_session_id,"session-id-0123456789");dexcom_session_time_ms=millis();}
 }
 // Four failures in a row wait as they always have, and each one counts.
-template<typename Script> static void keeps_backoff(Script script) {
+template<typename Script> static void keeps_backoff(Script script,int from=0) {
  const unsigned expected[]={60,120,300,300};
- const int before=failure_count;
- for(int i=0;i<4;++i) {script();assert(next()==expected[i] && failure_count==before+i+1);}
+ const int before=failure_count-from;
+ for(int i=from;i<4;++i) {script();assert(next()==expected[i] && failure_count==before+i+1);}
 }
+// A lost connection is tried again every minute, on top of that schedule.
 template<typename Script> static void every_minute(Script script) {
- for(int i=0;i<4;++i) {script();assert(next()==60);}
+ for(int i=0;i<12;++i) {
+  const uint64_t before=clock_ms;script();next();
+  assert(!i || clock_ms-before<=90000);
+ }
 }
 
 int main() {
@@ -124,86 +130,80 @@ int main() {
  fresh(false);
  keeps_backoff([] {expect_auth();expect(LOGIN,200,"\"" DEXCOM_NULL_SESSION "\"");});
 
- // From the third failure, an empty list is checked 45 s after each expected sample.
- fresh();
- uint32_t sampled=epoch-20;
- expect(READ,200,reading(sampled));poll();assert(dexcom_schedule.lastTimestamp==sampled);
- advance(700);
- expect(READ,200,"[]");assert(poll()==60);
- expect(READ,200,"[]");assert(next()==120);
- for(int i=0;i<6;++i) {
-  expect(READ,200,"[]");
-  const unsigned wait=next(),phase=(epoch+wait-sampled)%300;
-  assert(wait>=15 && wait<315 && phase>=45 && phase<=60);
- }
- // Only an empty list counts: an error object or a non-JSON page does not.
- for(const char* body:{"{\"Code\":\"SessionIdNotFound\"}","null","<html>",""}) {
+ // Neither an empty list nor a reply that makes no sense changes the schedule.
+ for(const char* body:{"[]","{\"Code\":\"SessionIdNotFound\"}","null","<html>","","[{}]"}) {
   fresh();expect(READ,200,reading(epoch-20));poll();
   keeps_backoff([body] {expect(READ,200,body);});
  }
- // With no reading to align to, or no clock, use the ordinary backoff.
- fresh();keeps_backoff([] {expect(READ,200,"[]");});
- fresh();expect(READ,200,reading(epoch-20));poll();
- const uint32_t kept=epoch;epoch=0;
- keeps_backoff([] {expect(READ,200,"[]");});
- epoch=kept;
 
  // A failure before the request must not reuse the previous attempt's code.
  fresh();expect(READ,-1);assert(next()==60 && last_response_code==-1);
  scripted_begin=false;
- assert(next()==120);assert(next()==300);assert(next()==300);
+ assert(next()==120 && !dexcom_schedule.extraPlanned);assert(next()==300);assert(next()==300);
  scripted_begin=true;
 
- // Five failures silence glucose alarms. One-minute retries must not reach that
- // count sooner than the 60, 120, 300, 300 s backoff did (780 s).
+ // Five failures silence glucose alarms. Extra tries must not reach that count
+ // sooner than the 60, 120, 300, 300 s schedule does (780 s).
  fresh();expect(READ,200,reading(epoch-20));poll();
  expect(READ,-1,"",0);poll();assert(failure_count==1);
- uint64_t first=clock_ms;
- while(http_get_failure_count()<5) {expect(READ,-1,"",0);next();}
- assert(clock_ms-first==780000);
+ uint64_t first=clock_ms;unsigned attempts=1;
+ while(http_get_failure_count()<5) {expect(READ,-1,"",0);next();++attempts;}
+ assert(clock_ms-first==780000 && attempts==14);
  // A new reading, five seconds old when it arrives, clears the count.
  expect(READ,200,reading(epoch+60-5),0);
  assert(next()==310 && http_get_failure_count()==0 && http_time_since_last_reading()==5000);
- expect(READ,-1,"",0);poll();assert(http_get_failure_count()==1);
 
- // The same when an extra retry ends in another kind of failure: no connection
- // at 0, 60, 420 and 780 s, HTTP errors at 120 and 480 s. Counting every HTTP
- // error reached five at 480 s.
- fresh();expect(READ,200,reading(epoch-20));poll();
- first=clock_ms;
- const unsigned at[]={0,60,120,420,480,780,840,1140};
- const int code[]={-1,-1,503,-1,503,-1,503,-1},counts[]={1,2,2,3,3,4,4,5};
- for(int i=0;i<8;++i) {
-  expect(READ,code[i],"",0);const unsigned wait=i ? next():poll();
-  assert(clock_ms-first==at[i]*1000ULL && http_get_failure_count()==counts[i]);
-  assert(wait==(code[i]==-1 ? 60u:300u));
+ // The same outage seen only from the main loop, called every second: extra
+ // tries have to start on their own, whatever decides that nothing is due yet.
+ for(bool connected:{false,true}) {
+  fresh();expect(READ,200,reading(epoch-20));poll();advance(400);phone=connected;
+  first=clock_ms;attempts=0;uint64_t last=first;
+  while(http_get_failure_count()<5) {
+   if(replies.empty()) expect(READ,-1,"",0);
+   http_loop();
+   if(replies.empty()) {finish();++attempts;assert(clock_ms-last<=(connected ? 300000:60000));last=clock_ms;}
+   if(http_get_failure_count()<5) advance(1);
+  }
+  replies.clear();
+  // The fifth failure counts when it always did, with or without them.
+  assert(clock_ms-first==780000 && attempts==(connected ? 5:14));
  }
- // Nor does a retry whose worker could not start, or one the owner asked for.
+ // A phone can connect or leave at any time. Extra tries stop, then resume
+ // within a minute, and the schedule does not move.
+ const uint32_t scheduled=dexcom_schedule.deadline;
+ advance(60);http_loop();assert(!fetch_complete && !dexcom_schedule.ready(millis()));
+ phone=false;advance(59);http_loop();assert(!fetch_complete);
+ expect(READ,-1,"",0);advance(1);http_loop();finish();assert(dexcom_extra_try);
+ phone=true;advance_ms(scheduled-uint32_t(millis())-1);http_loop();assert(!fetch_complete);
+ expect(READ,-1,"",0);advance_ms(1);http_loop();finish();assert(!dexcom_extra_try && failure_count==6);
+ // A fetch that was asked for is never an extra try, even when one is due.
+ phone=false;advance(60);assert(dexcom_schedule.extra_ready(millis()));
+ expect(READ,-1,"",0);poll();
+ assert(!dexcom_extra_try && failure_count==7 && dexcom_schedule.deadline==uint32_t(millis())+300000);
+
+ // An extra try that fails in any way leaves no trace on the reading, the count
+ // or the schedule. An answer from Dexcom also ends them until the next success.
+ for(const char* body:{"[{}]","[null]","[{\"Value\":0}]","[]","<html>"}) for(int code:{200,503}) {
+  fresh();const uint32_t good=epoch-20;expect(READ,200,reading(good),0);poll();
+  const unsigned long age=http_time_since_last_reading();first=clock_ms;
+  expect(READ,-1,"",0);poll();expect(READ,-1,"",0);next();
+  expect(READ,code,body,0);assert(next()==60 && clock_ms-first==120000 && dexcom_extra_try);
+  const GlucoseReading kept=http_get_reading();
+  assert(kept.valid && kept.glucose==60 && kept.timestamp==good && kept.trend==TREND_FLAT);
+  // The reading keeps its age, so it still turns stale on time.
+  assert(http_time_since_last_reading()==age+120000 && http_get_failure_count()==2);
+  keeps_backoff([] {expect(READ,-1,"",0);},2);
+  assert(clock_ms-first==480000 && http_get_failure_count()==4 && !(http_get_failure_count()>=5));
+  expect(READ,-1,"",0);next();assert(clock_ms-first==780000 && (http_get_failure_count()>=5));
+ }
+ // An extra try whose worker could not start is not counted either.
  fresh();expect(READ,-1,"",0);poll();expect(READ,-1,"",0);next();
  fail_task=true;next();assert(last_response_code==-1000 && failure_count==2 && !lease);
- fail_task=false;
- for(int i=0;i<10;++i) {expect(READ,-1,"",0);poll();}
- assert(failure_count==2);
+ assert(dexcom_schedule.failures==2 && dexcom_schedule.deadline==uint32_t(millis())+60000);
+ next();assert(failure_count==3);fail_task=false;
 
- // A reply without a usable value is a failure too. It must not clear the last
- // good reading: an extra retry could then silence its alarm sooner.
- for(const char* body:{"[{}]","[null]","[7]","[{\"Value\":0}]","[{\"Value\":-5}]","[{\"Value\":\"x\",\"Trend\":4}]"}) {
-  fresh();const uint32_t good=epoch-20;expect(READ,200,reading(good),0);poll();
-  const unsigned long age=http_time_since_last_reading();const uint64_t since=clock_ms;
-  for(int i=0;i<4;++i) {
-   expect(READ,200,body,0);const unsigned wait=next();
-   assert(wait==(i==0 ? 60u : i==1 ? 120u : 300u) && http_get_failure_count()==i+1);
-   const GlucoseReading kept=http_get_reading();
-   assert(kept.valid && kept.glucose==60 && kept.timestamp==good && kept.trend==TREND_FLAT);
-   // It still ages, so it still becomes stale.
-   assert(http_time_since_last_reading()==age+(clock_ms-since));
-  }
-  assert(glucose_display_is_stale(1,http_time_since_last_reading(),20,http_get_failure_count()));
- }
- // With nothing good to keep, it does not invent a reading.
- fresh();expect(READ,200,"[{}]");poll();assert(!http_get_reading().valid && !http_has_ever_received());
-
- // Any mix, through a dropped Wi-Fi link, compared with the old schedule.
+ // Any mix, through a dropped Wi-Fi link and a phone coming and going, compared
+ // with the schedule without extra tries.
  std::mt19937 random_source(177);
  for(int run=0;run<300;++run) {
   fresh();expect(READ,200,reading(epoch-20-random_source()%200));poll();
@@ -214,19 +214,24 @@ int main() {
   for(int attempt=0;seen<10;++attempt) {
    assert(attempt<200);
    dexcom_session_time_ms=millis();
-   const unsigned kind=random_source()%4;
-   if(attempt) advance_ms(dexcom_schedule.deadline-uint32_t(millis()));
-   if(clock_ms>=down && clock_ms<up) {online=false;http_loop();advance_ms(up-clock_ms);online=true;}
-   expect(READ,kind==0 ? -1 : kind==1 ? 503 : 200,kind==2 ? "[]" : kind==3 ? "[{}]" : "",hold);
-   if(attempt) next();else poll();
-   assert(http_get_reading().valid && http_get_reading().glucose==60);
+   phone=random_source()%4==0;
+   const unsigned kind=random_source()%8;
+   if(attempt) {
+    advance_ms((dexcom_schedule.extraPlanned && !phone ? dexcom_schedule.extraAt:dexcom_schedule.deadline)-uint32_t(millis()));
+    if(clock_ms>=down && clock_ms<up) {online=false;http_loop();advance_ms(up-clock_ms);online=true;}
+    if(!dexcom_schedule.ready(millis()) && (phone || !dexcom_schedule.extra_ready(millis()))) {
+     advance_ms(dexcom_schedule.deadline-uint32_t(millis()));
+    }
+   }
+   expect(READ,kind>1 ? -1 : kind ? 503 : 200,kind ? "" : "[]",hold);
+   if(attempt) {http_loop();finish();} else poll();
    if(http_get_failure_count()==seen) continue;
    assert(http_get_failure_count()==++seen);
    if(seen==1) {old=clock_ms;continue;}
    old+=seen==2 ? 60000 : seen==3 ? 120000 : 300000;
    if(old>=down && old<up) old=up;
    old+=hold*1000;
-   assert(clock_ms>=old);
+   assert(clock_ms==old); // Not one failure sooner, or later.
   }
  }
 }

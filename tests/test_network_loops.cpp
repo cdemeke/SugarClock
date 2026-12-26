@@ -41,6 +41,8 @@ unsigned acquisitions=0,glucoseTasks=0,fleetTasks=0;
 bool ble_acquire_network() {if(lease)return false;lease=true;++acquisitions;return true;}
 void ble_release_network() {lease=false;}
 bool ble_network_batch_window() {return pausedWindow && !lease;}
+bool ble_is_connected() {return false;}
+bool dexcom_extra_try=false;
 void fetch_worker(void*) {}
 void fleet_worker(void*) {}
 FleetManualIntent manual_intent;
