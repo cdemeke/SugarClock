@@ -7,8 +7,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class NetcheckTests(unittest.TestCase):
+    def test_ntp_socket_loopback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = str(pathlib.Path(tmp) / "ntp_socket")
+            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-Iinclude", "tests/test_ntp_socket.cpp", "-o", exe],
+                           cwd=ROOT, check=True)
+            subprocess.run([exe], check=True, timeout=10)
+
     def test_production_reachability_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "ntp_socket.h").touch()
             # The host harness supplies these transports before including all of net_check.cpp.
             (pathlib.Path(tmp) / "lwip").mkdir()
             for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h", "esp_heap_caps.h",

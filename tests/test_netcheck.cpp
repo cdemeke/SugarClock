@@ -138,7 +138,7 @@ struct WiFiClientSecure {
     }
     void stop() {}
 };
-struct WiFiUDP {
+struct NtpSocket {
     bool begin(int port) {
         assert(!inWorker && !udp.open && port == 0);
         udp.open = true; // Even failed setup may need cleanup.
@@ -149,23 +149,22 @@ struct WiFiUDP {
         assert(udp.open && port == 123 && address.value == 0x04030201);
         return udp.failure != Failure::Packet;
     }
-    size_t write(const uint8_t* packet, size_t size) {
-        assert(udp.open && size == 48 && packet[0] == 0x23);
-        return udp.failure == Failure::Write ? size - 1 : size;
+    bool sendRequest(IPAddress address, int port, const uint8_t (&packet)[48]) {
+        assert(packet[0] == 0x23);
+        if (begin(0) && beginPacket(address, port) && udp.failure != Failure::Write) {
+            ++udp.sends;
+            if (udp.failure != Failure::Send) return true;
+        }
+        stop();
+        return false;
     }
-    bool endPacket() {
+    int receive() {
         assert(udp.open);
-        ++udp.sends;
-        return udp.failure != Failure::Send;
-    }
-    int parsePacket() {
-        assert(udp.open && !udp.unread);
         ++udp.polls;
         if (udp.invalidateOnReceive) netcheck_configuration_changed();
-        udp.unread = udp.replySize > 0;
+        udp.unread = false;
         return udp.replySize;
     }
-    void flush() {assert(udp.unread); udp.unread = false;}
     void stop() {
         assert(udp.open);
         ++udp.stops;
@@ -428,6 +427,7 @@ void test_udp_timing() {
     assert(netcheck_ntp() == NC_OK && udp.stops == 2 && !netcheck_has_problem());
 
     prepare_ntp();
+    udp.unread = true;
     udp.replySize = 12;
     run_pass();
     assert(udp.open && !udp.unread && netcheck_ntp() == NC_UNKNOWN);
