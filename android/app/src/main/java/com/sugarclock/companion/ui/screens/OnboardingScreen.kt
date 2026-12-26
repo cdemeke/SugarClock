@@ -218,6 +218,7 @@ fun OnboardingScreen(
     var wifiPassword by remember { mutableStateOf("") }
     var wifiIdentity by rememberSaveable { mutableStateOf("") }
     var wifiEnterprise by rememberSaveable { mutableStateOf(false) }
+    var joinJob by remember { mutableStateOf<Job?>(null) }
     var joiningWiFi by remember { mutableStateOf(false) }
     var wifiError by rememberSaveable { mutableStateOf("") }
 
@@ -287,6 +288,7 @@ fun OnboardingScreen(
     }
 
     fun goBack() {
+        joinJob?.cancel()
         stopAlarmPreview()
         stopBackgroundSourceSync()
         if (history.isNotEmpty()) {
@@ -687,7 +689,7 @@ fun OnboardingScreen(
 
     suspend fun joinSelectedWiFi() {
         val targetSsid = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
-        if (targetSsid.isEmpty()) return
+        if (targetSsid.isEmpty() || joiningWiFi || !coordinator.state.value.canSend) return
         joiningWiFi = true
         wifiError = ""
         try {
@@ -704,16 +706,17 @@ fun OnboardingScreen(
             if (wifiPassword.isNotEmpty()) patch[pwKey] = wifiPassword
             else if (!savedPw) patch[pwKey] = null
 
-            coordinator.command("wifi.trial", mapOf("patch" to patch))
-            val msg = coordinator.state.value.message
-            if (msg.isNotEmpty() && !msg.startsWith("Request queued") && !msg.startsWith("Request applied")) {
-                wifiError = msg
+            val attempt = coordinator.startWiFiTrial(patch)
+            if (attempt == null) {
+                wifiError = coordinator.state.value.message
                 return
             }
             var sawInProgress = false
             repeat(16) {
                 delay(1_500)
+                if (!coordinator.isCurrentTrial(attempt)) return
                 if (runCatching { coordinator.refresh() }.isFailure) return@repeat
+                if (!coordinator.isCurrentTrial(attempt)) return
                 val cur = coordinator.state.value
                 val trial = ((cur.status["trial"] as? String) ?: "").lowercase()
                 if (trial.startsWith("failed")) {
@@ -730,9 +733,9 @@ fun OnboardingScreen(
                 val confirmed = ((trial == "connected" || trial == "succeeded") && activeSsid == targetSsid) ||
                     (trial == "idle" && connected && activeSsid == targetSsid && (!savedSame || sawInProgress))
                 if (confirmed) {
+                    if (!coordinator.tryUpgradeToLocalWiFi(attempt)) return
                     wifiPassword = ""
                     selectedSSID = targetSsid
-                    coordinator.tryUpgradeToLocalWiFi()
                     showWiFiPasswordSheet = false
                     showToast("Joined $targetSsid")
                     go(OnboardingStep.SOURCE)
@@ -743,6 +746,10 @@ fun OnboardingScreen(
         } finally {
             joiningWiFi = false
         }
+    }
+
+    fun startJoin() {
+        if (joinJob?.isActive != true) joinJob = scope.launch { joinSelectedWiFi() }
     }
 
     suspend fun addSelectedLocalClock() {
@@ -939,7 +946,7 @@ fun OnboardingScreen(
                                     wifiError = ""
                                     showWiFiPasswordSheet = true
                                 } else {
-                                    scope.launch { joinSelectedWiFi() }
+                                    startJoin()
                                 }
                             },
                         )
@@ -1301,6 +1308,7 @@ fun OnboardingScreen(
                                     selected = !chooseOtherNetwork && selectedSSID == net.ssid,
                                     trailingLock = !net.open,
                                     onClick = {
+                                        joinJob?.cancel()
                                         chooseOtherNetwork = false
                                         selectedSSID = net.ssid
                                         selectedNetworkOpen = net.open
@@ -1315,6 +1323,7 @@ fun OnboardingScreen(
                                 title = "Other network",
                                 selected = chooseOtherNetwork,
                                 onClick = {
+                                    joinJob?.cancel()
                                     chooseOtherNetwork = true
                                     wifiError = ""
                                 },
@@ -1638,7 +1647,10 @@ fun OnboardingScreen(
                 )
                 if (chooseOtherNetwork) {
                     Text("Type its name and password.", fontSize = 15.sp, color = palette.secondary)
-                    SugarTextField(manualSSID, { manualSSID = it }, "Network name")
+                    SugarTextField(manualSSID, {
+                        joinJob?.cancel()
+                        manualSSID = it
+                    }, "Network name")
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1661,7 +1673,7 @@ fun OnboardingScreen(
                     text = if (joiningWiFi) "Joining…" else "Join network",
                     loading = joiningWiFi,
                     enabled = !joiningWiFi && (!chooseOtherNetwork || manualSSID.trim().isNotEmpty()),
-                    onClick = { scope.launch { joinSelectedWiFi() } },
+                    onClick = { startJoin() },
                 )
             }
         }
