@@ -256,14 +256,16 @@ int main() {
     };
     submit({0, 1, 0}, true);
     assert(FastLED.last[255].g == 128);
-    submit({0, 1, 0}, true); // One repeat of the corrected output.
+    submit({0, 1, 0}, true); // First repeat of the corrected output.
     assert(!display_request_frame().ready);
     submit({0, 1, 0}, false);
     assert(display_request_frame().ready);
     display_copy_frame(published);
     constexpr int green = 7 * MATRIX_WIDTH * 3 + 1; // LED 255 is logical (0, 7).
     assert(published.rgb[green] == 1);
-    fake_ms += 250;
+    fake_ms += 50;
+    submit({0, 1, 0}, true); // Delayed repeat.
+    fake_ms += 200;
     submit({0, 2, 0}, false);
     display_copy_frame(low_frame);
     assert(low_frame.sequence == published.sequence + 1);

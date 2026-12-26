@@ -27,8 +27,8 @@ static void frame(char expected, bool transfer=true) {
 }
 int main() {
  display_init();
- // PAIR changes at 0, repeats at 1, then refreshes every 600 ms.
- for(now=0;now<4000;++now) frame('P',now==0 || now%600==1);
+ // PAIR repeats at 1 and 26. The extra attempt leaves the 601 ms refresh intact.
+ for(now=0;now<4000;++now) frame('P',now==0 || now==26 || now%600==1);
  frame('P',false);
  assert(display_get_brightness()==40);
  suspended=true;enabled=false;frame('W');enabled=true;suspended=false;

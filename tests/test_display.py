@@ -17,21 +17,24 @@ class DisplayFrameTests(unittest.TestCase):
             subprocess.run(['c++', '-std=c++17', '-O2', '-I' + tmp, '-Itests',
                             '-Itests/engine_stubs', '-Itests/display_stubs', '-Iinclude',
                             'tests/test_display_transfers.cpp', 'src/weather_render.cpp',
-                            'src/glucose_render.cpp', 'src/display.cpp', '-o', exe],
+                            'src/glucose_render.cpp', 'src/display.cpp', 'src/alarm_pattern.cpp',
+                            '-o', exe],
                            cwd=ROOT, check=True)
             # Baseline 72a761a sent 1,200 frames in each simulated minute.
             # Each row is (transfers, changes in RGB or brightness, first change in ms).
             for mode, expected in {
-                'glucose': (100, 0, 0),
-                'time': (181, 60, 800),
-                'drop': (162, 48, 10100),
-                'low': (102, 1, 10050),
-                'lost-low': (102, 1, 10100),  # Recover on the next 50 ms render.
+                'glucose': (101, 0, 0),
+                'time': (242, 60, 800),
+                'drop': (188, 48, 10100),
+                'low': (104, 1, 10050),
+                'lost-low': (104, 1, 10100),
+                'lost-low-twice': (104, 1, 10150),
                 'changing': (1200, 1199, 100),
             }.items():
                 with self.subTest(mode=mode):
                     result = subprocess.check_output([exe, mode], cwd=ROOT)
                     self.assertEqual(tuple(map(int, result.split())), expected)
+            subprocess.run([exe, 'lost-flash'], cwd=ROOT, check=True)
 
     def test_actual_display_frame_submission(self):
         with tempfile.TemporaryDirectory() as tmp:

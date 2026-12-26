@@ -59,7 +59,8 @@ void buzzer_beep(int, int, int) {}
 static AlarmKind buzzer_alarm = ALARM_NONE;
 void buzzer_set_alarm(AlarmKind kind, uint16_t, AlarmStyle) { buzzer_alarm = kind; }
 AlarmKind buzzer_active_alarm() { return buzzer_alarm; }
-bool buzzer_alarm_output_on() { return false; }
+static bool alarm_output_on = false;
+bool buzzer_alarm_output_on() { return alarm_output_on; }
 bool buzzer_test_active() { return false; }
 void buzzer_test_stop() {}
 uint16_t buzzer_sweep_hz() { return 0; }

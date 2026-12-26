@@ -45,8 +45,8 @@ int main() {
  display_set_transition_level(128);
  submit(true, 20);
  display_set_transition_level(127);
- submit(true, 20); // Repeat the change once.
- submit(false, 20); // Same rounded output.
+ submit(true, 20); // First repeat.
+ submit(false, 20); // Same rounded output, too soon for the extra attempt.
  display_set_transition_level(0);
  submit(true, 0);
  display_set_transition_level(255);
@@ -76,14 +76,19 @@ int main() {
  submit(true, 200);
  submit(false, 200);
 
- // Lose both the change and its repeat. The periodic refresh still works
- // across millis() wrap and doesn't start another series of repeats.
- FastLED.drops_remaining = 2;
+ // Lose all three attempts. The delayed retry must not push back the periodic
+ // refresh, even across millis() wrap, or start another series of repeats.
+ FastLED.drops_remaining = 3;
  display_set_brightness(40);
  now = UINT32_MAX - 549;
  submit(true, 200);
  now = UINT32_MAX - 499;
  submit(true, 200);
+ now += 24;
+ submit(false, 200);
+ ++now;
+ submit(true, 200);
+ assert(FastLED.drops_remaining == 0);
  now = 99;
  submit(false, 200);
  now = 100;
