@@ -14,28 +14,32 @@
 #define DS1307_ADDR 0x68
 
 #define NTP_RESYNC_INTERVAL_MS (6UL * 60 * 60 * 1000)  // 6 hours
-#define NTP_RETRY_INTERVAL_MS  (60UL * 1000)           // 60 seconds after failed sync
+#define NTP_RETRY_INTERVAL_MS  (60UL * 1000)           // between attempt starts
+#define NTP_TIMEOUT_MS         5000UL
+#define NTP_POLL_MS            50UL
+static constexpr time_t MIN_VALID_EPOCH = 1600000000;
 
-static bool ntp_synced = false;
-// Set only by the SNTP client when network time actually arrives. ntp_synced
-// above also turns true when getLocalTime() succeeds on RTC-seeded time.
-static volatile bool sntp_time_received = false;
+enum class NtpState { Idle, Waiting, Backoff, Ready };
+static NtpState ntp_state = NtpState::Idle;
+static uint32_t ntp_since_ms = 0;
+static uint32_t last_ntp_poll_ms = 0;
+
+// Publish trust and the pending clock correction together. The loop may
+// coalesce callbacks because it reads the latest clock, never the SDK pointer.
+enum class SntpUpdate : uint32_t { None, Pending, Seen };
+static std::atomic<SntpUpdate> sntp_update{SntpUpdate::None};
 
 static void on_sntp_time_sync(struct timeval* tv) {
-    (void)tv;
-    sntp_time_received = true;
+    if (tv && tv->tv_sec >= MIN_VALID_EPOCH) sntp_update.store(SntpUpdate::Pending);
 }
 static bool rtc_available = false;
 static std::atomic<bool> rtc_timezone_update_pending{false};
-static unsigned long last_ntp_sync_ms = 0;
-static unsigned long last_ntp_attempt_ms = 0;
 static unsigned long boot_millis = 0;
 
 static bool get_valid_local_time(struct tm* out) {
     time_t now = time(nullptr);
-    if (now < 1600000000) return false;
-    localtime_r(&now, out);
-    return true;
+    if (now < MIN_VALID_EPOCH) return false;
+    return localtime_r(&now, out) != nullptr;
 }
 
 // BCD conversion helpers
@@ -54,10 +58,7 @@ static bool rtc_detect() {
 }
 
 // Write current system time to DS1307
-static void rtc_write_time() {
-    struct tm timeinfo;
-    if (!getLocalTime(&timeinfo, 100)) return;
-
+static void rtc_write_time(const struct tm& timeinfo) {
     Wire.beginTransmission(DS1307_ADDR);
     Wire.write(0x00); // register 0
     Wire.write(dec_to_bcd(timeinfo.tm_sec));
@@ -99,35 +100,13 @@ static bool rtc_read_time() {
     t.tm_isdst = -1;
 
     time_t epoch = mktime(&t);
-    if (epoch < 1600000000) return false; // sanity check
+    if (epoch < MIN_VALID_EPOCH) return false;
 
     struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     settimeofday(&tv, NULL);
 
     Serial.printf("[TIME] Read from RTC: %02d:%02d:%02d\n", hour, min, sec);
     return true;
-}
-
-static void ntp_sync() {
-    AppConfig& cfg = config_get();
-    last_ntp_attempt_ms = millis();
-
-    configTzTime(cfg.timezone, "pool.ntp.org", "time.nist.gov", "time.google.com");
-
-    struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 5000)) {
-        ntp_synced = true;
-        last_ntp_sync_ms = millis();
-        Serial.printf("[TIME] NTP synced: %02d:%02d:%02d\n",
-                      timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
-
-        // Write to RTC if available
-        if (rtc_available) {
-            rtc_write_time();
-        }
-    } else {
-        Serial.println("[TIME] NTP sync failed");
-    }
 }
 
 void time_apply_timezone() {
@@ -165,35 +144,60 @@ void time_init() {
         Serial.println("[TIME] No RTC detected");
     }
 
-    // Try NTP if WiFi is connected
-    if (wifi_is_connected()) {
-        ntp_sync();
-    }
+    time_loop();
 }
 
 void time_loop() {
-    if (rtc_timezone_update_pending.exchange(false)) rtc_write_time();
-
-    // Try NTP sync if not yet synced and WiFi just became available (with retry backoff)
-    if (!ntp_synced && wifi_is_connected() &&
-        (last_ntp_attempt_ms == 0 || millis() - last_ntp_attempt_ms >= NTP_RETRY_INTERVAL_MS)) {
-        ntp_sync();
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - ntp_since_ms;
+    if ((ntp_state == NtpState::Ready && elapsed >= NTP_RESYNC_INTERVAL_MS) ||
+        (ntp_state == NtpState::Backoff && elapsed >= NTP_RETRY_INTERVAL_MS)) {
+        ntp_state = NtpState::Idle;
     }
 
-    // Periodic NTP resync
-    if (ntp_synced && wifi_is_connected() &&
-        (millis() - last_ntp_sync_ms > NTP_RESYNC_INTERVAL_MS)) {
-        Serial.println("[TIME] NTP resync");
-        ntp_sync();
+    bool check_time = false;
+    // A reply can arrive during backoff, even on the pass that would restart
+    // the SNTP client. Let that reply satisfy the retry first.
+    if (ntp_state == NtpState::Idle && wifi_is_connected() &&
+        sntp_update.load() != SntpUpdate::Pending) {
+        ntp_since_ms = now;
+        ntp_state = NtpState::Waiting;
+        configTzTime(config_get().timezone, "pool.ntp.org", "time.nist.gov", "time.google.com");
+        check_time = true;  // An RTC seed can satisfy the wait immediately.
+    } else if (ntp_state == NtpState::Waiting &&
+               (now - last_ntp_poll_ms >= NTP_POLL_MS || elapsed >= NTP_TIMEOUT_MS)) {
+        check_time = true;
+    }
+
+    // SNTP can correct an RTC seed or deliver a late response after timeout.
+    // Service both kinds of RTC update on the loop task, even after WiFi drops.
+    auto pending = SntpUpdate::Pending;
+    const bool received = sntp_update.compare_exchange_strong(pending, SntpUpdate::Seen);
+    const bool timezone_changed = rtc_timezone_update_pending.exchange(false);
+    if (!check_time && !received && !timezone_changed) return;
+
+    last_ntp_poll_ms = now;
+    struct tm timeinfo;
+    if (get_valid_local_time(&timeinfo)) {
+        if (ntp_state == NtpState::Waiting || (received && ntp_state != NtpState::Ready)) {
+            ntp_state = NtpState::Ready;
+            ntp_since_ms = now;
+            Serial.printf("[TIME] Clock ready: %02d:%02d:%02d\n",
+                          timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+        }
+        if (rtc_available) rtc_write_time(timeinfo);
+    } else if (ntp_state == NtpState::Waiting && now - ntp_since_ms >= NTP_TIMEOUT_MS) {
+        ntp_state = NtpState::Backoff;
+        Serial.println("[TIME] NTP sync failed");
     }
 }
 
 bool time_is_network_synced() {
-    return sntp_time_received;
+    return sntp_update.load() != SntpUpdate::None && time_is_available();
 }
 
 bool time_is_available() {
-    return time(nullptr) >= 1600000000;
+    return time(nullptr) >= MIN_VALID_EPOCH;
 }
 
 int time_get_hour() {

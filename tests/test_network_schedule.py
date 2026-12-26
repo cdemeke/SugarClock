@@ -10,6 +10,8 @@ class NetworkScheduleTests(unittest.TestCase):
     def test_production_schedulers(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = (ROOT / "src/http_client.cpp").read_text()
+            (pathlib.Path(tmp) / "libre_poll.inc").write_text(
+                source[source.index("static bool libre_fetch_glucose()"):source.index("static void generic_fetch()")])
             (pathlib.Path(tmp) / "http_loop.inc").write_text(
                 source[source.index("void http_loop()"):source.index("GlucoseReading http_get_reading()")])
             source = (ROOT / "src/fleet_manager.cpp").read_text()

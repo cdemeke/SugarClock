@@ -21,6 +21,7 @@ unsigned long millis() {return 1000;}
 struct AppConfig {bool glucose_enabled=true;int data_source=0,poll_interval_sec=60;} cfg;
 AppConfig config_snapshot() {return cfg;}
 bool wifi_is_connected() {return false;}
+bool time_is_network_synced() {return false;}
 bool config_has_server() {return true;}
 bool ble_acquire_network() {return false;}
 void ble_release_network() {}

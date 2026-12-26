@@ -21,6 +21,8 @@ bool wifi_is_connected() {return online;}
 bool config_has_server() {return server;}
 bool wifi_is_ap_mode() {return false;}
 bool time_is_available() {return trustedTime;}
+bool networkTime=false;
+bool time_is_network_synced() {return networkTime;}
 bool ota_is_busy() {return otaBusy;}
 std::atomic<bool> fetch_running{false},fetch_complete{false},force_requested{false};
 std::atomic<bool> configuration_changed{false},http_paused{false},worker_running{false};
@@ -57,6 +59,16 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
 struct {template<class... T> void printf(const char*,T...) {} void println(const char*) {}} Serial;
 #include "http_loop.inc"
 #include "fleet_loop.inc"
+#include "http_client.h"
+#include "libre_client.h"
+GlucoseReading current_reading{};
+bool ever_received=false,libreAttempted=false;
+unsigned long last_success_ms=0;
+int libreCode=0;
+int libre_last_http_code() {return libreCode;}
+bool libre_fetch(LibreReading&,bool* attempted) {*attempted=libreAttempted;return false;}
+void record_reading(int,unsigned long) {assert(false);}
+#include "libre_poll.inc"
 int main() {
  dexcom_schedule.complete(now,2000000000,2000000000,true,60);
  now+=60000;http_loop();assert(glucoseTasks==0); // Ignore fixed 60s on Dexcom.
@@ -81,6 +93,39 @@ int main() {
  fetch_running=false;lease=false;
  config.data_source=0;last_poll_ms=now;now+=59999;http_loop();assert(glucoseTasks==2);
  ++now;http_loop();assert(glucoseTasks==3); // Custom HTTP keeps configured cadence.
+ {
+  // Scheduled Libre polling runs before time_loop on connection. An RTC seed
+  // alone cannot authorize a fetch or consume the first poll interval.
+  fetch_running=false;lease=false;config.data_source=3;configuration_changed=true;
+  const unsigned tasksBefore=glucoseTasks,leasesBefore=acquisitions;
+  assert(time_is_available() && !time_is_network_synced());
+  http_loop();now+=2149;http_loop();
+  assert(glucoseTasks==tasksBefore && acquisitions==leasesBefore && !last_poll_ms);
+  ++now;networkTime=true;http_loop();
+  assert(glucoseTasks==tasksBefore+1 && last_poll_ms==now && fetch_running);
+  fetch_running=false;lease=false;now+=59999;http_loop();
+  assert(glucoseTasks==tasksBefore+1);
+  ++now;http_loop();assert(glucoseTasks==tasksBefore+2);
+  // A manual test during startup reports its clock wait, then the first
+  // scheduled poll can run immediately once SNTP delivers a valid reply.
+  networkTime=false;fetch_running=false;lease=false;force_requested=true;http_loop();
+  assert(glucoseTasks==tasksBefore+3 && !force_requested);
+  assert(!libre_fetch_glucose() && !failure_count && last_response_code==0);
+  fetch_running=false;fetch_complete=true;ble_release_network();
+  ++now;http_loop();assert(!fetch_running && !lease && !last_poll_ms);
+  ++now;networkTime=true;http_loop();
+  assert(glucoseTasks==tasksBefore+4 && fetch_running && last_poll_ms==now);
+  // A provider backoff, a transport failure and an established stream must
+  // all keep their normal polling interval.
+  libreCode=429;assert(!libre_fetch_glucose() && last_poll_ms==now);
+  libreCode=-1;assert(!libre_fetch_glucose() && last_poll_ms==now);
+  libreCode=0;libreAttempted=true;
+  assert(!libre_fetch_glucose() && last_poll_ms==now && failure_count==1);
+  libreAttempted=false;ever_received=true;
+  assert(!libre_fetch_glucose() && last_poll_ms==now);
+  failure_count=0;
+  config.data_source=0;networkTime=true;
+ }
  fetch_running=false;lease=false;
  // Group a successful management check-in with the existing pause, even early.
  next_attempt_ms=now+30000;fleet_loop();assert(fleetTasks==1 && worker_running && lease);
