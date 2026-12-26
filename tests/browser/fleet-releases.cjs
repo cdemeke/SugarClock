@@ -64,6 +64,39 @@ async function boot(t, devices) {
     sync: () => click('sync'), submit: () => click('start-deployment')};
 }
 
+test('search typed before load applies on arrival and only changed matches write hidden', async t => {
+  let finish;
+  const loading = new Promise(resolve => { finish = resolve; });
+  const {window, change, list, boxes, checked} = await boot(t, loading);
+  const errors = [];
+  window.addEventListener('error', event => errors.push(event.message));
+  change('candidate-search', '  KITCHEN  ');
+  assert.deepEqual(errors, []);
+  finish([clock(1, {friendly_name: 'Kitchen'}), clock(2, {friendly_name: ''}),
+    clock(3, {blocked_at: 1}), clock(4, {connectivity: 'retired'})]);
+  await settle();
+  const [kitchen, unnamed] = list.children;
+  assert.deepEqual([...list.children].map(row => row.hidden), [false, true]);
+  boxes()[0].click();
+
+  const observer = new window.MutationObserver(() => {});
+  observer.observe(list, {subtree: true, attributeFilter: ['hidden']});
+  change('candidate-search', 'kit');
+  assert.equal(observer.takeRecords().length, 0);
+  change('candidate-search', 'missing');
+  const writes = observer.takeRecords();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].target, kitchen);
+  change('candidate-search', ' 00000002-1234 ');
+  assert.equal(kitchen.hidden, true);
+  assert.equal(unnamed.hidden, false);
+  assert.equal(observer.takeRecords().length, 1);
+  change('candidate-search', '');
+  assert.deepEqual([...list.children].map(row => row.hidden), [false, false]);
+  assert.deepEqual(checked(), [clock(1).installation_id]);
+  observer.disconnect();
+});
+
 test('unchanged rows survive release changes, search, synchronization and both deployment modes', async t => {
   const {window, api, get, list, change, boxes, checked, sync, submit} = await boot(t, [clock(3), clock(1), clock(2)]);
   const [first, second, third] = boxes();
@@ -202,6 +235,12 @@ test('candidate release changes drop excluded IDs and retain eligible checks acr
   api.devices.reverse();
   await sync();
   assert.deepEqual(boxes().map(box => box.value), [clock(2).installation_id, clock(1).installation_id]);
+  assert.deepEqual(checked(), [clock(1).installation_id]);
+  assert.deepEqual([...list.children].map(row => row.hidden), [true, false]);
+  change('candidate-search', clock(2).installation_id);
+  assert.deepEqual([...list.children].map(row => row.hidden), [false, true]);
+  change('release-id', '2');
+  assert.deepEqual([...list.children].map(row => row.hidden), [true]);
   assert.deepEqual(checked(), [clock(1).installation_id]);
 });
 
