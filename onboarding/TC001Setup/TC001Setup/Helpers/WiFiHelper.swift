@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import CoreWLAN
 
@@ -22,7 +23,7 @@ final class WiFiHelper {
 
     /// Scans for nearby WiFi networks and returns their SSIDs (deduplicated, sorted).
     /// Tries multiple methods and merges results.
-    static func scanForNetworks() -> [String] {
+    static func scanForNetworks(including current: String?) -> [String] {
         var allSSIDs = Set<String>()
 
         // 1. Try CoreWLAN cached results (less permission-sensitive)
@@ -39,7 +40,7 @@ final class WiFiHelper {
         }
 
         // 4. Always include the currently connected network
-        if let current = currentSSID() {
+        if let current {
             allSSIDs.insert(current)
         }
 
@@ -129,5 +130,44 @@ final class WiFiHelper {
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return String(data: data, encoding: .utf8) ?? ""
+    }
+}
+
+/// A scan belongs to one visit to the WiFi step. Blocking system calls may
+/// finish after Refresh, Skip, or Back, so only the active request can publish.
+@MainActor
+final class WiFiScan: ObservableObject {
+    @Published private(set) var networks: [String] = []
+    @Published private var activeID: UUID?
+    var isScanning: Bool { activeID != nil }
+
+    func cancel() {
+        activeID = nil
+    }
+
+    func start(for state: SetupState, prefill: Bool = false,
+               queue: DispatchQueue = .global(qos: .userInitiated),
+               currentSSID: @escaping () -> String? = WiFiHelper.currentSSID,
+               scan: @escaping (String?) -> [String] = WiFiHelper.scanForNetworks) {
+        guard !state.configureWiFiOnDevice else { return }
+        let id = UUID()
+        activeID = id
+        queue.async {
+            let current = currentSSID()
+            // Let the user continue before a potentially slow active scan finishes.
+            if prefill, let current {
+                DispatchQueue.main.async {
+                    guard self.activeID == id, state.currentStep == 2,
+                          !state.configureWiFiOnDevice, state.canPrefillWiFi else { return }
+                    state.wifiSSID = current
+                }
+            }
+            let networks = scan(current)
+            DispatchQueue.main.async {
+                guard self.activeID == id else { return }
+                self.networks = networks
+                self.activeID = nil
+            }
+        }
     }
 }

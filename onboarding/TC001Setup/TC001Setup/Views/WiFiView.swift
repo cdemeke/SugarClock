@@ -7,10 +7,8 @@ import SwiftUI
 struct WiFiView: View {
 
     @EnvironmentObject var state: SetupState
-    @State private var availableNetworks: [String] = []
-    @State private var isScanning: Bool = false
+    @StateObject private var scan = WiFiScan()
     @State private var showManualEntry: Bool = false
-    @State private var scanAttempted: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -48,10 +46,11 @@ struct WiFiView: View {
                     Button(state.configureWiFiOnDevice ? "Set up here instead" : "Skip — I’ll set this up on the device") {
                         state.configureWiFiOnDevice.toggle()
                         if state.configureWiFiOnDevice {
+                            scan.cancel()
                             state.wifiSSID = ""
                             state.wifiPassword = ""
                         } else {
-                            scanNetworks()
+                            scan.start(for: state)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -68,18 +67,18 @@ struct WiFiView: View {
                     Spacer()
 
                     if !showManualEntry {
-                        Button(action: { scanNetworks() }) {
+                        Button(action: { scan.start(for: state) }) {
                             HStack(spacing: 4) {
-                                if isScanning {
+                                if scan.isScanning {
                                     ProgressView()
                                         .controlSize(.mini)
                                 }
-                                Text(isScanning ? "Scanning..." : "Refresh")
+                                Text(scan.isScanning ? "Scanning..." : "Refresh")
                             }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(isScanning)
+                        .disabled(scan.isScanning)
                     }
                 }
 
@@ -90,17 +89,17 @@ struct WiFiView: View {
 
                     Button(action: {
                         showManualEntry = false
-                        scanNetworks()
+                        scan.start(for: state)
                     }) {
                         Text("Show available networks")
                             .font(.caption)
                     }
                     .buttonStyle(.borderless)
-                } else if !availableNetworks.isEmpty {
+                } else if !scan.networks.isEmpty {
                     // Network list
                     ScrollView {
                         VStack(spacing: 2) {
-                            ForEach(availableNetworks, id: \.self) { ssid in
+                            ForEach(scan.networks, id: \.self) { ssid in
                                 networkRow(ssid: ssid)
                             }
                         }
@@ -114,7 +113,7 @@ struct WiFiView: View {
                             .font(.caption)
                     }
                     .buttonStyle(.borderless)
-                } else if isScanning {
+                } else if scan.isScanning {
                     // Scanning in progress
                     HStack(spacing: 8) {
                         ProgressView()
@@ -183,31 +182,8 @@ struct WiFiView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .onAppear {
-            if state.wifiSSID.isEmpty {
-                // Pre-fill with the currently connected network
-                if let ssid = WiFiHelper.currentSSID() {
-                    state.wifiSSID = ssid
-                }
-            }
-            if !state.configureWiFiOnDevice {
-                scanNetworks()
-            }
-        }
-    }
-
-    // MARK: - Network scanning
-
-    private func scanNetworks() {
-        isScanning = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let networks = WiFiHelper.scanForNetworks()
-            DispatchQueue.main.async {
-                availableNetworks = networks
-                isScanning = false
-                scanAttempted = true
-            }
-        }
+        .onAppear { scan.start(for: state, prefill: true) }
+        .onDisappear { scan.cancel() }
     }
 
     private func networkRow(ssid: String) -> some View {

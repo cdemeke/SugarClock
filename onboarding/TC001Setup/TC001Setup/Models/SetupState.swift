@@ -84,7 +84,11 @@ final class SetupState: ObservableObject {
 
     // MARK: - Step 2: WiFi
 
-    @Published var wifiSSID: String = ""
+    // An intentionally cleared name is still a choice, even after leaving and returning.
+    private(set) var canPrefillWiFi = true
+    @Published var wifiSSID: String = "" {
+        didSet { canPrefillWiFi = false }
+    }
     @Published var wifiPassword: String = ""
     @Published var showPassword: Bool = false
     @Published var configureWiFiOnDevice: Bool = false
