@@ -109,9 +109,10 @@ static void handle_status(AsyncWebServerRequest* request) {
     thresholds["high"] = cfg.thresh_high;
     thresholds["urgent_high"] = cfg.thresh_urgent_high;
 
-    // Weather
-    if (weather_has_data()) {
-        const WeatherReading& wx = weather_get_reading();
+    // ArduinoJson borrows the const description array until serialization.
+    const bool has_weather = weather_has_data();
+    const WeatherReading wx = has_weather ? weather_get_reading() : WeatherReading{};
+    if (has_weather) {
         doc["weather_temp"] = wx.temp;
         doc["weather_desc"] = wx.description;
         doc["weather_humidity"] = wx.humidity;
