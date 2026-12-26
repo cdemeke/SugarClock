@@ -180,4 +180,98 @@ import XCTest
         await last.value
         XCTAssertEqual(another.selected?.identity, Self.kitchen)
     }
+
+    private final class CountingDefaults: UserDefaults {
+        private(set) var saves = 0
+        override func set(_ value: Any?, forKey key: String) {
+            if key == "clocks.v1" { saves += 1 }
+            super.set(value, forKey: key)
+        }
+        var hosts: [String: String] {
+            let clocks = data(forKey: "clocks.v1").flatMap { try? JSONDecoder().decode([SavedClock].self, from: $0) } ?? []
+            return Dictionary(uniqueKeysWithValues: clocks.map { ($0.id, $0.host ?? "") })
+        }
+    }
+    private func model(_ net: LocalClockNetwork, saved ids: [String]) -> (ClockModel, CountingDefaults) {
+        let suite = "SearchAsFoundTests.\(UUID())", store = CountingDefaults(suiteName: suite)!
+        addTeardownBlock { store.removePersistentDomain(forName: suite) }
+        let model = ClockModel(enableBluetooth: false, loadSaved: false, preferences: store,
+                               localSettingsStore: MemoryLocalSettingsStore(), localNetwork: net)
+        model.clocks = ids.map { SavedClock(id: $0, peripheral: UUID(), nickname: "Saved", host: "10.0.3.1") }
+        return (model, store)
+    }
+
+    func testASearchThatMovesManySavedClocksUpdatesThemAtOnceButSavesOnce() async {
+        let macs = (1...40).map { String(format: "00:00:00:00:00:%02X", $0) }
+        let ids = macs.map { LocalClockIdentity.identity(fromMAC: $0)! }, hosts = (1...40).map { "10.0.2.\($0)" }
+        let lan = LAN(Dictionary(uniqueKeysWithValues: zip(hosts, macs)))
+        let (model, store) = model(network(lan, quiet(1) + hosts), saved: ids)
+        let search = model.searchLocalClocks(into: LocalClockPicker())
+        await eventually { model.clocks.map(\.host) == hosts }
+        XCTAssertEqual(store.saves, 0)
+        lan.silent = false
+        await search?.value
+        XCTAssertEqual(store.saves, 1)
+        XCTAssertEqual(store.hosts, Dictionary(uniqueKeysWithValues: zip(ids, hosts)))
+        // Nothing moved, so there is nothing to write.
+        await model.searchLocalClocks(into: LocalClockPicker())?.value
+        XCTAssertEqual(store.saves, 1)
+    }
+
+    func testReplacingASearchSavesWhatItFound() async {
+        let lan = LAN(["10.0.1.9": Self.kitchenMAC])
+        let (model, store) = model(network(lan, quiet(5) + ["10.0.1.9"]), saved: [Self.kitchen])
+        let picker = LocalClockPicker()
+        let first = model.searchLocalClocks(into: picker)
+        await eventually { model.clocks[0].host == "10.0.1.9" }
+        lan.macs = [:]
+        let second = model.searchLocalClocks(into: picker)
+        await first?.value
+        XCTAssertTrue(picker.searching)
+        XCTAssertEqual(store.hosts, [Self.kitchen: "10.0.1.9"])
+        lan.silent = false
+        await second?.value
+        XCTAssertEqual(store.hosts, [Self.kitchen: "10.0.1.9"])
+    }
+
+    func testLeavingTheAppSavesAtOnceAndTheSearchEndCannotUndoANewerAddress() async {
+        let lan = LAN(["10.0.1.9": Self.kitchenMAC, "10.0.1.10": Self.bedroomMAC])
+        lan.held = ["10.0.1.10"]
+        let (model, store) = model(network(lan, quiet(5) + ["10.0.1.9", "10.0.1.10"]), saved: [Self.kitchen, Self.bedroom])
+        var search: Task<Void, Never>?
+        do {  // The screen, and its picker, go away while the search runs.
+            let picker = LocalClockPicker()
+            search = model.searchLocalClocks(into: picker)
+        }
+        await eventually { model.clocks[0].host == "10.0.1.9" }
+        XCTAssertEqual(store.saves, 0)
+        model.suspend()
+        XCTAssertEqual(store.hosts, [Self.kitchen: "10.0.1.9", Self.bedroom: "10.0.3.1"])
+
+        model.rememberLocalHosts([LocalClockCandidate(host: "10.0.1.30", identity: Self.kitchen, firmware: "0.3.9")])
+        lan.held = []; lan.silent = false
+        await search?.value
+        XCTAssertEqual(store.hosts, [Self.kitchen: "10.0.1.30", Self.bedroom: "10.0.1.10"])
+    }
+
+    func testAddingAClockMidSearchUsesTheAddressJustFound() async throws {
+        // Kitchen is saved at an old address; Bedroom is new.
+        let lan = LAN(["10.0.1.9": Self.kitchenMAC, "10.0.1.10": Self.bedroomMAC])
+        let (model, store) = model(network(lan, quiet(5) + ["10.0.1.9", "10.0.1.10"]), saved: [Self.kitchen])
+        let picker = LocalClockPicker(), search = model.searchLocalClocks(into: picker)
+        await eventually { model.clocks[0].host == "10.0.1.9" && picker.selected != nil }
+        let bedroom = try XCTUnwrap(picker.selected), kitchen = model.clocks[0].peripheral
+        for (host, add) in [("10.0.1.10", { await model.addLocalClock(bedroom) }), ("10.0.1.9", { await model.connect(kitchen) })] {
+            let before = lan.asked.count
+            let adding = Task { await add() }
+            await eventually { lan.asked.count > before }
+            XCTAssertEqual(lan.asked[before], host)
+            model.cancelConnection()
+            await adding.value
+        }
+        XCTAssertTrue(picker.searching)
+        lan.silent = false
+        await search?.value
+        XCTAssertEqual(store.hosts[Self.kitchen], "10.0.1.9")
+    }
 }

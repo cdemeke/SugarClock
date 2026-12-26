@@ -603,7 +603,7 @@ struct OnboardingFlowView: View {
                         .font(.subheadline).foregroundStyle(SugarTheme.secondary)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 10) {
-                        Button("Search again") { searchLocalClocks() }
+                        Button("Search again") { model.searchLocalClocks(into: localPicker) }
                             .buttonStyle(OnboardingPillButtonStyle(variant: .secondary))
                         Button("Enter IP") { showManualIPSheet = true }
                             .buttonStyle(OnboardingPillButtonStyle(variant: .secondary))
@@ -939,7 +939,7 @@ struct OnboardingFlowView: View {
 
                 Button("My clock is already set up") {
                     go(to: .foundWiFi)
-                    searchLocalClocks()
+                    model.searchLocalClocks(into: localPicker)
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .tertiary))
 
@@ -1461,7 +1461,7 @@ struct OnboardingFlowView: View {
             }
         case .alreadySetUp:
             screen = .foundWiFi
-            searchLocalClocks()
+            model.searchLocalClocks(into: localPicker)
         case .resumeSetup:
             preloadFromClock()
             if !model.isWiFiConfigured {
@@ -1492,11 +1492,6 @@ struct OnboardingFlowView: View {
         let preferred = nearbyBLEDevices.first(where: { d in !model.clocks.contains(where: { $0.peripheral == d.identifier }) }) ?? nearbyBLEDevices.first
         selectedPeripheralID = preferred?.identifier
         if let preferred { selectedPeripheralName = bluetooth.displayName(for: preferred) }
-    }
-
-    private func searchLocalClocks() {
-        guard let network = model.localNetwork else { return }
-        localPicker.search(network, savedIDs: Set(model.clocks.map(\.id))) { model.rememberLocalHosts([$0]) }
     }
 
     private func probeManualHost() async {

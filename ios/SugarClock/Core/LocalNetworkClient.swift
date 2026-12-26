@@ -551,9 +551,10 @@ private enum LocalSearchObserver {
 
     /// Replaces any search still running, which then can't touch the rows or
     /// end the spinner. `savedIDs` is fixed for the whole search, so a clock
-    /// added partway keeps its row.
+    /// added partway keeps its row. `onEnd` always runs, even for a replaced search.
     @discardableResult func search(_ network: LocalClockNetwork, savedIDs: Set<String>,
-                                   onFound: @escaping @MainActor @Sendable (LocalClockCandidate) -> Void) -> Task<Void, Never> {
+                                   onFound: @escaping @MainActor @Sendable (LocalClockCandidate) -> Void,
+                                   onEnd: @escaping @MainActor () -> Void = {}) -> Task<Void, Never> {
         running?.cancel()
         searching = true
         let task = Task {
@@ -561,6 +562,7 @@ private enum LocalSearchObserver {
                 onFound(candidate)
                 if !savedIDs.contains(candidate.identity) { self.add(candidate) }
             }
+            onEnd()
             guard !Task.isCancelled else { return }
             // Clocks already in My Clocks are listed only when nothing is new.
             let unadded = found.filter { !savedIDs.contains($0.identity) }
