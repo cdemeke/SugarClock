@@ -46,6 +46,10 @@ See [verification results](../docs/BLE_VERIFICATION.md) for exact local builds/t
 
 ## Screenshots
 
+![Dim greeting, waiting dashes and a sample reading in My Clocks](../docs/screenshots/my-clocks-previews.png)
+
+These three My Clocks previews use synthetic data and the production SwiftUI view rendered on macOS. Run `ios/check_matrix_preview.sh` from the repository root to check colors and column contents and time the column builder. Set `MATRIX_PREVIEW_PNG` to an absolute output path to capture the strip. The timings exclude SwiftUI layout and drawing.
+
 See the [screenshot gallery](../docs/screenshots/README.md) for real simulator captures of the production views with clearly labeled sample data. `capture_screenshots.py` and Debug-only `ScreenshotPreview.swift` provide reproducible captures with Bluetooth and interaction disabled. Screenshot mode requires the explicit `SUGARCLOCK_SCREENSHOT` environment variable; it is absent from Release and never substitutes for a failed connection.
 
 The native [design system and asset provenance](DESIGN.md) follow web UI PR #30, with grouped settings cards, inline controls, and matching system light/dark appearance.

@@ -75,7 +75,21 @@ struct PixelMatrixPreview: View {
     private static var glyphs: [Character: [String]] { CompanionSpec.ledGlyphs }
     private static var sunSprite: [String] { CompanionSpec.sunSprite }
 
+    // Only the two fixed My Clocks placeholders are shared. Opacity and layout
+    // are applied when drawing, and no reading or caller-provided text is stored.
+    private static let greetingColumns = makeColumns(for: [.text("HI!")], tone: .on)
+    private static let waitingColumns = makeColumns(for: [.text("---")], tone: .on)
+
     private func buildColumns() -> [[Color?]] {
+        if segments.count == 1, case .text(let text, let override) = segments[0],
+           (override ?? tone) == .on {
+            if text == "HI!" { return Self.greetingColumns }
+            if text == "---" { return Self.waitingColumns }
+        }
+        return Self.makeColumns(for: segments, tone: tone)
+    }
+
+    private static func makeColumns(for segments: [LEDSegment], tone: LEDTone) -> [[Color?]] {
         var cols: [[Color?]] = []
         let gap = { cols.append(Array(repeating: nil, count: 8)) }
 
