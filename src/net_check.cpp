@@ -48,14 +48,15 @@ static std::atomic<bool> configuration_changed{false};
 static unsigned long observed_fetch_generation = 0;
 static bool provider_response_ok = false;
 
-// Only the main loop owns the probe. A non-null closer means a reply is
-// pending; Wi-Fi and settings callbacks only signal configuration_changed.
-static void (*close_ntp)() = nullptr;
+// Only the main loop owns the socket. Wi-Fi and settings callbacks only
+// signal configuration_changed.
+static WiFiUDP ntp_udp;
+static bool ntp_pending = false;
 
 static void cancel_ntp() {
-    if (close_ntp) {
-        close_ntp();
-        close_ntp = nullptr;
+    if (ntp_pending) {
+        ntp_udp.stop();
+        ntp_pending = false;
     }
 }
 
@@ -134,7 +135,7 @@ static bool probe_data() {
     return ok;
 }
 
-static bool send_ntp(WiFiUDP& udp) {
+static bool send_ntp() {
     IPAddress addr;
     if (!WiFi.hostByName(NTP_PROBE_HOST, addr)) {
         Serial.println("[NETCHK] NTP host did not resolve");
@@ -144,9 +145,9 @@ static bool send_ntp(WiFiUDP& udp) {
     uint8_t packet[48] = {};
     packet[0] = 0b00100011; // LI = 0, VN = 4, Mode = 3 (client)
 
-    if (!udp.begin(0) || !udp.beginPacket(addr, NTP_PORT) ||
-        udp.write(packet, sizeof(packet)) != sizeof(packet) || !udp.endPacket()) {
-        udp.stop();
+    if (!ntp_udp.begin(0) || !ntp_udp.beginPacket(addr, NTP_PORT) ||
+        ntp_udp.write(packet, sizeof(packet)) != sizeof(packet) || !ntp_udp.endPacket()) {
+        ntp_udp.stop();
         Serial.println("[NETCHK] NTP send failed");
         return false;
     }
@@ -155,35 +156,34 @@ static bool send_ntp(WiFiUDP& udp) {
 
 // A miss is provisional while the socket is open. Check the original deadline
 // first even if HTTP, BLE or OTA gated the main loop for the entire interval.
-static bool probe_ntp() {
-    static WiFiUDP udp;
+static NetCheckResult probe_ntp() {
     static uint32_t started_ms, last_poll_ms;
-    if (!close_ntp) {
-        if (!send_ntp(udp)) return false;
-        close_ntp = [] { udp.stop(); };
+    if (!ntp_pending) {
+        if (!send_ntp()) return NC_FAIL;
+        ntp_pending = true;
         started_ms = last_poll_ms = millis();
     } else {
         const uint32_t now = millis();
         if (now - started_ms >= NTP_TIMEOUT_MS) {
             cancel_ntp();
             Serial.println("[NETCHK] NTP FAILED (UDP 123 likely blocked)");
-            return false;
+            return NC_FAIL;
         }
-        if (now - last_poll_ms < NTP_POLL_MS) return false;
+        if (now - last_poll_ms < NTP_POLL_MS) return NC_UNKNOWN;
         last_poll_ms = now;
     }
 
-    const int size = udp.parsePacket();
+    const int size = ntp_udp.parsePacket();
     if (size < 48) {
 #ifdef ARDUINO_ARCH_ESP32
         // ESP32 WiFiUDP retains unread datagrams and won't parse the next one.
-        if (size > 0) udp.flush();
+        if (size > 0) ntp_udp.flush();
 #endif
-        return false;
+        return NC_UNKNOWN;
     }
     cancel_ntp();
     Serial.println("[NETCHK] NTP ok");
-    return true;
+    return NC_OK;
 }
 
 void netcheck_init() {
@@ -310,13 +310,11 @@ void netcheck_loop() {
             }
             step = STEP_NTP;
             break;
-        case STEP_NTP: {
-            const bool ok = probe_ntp();
-            if (close_ntp) return;
-            res_ntp = ok ? NC_OK : NC_FAIL;
+        case STEP_NTP:
+            res_ntp = probe_ntp();
+            if (res_ntp == NC_UNKNOWN) return;
             step = STEP_DONE;
             break;
-        }
         default:
             break;
     }
