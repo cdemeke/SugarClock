@@ -2,7 +2,7 @@ import Foundation
 import CoreBluetooth
 import Combine
 
-struct SavedClock: Codable, Identifiable {
+struct SavedClock: Codable, Identifiable, Equatable {
     var id: String
     var peripheral: UUID
     var nickname: String
@@ -745,19 +745,43 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     /// Keep saved clocks' Wi-Fi addresses (and default nicknames) current whenever a search sees them.
     func rememberLocalHosts(_ found:[LocalClockCandidate]) {
+        guard !found.isEmpty,!clocks.isEmpty else {return}
+        var updated=clocks
         var changed=false
-        for candidate in found {
-            guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}) else {continue}
-            if clocks[index].host != candidate.host {
-                clocks[index].host=candidate.host;changed=true
-                if selected?.id==candidate.identity {selected?.host=candidate.host}
+        var selection=selected
+        func apply(_ matches:[LocalClockCandidate],at index:Int) {
+            var clock=updated[index]
+            // The active session can have a different peripheral or host during adoption.
+            let isSelected=selection?.id==clock.id
+            for candidate in matches {
+                if clock.host != candidate.host {
+                    clock.host=candidate.host
+                    if isSelected {selection?.host=candidate.host}
+                }
+                if let deviceName=candidate.deviceName,
+                   clock.nickname=="SugarClock" || clock.nickname==candidate.name {
+                    clock.nickname=deviceName
+                    if isSelected {selection?.nickname=deviceName}
+                }
             }
-            if let deviceName=candidate.deviceName,
-               clocks[index].nickname==candidate.name || clocks[index].nickname=="SugarClock" {
-                clocks[index].nickname=deviceName;changed=true
-                if selected?.id==candidate.identity {selected?.nickname=deviceName}
+            if clock != updated[index] {updated[index]=clock;changed=true}
+        }
+
+        if found.count==1 {
+            guard let index=updated.firstIndex(where:{$0.id==found[0].identity}) else {return}
+            apply(found,at:index)
+        } else {
+            // Group in discovery order. Consume each group at the first saved
+            // match, even if the library contains duplicate identities.
+            var pending=Dictionary(grouping:found,by:\.identity)
+            for index in updated.indices {
+                guard let matches=pending.removeValue(forKey:updated[index].id) else {continue}
+                apply(matches,at:index)
+                if pending.isEmpty {break}
             }
         }
+        if changed {clocks=updated}
+        if selection != selected {selected=selection}
         if changed {remember()}
     }
     /// Checks every clock except the open one at its saved Wi-Fi address. A
