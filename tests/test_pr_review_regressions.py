@@ -32,6 +32,10 @@ class ReviewRegressionTests(unittest.TestCase):
             (pathlib.Path(tmp)/'ble_scan.inc').write_text('void execute_scan(const char* op,JsonDocument& out) {if(false) {\n'+operations+'}}\n')
             self.compile_run(tmp,'test_wifi_scan')
 
+    def test_failed_hourly_dexcom_login_keeps_a_working_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.compile_run(tmp,'test_dexcom_session',['src/trend_mapping.cpp','src/config_patch.cpp','src/libre_patient.cpp','-Itests/dexcom_session_stubs'])
+
     def test_actual_web_body_handlers_bounds_isolation_and_erasure(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/web_server.cpp').read_text()
