@@ -620,7 +620,8 @@ class LocalClockNetwork(
         activeSearches += 1
         _searching.value = true
         try {
-            val addresses = hosts()
+            // Listing interfaces throws if one goes away meanwhile: nothing to search, not a crash.
+            val addresses = runCatching(hosts).getOrDefault(emptyList())
             val semaphore = Semaphore(SWEEP_WIDTH)
             val found = coroutineScope {
                 addresses.map { host ->

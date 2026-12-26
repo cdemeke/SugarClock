@@ -1,7 +1,9 @@
 package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -11,7 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,6 +24,7 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -40,21 +45,35 @@ class SearchAsFoundTests {
         val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val silent = CompletableDeferred<Unit>()
         val probed = MutableStateFlow(false)
+        val methods = CopyOnWriteArrayList<String>()
+
+        /** Waits that ignore cancellation, like a blocked socket. */
+        var stubborn = false
+
+        /** Another clock takes over an address straight after its identity was read there. */
+        val swapAfterIdentity = ConcurrentHashMap<String, String>()
+
+        private suspend fun hold(gate: CompletableDeferred<Unit>) =
+            if (stubborn) withContext(NonCancellable) { gate.await() } else gate.await()
 
         override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
             val host = request.url.removePrefix("http://").substringBefore('/')
+            methods.add(request.method)
             val mac = macs[host]
             if (mac == null) {
                 probed.value = true
-                silent.await()
+                hold(silent)
                 throw SocketTimeoutException()
             }
-            gates[host]?.await()
+            gates[host]?.let { hold(it) }
+            if (request.url.endsWith("/api/debug")) swapAfterIdentity.remove(host)?.let { macs[host] = it }
             return LocalHttpResponse(200, reply(request.url.substringAfter(host), mac).toByteArray())
         }
     }
 
-    private class Radio(powered: Boolean) : ClockConnectionTransport {
+    /** Bluetooth that never connects or, given an [identity], connects and answers as that clock. */
+    private class Radio(powered: Boolean, private val identity: String? = null) : ClockConnectionTransport {
+        private var id = 0
         override val packetLimit = 180
         override var operationTimeoutMs = 15_000L
         override val connectedFlow = MutableStateFlow(false)
@@ -62,10 +81,17 @@ class SearchAsFoundTests {
         override val scanningFlow = MutableStateFlow(false)
         override val devicesFlow = MutableStateFlow<List<DiscoveredBleDevice>>(emptyList())
         override val stateFlow = MutableStateFlow("")
-        override suspend fun connect(id: String) { awaitCancellation() }
-        override suspend fun write(packet: ByteArray) { throw ClockError.Disconnected }
-        override suspend fun read(): ByteArray { throw ClockError.Disconnected }
-        override fun close() {}
+        override suspend fun connect(id: String) {
+            if (identity == null) awaitCancellation()
+            connectedFlow.value = true
+        }
+        override suspend fun write(packet: ByteArray) { id = Frame.parse(packet).id }
+        override suspend fun read(): ByteArray {
+            val reply = """{"v":1,"id":$id,"state":"applied","saved":true,"device_id":"$identity",""" +
+                """"capabilities":["settings.patch"],"settings":{},"status":{}}"""
+            return Frame(1, id, 0, reply.length, reply.toByteArray()).toByteArray()
+        }
+        override fun close() { connectedFlow.value = false }
     }
 
     private fun quiet(count: Int) = (1..count).map { "10.0.0.$it" }
@@ -78,17 +104,21 @@ class SearchAsFoundTests {
         network: LocalClockNetwork,
         vararg saved: String,
         bluetoothOn: Boolean = false,
+        bluetoothClock: String? = null,
     ) = ClockCoordinator(
-        transport = Radio(bluetoothOn),
+        transport = Radio(bluetoothOn, bluetoothClock),
         localNetwork = network,
         preferences = MemoryPreferencesStore().apply { putString("clocks.v1", saved.joinToString(",", "[", "]")) },
         scope = scope,
     ).apply { localWatchIntervalMs = 60_000L }
 
     private fun bounded(block: suspend CoroutineScope.(CoroutineScope) -> Unit) = runBlocking {
-        val clockScope = CoroutineScope(coroutineContext + SupervisorJob())
+        // On a phone, anything that reaches this handler is a crash.
+        val crashes = CopyOnWriteArrayList<Throwable>()
+        val clockScope = CoroutineScope(coroutineContext + SupervisorJob() + CoroutineExceptionHandler { _, e -> crashes.add(e) })
         try {
             withTimeout(10_000) { block(clockScope) }
+            assertEquals(emptyList<Throwable>(), crashes)
         } finally {
             clockScope.cancel()
         }
@@ -218,6 +248,158 @@ class SearchAsFoundTests {
         network.searched.first { it }
         addresses = quiet(5) + "10.0.1.9"
         clocks.state.first { it.sessionReady }
+    }
+
+    @Test
+    fun anUnreadableNetworkIsRetriedInsteadOfCrashing() = bounded { scope ->
+        val lan = Lan("10.0.1.8" to bedroomMac)
+        val network = LocalClockNetwork(lan, lan, hosts = { throw SocketException("interface went away") })
+        val clocks = coordinator(scope, network, savedClock(kitchen, "10.0.1.8"))
+        clocks.resume()
+        clocks.state.first { it.connectionState.startsWith("Waiting for clock") }
+        assertFalse(network.searching.value)
+    }
+
+    @Test
+    fun anAnswerThatArrivesAfterTheSearchWasDroppedChangesNothing() = bounded { scope ->
+        val lan = Lan("10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
+        lan.stubborn = true
+        lan.gates["10.0.1.9"] = CompletableDeferred()
+        val network = LocalClockNetwork(lan, lan, hosts = { quiet(5) + "10.0.1.9" })
+        val clocks = coordinator(scope, network, savedClock(kitchen, "10.0.1.8"))
+        val heard = CopyOnWriteArrayList<String>()
+        val picker = launch { network.discover { heard.add(it.host) } }
+        clocks.resume()
+        lan.probed.first { it }
+        picker.cancel()
+        clocks.suspend()
+        // The probes are still blocked, and the clock now answers one of them.
+        assertTrue(network.searching.value)
+        lan.gates.getValue("10.0.1.9").complete(Unit)
+        lan.silent.complete(Unit)
+        network.searching.first { !it }
+        clocks.state.first { !it.reconnecting }
+        assertTrue(heard.isEmpty())
+        assertTrue(network.candidates.value.isEmpty())
+        assertEquals("10.0.1.8", clocks.state.value.clocks.single().host)
+        assertFalse(clocks.state.value.sessionReady)
+    }
+
+    @Test
+    fun switchingOrRemovingAClockMidSearchKeepsTheNewSession() {
+        for (remove in listOf(false, true)) bounded { scope ->
+            val lan = Lan("10.0.1.7" to "00:00:00:00:00:01", "10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
+            lan.gates["10.0.1.9"] = CompletableDeferred()
+            val network = LocalClockNetwork(lan, lan, hosts = { quiet(5) + "10.0.1.9" })
+            val lost = "AA:BB:CC:DD:EE:01"
+            val clocks = coordinator(
+                scope, network, savedClock(kitchen, "10.0.1.7", lost), savedClock(bedroom, "10.0.1.8"), bluetoothOn = true,
+            )
+            launch { clocks.connect(lost) }
+            lan.probed.first { it }
+            clocks.connect(LocalClockIdentity.peripheralIdFor(bedroom)!!)
+            assertEquals(bedroom, clocks.state.first { it.sessionReady }.selected?.id)
+            if (remove) clocks.remove(clocks.state.value.clocks.first { it.id == kitchen })
+            lan.gates.getValue("10.0.1.9").complete(Unit)
+            lan.silent.complete(Unit)
+            network.searching.first { !it }
+            val end = clocks.state.value
+            assertTrue(end.sessionReady)
+            assertEquals(bedroom, end.selected?.id)
+            assertEquals(ClockLink.LocalNetwork("10.0.1.8"), end.activeLink)
+            // A clock that was only switched away from still gets its verified address. A removed one stays gone.
+            assertEquals(if (remove) null else "10.0.1.9", end.clocks.firstOrNull { it.id == kitchen }?.host)
+        }
+    }
+
+    @Test
+    fun aCancelledWaiterStopsOnlyItsOwnSearch() = bounded { scope ->
+        val lan = Lan("10.0.1.7" to "00:00:00:00:00:01", "10.0.1.9" to bedroomMac)
+        lan.stubborn = true
+        lan.gates["10.0.1.9"] = CompletableDeferred()
+        var now = 0L
+        val network = LocalClockNetwork(lan, lan, hosts = { quiet(5) + "10.0.1.9" }, nowMs = { now })
+        val overBluetooth = "AA:BB:CC:DD:EE:01"
+        val clocks = coordinator(
+            scope, network, savedClock(kitchen, "10.0.1.7", overBluetooth), savedClock(bedroom, "10.0.1.7"),
+            bluetoothOn = true, bluetoothClock = kitchen,
+        )
+        clocks.connect(overBluetooth)
+        assertEquals(ClockLink.Bluetooth, clocks.state.value.activeLink)
+        now += 60_000
+        launch { clocks.connect(LocalClockIdentity.peripheralIdFor(bedroom)!!) }
+        clocks.state.first { it.connectionState.startsWith("Looking for your clock") }
+        // The upgrade's search replaces the reconnect's, whose blocked probes are still draining when it is cancelled.
+        val upgrade = launch { clocks.tryUpgradeToLocalWiFi() }
+        yield()
+        launch { clocks.retrySelected() }
+        yield()
+        lan.gates.getValue("10.0.1.9").complete(Unit)
+        val found = clocks.state.first { s -> s.sessionReady && s.selected?.id == bedroom }
+        assertEquals(ClockLink.LocalNetwork("10.0.1.9"), found.activeLink)
+        lan.silent.complete(Unit)
+        upgrade.join()
+        network.searching.first { !it }
+    }
+
+    @Test
+    fun overlappingSearchesAllFinishWithTheirOwnResults() = bounded { scope ->
+        val lan = Lan("10.0.1.7" to "00:00:00:00:00:01", "10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
+        listOf("10.0.1.8", "10.0.1.9").forEach { lan.gates[it] = CompletableDeferred() }
+        val network = LocalClockNetwork(
+            lan, lan, hosts = { quiet(70) + "10.0.1.8" + "10.0.1.9" }, minimumSweepIntervalMs = 0L,
+        )
+        val overBluetooth = "AA:BB:CC:DD:EE:01"
+        val clocks = coordinator(
+            scope, network, savedClock(kitchen, "10.0.1.7", overBluetooth), savedClock(bedroom, "10.0.1.7"),
+            bluetoothOn = true, bluetoothClock = kitchen,
+        )
+        val availability = launch { clocks.refreshAvailability() }
+        lan.probed.first { it }
+        val picker = async { network.discover() }
+        clocks.connect(overBluetooth)
+        assertEquals(ClockLink.Bluetooth, clocks.state.value.activeLink)
+        val upgrades = List(2) { launch { clocks.tryUpgradeToLocalWiFi() } }
+        yield()
+        assertTrue(network.searching.value)
+        lan.silent.complete(Unit)
+        lan.gates.values.forEach { it.complete(Unit) }
+
+        assertEquals(listOf(bedroom, kitchen), picker.await().map { it.identity })
+        upgrades.forEach { it.join() }
+        availability.join()
+        assertEquals(ClockAvailability.OnWiFi("10.0.1.8"), clocks.state.value.availability[bedroom])
+        val end = clocks.state.first { it.sessionReady && it.activeLink == ClockLink.LocalNetwork("10.0.1.9") }
+        assertEquals(kitchen, end.selected?.id)
+        network.searching.first { !it }
+    }
+
+    @Test
+    fun aClockThatSwapsAddressRightAfterItsProbeIsRefused() = bounded { scope ->
+        val lan = Lan("10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
+        lan.swapAfterIdentity["10.0.1.9"] = bedroomMac
+        val network = LocalClockNetwork(lan, lan, hosts = { listOf("10.0.1.8", "10.0.1.9") })
+        val clocks = coordinator(scope, network, savedClock(kitchen, "10.0.1.8"))
+        clocks.resume()
+        val end = clocks.state.first { it.sessionReady || it.connectionState.startsWith("Waiting for clock") }
+        assertFalse(end.sessionReady)
+        assertEquals(bedroomMac, lan.macs["10.0.1.9"])
+        assertEquals(setOf("GET"), lan.methods.toSet())
+    }
+
+    @Test
+    fun twoAddressesReportingOneIdentityStillOpenOneVerifiedSession() = bounded { scope ->
+        val both = listOf("10.0.1.9", "10.0.1.10")
+        val lan = Lan("10.0.1.8" to bedroomMac, both[0] to kitchenMac, both[1] to kitchenMac)
+        val network = LocalClockNetwork(lan, lan, hosts = { both })
+        assertEquals(both, network.discover().map { it.host })
+        val again = LocalClockNetwork(lan, lan, hosts = { both })
+        val clocks = coordinator(scope, again, savedClock(kitchen, "10.0.1.8"))
+        clocks.resume()
+        val end = clocks.state.first { it.sessionReady }
+        assertEquals(kitchen, end.selected?.id)
+        assertTrue(end.activeLink?.host in both)
+        assertEquals(1, end.clocks.size)
     }
 
     /**

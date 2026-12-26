@@ -1042,7 +1042,7 @@ class ClockCoordinator(
     /**
      * Sweeps in the background, remembering each saved clock's address as it answers. The result is ready
      * as soon as [expected] is verified, or null if the sweep ends without it. The sweep itself stops once
-     * every saved clock has answered.
+     * every saved clock has answered, or if the result is cancelled.
      */
     private fun startHostSearch(
         net: LocalClockNetwork,
@@ -1059,7 +1059,10 @@ class ClockCoordinator(
                 unseen.remove(candidate.identity)
                 if (unseen.isEmpty()) this@launch.cancel()
             }
-        }.also { it.invokeOnCompletion { match.complete(null) } }
+        }.also { search ->
+            search.invokeOnCompletion { match.complete(null) }
+            match.invokeOnCompletion { if (match.isCancelled) search.cancel() }
+        }
         return match
     }
 
@@ -1099,10 +1102,11 @@ class ClockCoordinator(
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return null
         if (!net.shouldSweep()) return null
+        val search = startHostSearch(net, expected)
         val match = try {
-            startHostSearch(net, expected).await()
+            search.await()
         } catch (e: CancellationException) {
-            hostSearch?.cancel()
+            search.cancel()
             throw e
         } ?: return null
         return net.connect(match.host, expecting = expected)
