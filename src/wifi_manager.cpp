@@ -543,6 +543,30 @@ static void scan_collect() {
 // ---------------------------------------------------------------------------
 // Main loop
 
+static bool station_has_address() {
+    if (WiFi.status() != WL_CONNECTED) return false;
+
+    // Only reuse a positive check on an established link. Snapshot the event
+    // generation before localIP() so an event during the read forces a recheck.
+    // Poll even without events in case the address vanishes before status changes.
+    static constexpr uint32_t recheck_ms = 20;
+    static uint32_t checked_at_ms = 0;
+    static uint32_t checked_generation = 0;
+    const uint32_t now = millis();
+    const uint32_t generation = wifi_connection_generation();
+    if (state == WIFI_ST_CONNECTED && !portal_up && !scan_running &&
+        generation == checked_generation && now - checked_at_ms < recheck_ms) {
+        return true;
+    }
+
+    const bool has_address = WiFi.localIP() != IPAddress((uint32_t)0);
+    if (has_address) {
+        checked_at_ms = now;
+        checked_generation = generation;
+    }
+    return has_address;
+}
+
 void wifi_loop() {
     if (portal_up) captive_portal_loop();
 
@@ -584,7 +608,7 @@ void wifi_loop() {
 
     // --- Normal connection management ---
 
-    if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress((uint32_t)0)) {
+    if (station_has_address()) {
         if (state != WIFI_ST_CONNECTED) {
             set_ip_from_sta();
             Serial.printf("[WIFI] Connected! IP: %s, RSSI: %d dBm\n", ip_buf, WiFi.RSSI());
