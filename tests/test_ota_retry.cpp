@@ -74,7 +74,8 @@ void delay(uint32_t ms) { elapsed_ms += ms; poll_glucose(); report_state(); }
 void HostEsp::restart() { power_off("RESTART"); }
 
 // ---- what goes wrong after a download has dropped: "cut_3" loses power right
-// after the third flash write, "fail_KEY" can't write KEY, "open_NAME" can't open NAME,
+// after the third flash write, "fail_KEY" can't write KEY, "erase_KEY" can't erase KEY,
+// "open_NAME" can't open NAME,
 // "keep_3" can't clear the reported attempt, then loses power after the third later write
 static bool dropped;
 static unsigned writes, writes_after_keeping;
@@ -89,12 +90,13 @@ bool nvs_can_open(const char* name) {
     return !fault_is("open_", name);
 }
 bool nvs_can_write(const char* key) { return !fault_is("fail_", key); }
+bool nvs_can_erase(const char* key) { return !fault_is("erase_", key); }
 void nvs_written() {
     if (fault_is("cut_", std::to_string(writes += dropped))) power_off("POWER");
     if (keeping == KEPT && fault == "keep_" + std::to_string(++writes_after_keeping)) power_off("POWER");
 }
 static bool connection_drops() {
-    for (const char* kind : {"closed", "cut_", "fail_", "open_", "keep_"}) if (fault.rfind(kind, 0) == 0) return true;
+    for (const char* kind : {"closed", "cut_", "fail_", "open_", "keep_", "erase_"}) if (fault.rfind(kind, 0) == 0) return true;
     return false;
 }
 

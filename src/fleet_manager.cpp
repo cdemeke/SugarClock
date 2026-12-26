@@ -324,13 +324,15 @@ static void clear_pending_ota() {
     DisplayFlashGuard display_guard;
     Preferences prefs;
     if (prefs.begin(FLEET_NAMESPACE, false)) {
-        prefs.remove("ota_cmd");
-        prefs.remove("ota_version");
-        prefs.remove("ota_target");
-        prefs.remove("ota_outcome");
-        prefs.remove("ota_reason");
-        prefs.remove("ota_started");
-        prefs.remove("ota_channel");
+        // If the ID stays, keep its details so a restart can report it again.
+        if (prefs.remove("ota_cmd")) {
+            prefs.remove("ota_version");
+            prefs.remove("ota_target");
+            prefs.remove("ota_outcome");
+            prefs.remove("ota_reason");
+            prefs.remove("ota_started");
+            prefs.remove("ota_channel");
+        }
         prefs.end();
     }
 }

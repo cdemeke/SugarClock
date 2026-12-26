@@ -282,6 +282,20 @@ class OtaRetryTests(unittest.TestCase):
                     log = self.boot(start=self.now + 60, seconds=2 * HOUR)
                     self.assertEqual(log[-1], ("RESTART", ""), log)
 
+    def test_a_reported_id_that_cannot_be_erased_never_blocks_later_updates(self):
+        for earlier in (0, 4):
+            with self.subTest(earlier_drops=earlier):
+                self.doCleanups()
+                self.setUp()
+                # Restart after the report but before the next attempt.
+                log = self.boot(",".join(["closed"] * earlier + ["erase_ota_cmd"]), seconds=6 * HOUR if earlier else 600)
+                self.assertEqual(len(self.times(log)), earlier + 1)
+                self.assertEqual(self.target()[0], "failed" if earlier else "deferred")
+                if earlier:
+                    self.admin(f"/admin/api/rollouts/{self.rollout}/retry", {})
+                log = self.boot(start=self.now + 60, seconds=2 * HOUR)
+                self.assertEqual(log[-1], ("RESTART", ""), log)
+
     def test_a_retry_that_cannot_be_saved_stays_final(self):
         for fault in ("open_sugarfleet", "fail_dl_target", "fail_dl_drops", "fail_dl_retry_at"):
             for earlier in (0, 4):

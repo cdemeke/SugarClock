@@ -64,13 +64,19 @@ static HostSerial Serial;
 extern std::map<std::string, std::string> nvs;
 bool nvs_can_open(const char* name);
 bool nvs_can_write(const char* key);
+bool nvs_can_erase(const char* key);
 void nvs_written();
 class Preferences {
 public:
     bool begin(const char* name, bool) { prefix_ = std::string(name) + "/"; return nvs_can_open(name); }
     void end() {}
     bool isKey(const char* key) { return nvs.count(prefix_ + key) != 0; }
-    void remove(const char* key) { if (nvs.erase(prefix_ + key)) nvs_written(); }
+    bool remove(const char* key) {
+        if (!isKey(key) || !nvs_can_erase(key)) return false;
+        nvs.erase(prefix_ + key);
+        nvs_written();
+        return true;
+    }
     size_t putString(const char* key, const char* value) {
         if (!nvs_can_write(key)) return 0;
         nvs[prefix_ + key] = value;
