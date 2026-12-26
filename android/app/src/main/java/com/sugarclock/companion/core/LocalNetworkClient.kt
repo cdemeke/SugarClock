@@ -1,6 +1,7 @@
 package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -9,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -40,9 +42,12 @@ interface LocalHTTP {
     suspend fun send(request: LocalHttpRequest): LocalHttpResponse
 }
 
-class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
+class HttpUrlLocalHTTP(
+    private val defaultTimeoutMs: Int = 6_000,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : LocalHTTP {
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse =
-        withContext(Dispatchers.IO) {
+        withContext(dispatcher) {
             val conn = (URL(request.url).openConnection() as HttpURLConnection)
             try {
                 conn.requestMethod = request.method
@@ -164,6 +169,36 @@ data class LocalClockCandidate(
         val detail = if (savedNickname != null) "Already in My Clocks" else "Firmware $firmware"
         val subtitle = if (title != name) "$name · $host · $detail" else "$host · $detail"
         return title to subtitle
+    }
+}
+
+/** Adds a clock to a list still being filled, replacing what the list knew about it or its address. */
+internal fun List<LocalClockCandidate>.including(candidate: LocalClockCandidate): List<LocalClockCandidate> =
+    (filter { it.identity != candidate.identity && it.host != candidate.host } + candidate)
+        .sortedWith(LocalClockNetwork.addressOrder)
+
+/** The "Found on your Wi-Fi" list and which row is highlighted, while a sweep fills it and once it ends. */
+data class LocalClockChoices(
+    val shown: List<LocalClockCandidate> = emptyList(),
+    val selectedId: String? = null,
+) {
+    /** False while a selection kept through a rotation is still waiting for its clock to answer again. */
+    val canAdd: Boolean get() = shown.any { it.identity == selectedId }
+
+    /**
+     * Shows a clock mid-sweep. Rows are only added and the highlight never moves. A clock already in
+     * My Clocks waits for [finished], which lists those only when there is nothing new to add.
+     */
+    fun finding(candidate: LocalClockCandidate, savedIds: Set<String>): LocalClockChoices =
+        if (candidate.identity in savedIds) this
+        else LocalClockChoices(shown.including(candidate), selectedId ?: candidate.identity)
+
+    fun finished(found: List<LocalClockCandidate>, savedIds: Set<String>): LocalClockChoices {
+        val list = found.filter { it.identity !in savedIds }.ifEmpty { found }
+        return LocalClockChoices(
+            list,
+            selectedId?.takeIf { id -> list.any { it.identity == id } } ?: list.firstOrNull()?.identity,
+        )
     }
 }
 
@@ -538,7 +573,7 @@ class LocalNetworkClockClient(
 
 class LocalClockNetwork(
     private val http: LocalHTTP = HttpUrlLocalHTTP(),
-    private val probeHttp: LocalHTTP = HttpUrlLocalHTTP(defaultTimeoutMs = 1_500),
+    private val probeHttp: LocalHTTP = HttpUrlLocalHTTP(defaultTimeoutMs = 1_500, dispatcher = sweepDispatcher),
     private val hosts: () -> List<String> = { LocalSubnet.candidateHosts() },
     private val minimumSweepIntervalMs: Long = 30_000L,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -576,22 +611,35 @@ class LocalClockNetwork(
         return now - last >= minimumSweepIntervalMs
     }
 
-    suspend fun discover(): List<LocalClockCandidate> {
+    /** For a search that was cut short: it didn't cover the network, so it shouldn't delay the next. */
+    fun allowSweepNow() {
+        lastSweepMs = null
+    }
+
+    /**
+     * Probes every address and returns the clocks found, in address order. [onFound] hears about each
+     * clock as soon as its identity is verified, in the caller's context.
+     */
+    suspend fun discover(onFound: (LocalClockCandidate) -> Unit = {}): List<LocalClockCandidate> {
         lastSweepMs = nowMs()
         activeSearches += 1
         _searching.value = true
         try {
-            val addresses = hosts()
-            val semaphore = Semaphore(64)
+            // Listing interfaces throws if one goes away meanwhile: nothing to search, not a crash.
+            val addresses = runCatching(hosts).getOrDefault(emptyList())
+            val semaphore = Semaphore(SWEEP_WIDTH)
             val found = coroutineScope {
                 addresses.map { host ->
-                    async(Dispatchers.IO) {
+                    async {
                         semaphore.withPermit {
-                            probeHost(host, probeHttp)
+                            withContext(sweepDispatcher) { probeHost(host, probeHttp) }
+                        }?.also { candidate ->
+                            _candidates.update { it.including(candidate) }
+                            onFound(candidate)
                         }
                     }
                 }.awaitAll().filterNotNull()
-            }.sortedWith(compareBy { numericIpSortKey(it.host) })
+            }.sortedWith(addressOrder)
             coroutineContext.ensureActive()
             _candidates.value = found
             return found
@@ -608,6 +656,16 @@ class LocalClockNetwork(
         probeHost(host, probeHttp)?.identity == identity
 
     companion object {
+        private const val SWEEP_WIDTH = 64
+
+        /**
+         * A probe of a dead address holds its thread until it times out, even once cancelled. Sweeps get
+         * their own threads so they can't hold up requests to a clock that has already answered.
+         */
+        private val sweepDispatcher = Dispatchers.IO.limitedParallelism(SWEEP_WIDTH)
+
+        internal val addressOrder = compareBy<LocalClockCandidate> { numericIpSortKey(it.host) }
+
         internal suspend fun probeHost(host: String, http: LocalHTTP): LocalClockCandidate? {
             suspend fun getJson(path: String, timeoutMs: Int): Map<String, Any?>? {
                 val resp = runCatching {

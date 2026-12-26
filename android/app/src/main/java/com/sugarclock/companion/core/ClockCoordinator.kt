@@ -2,12 +2,15 @@ package com.sugarclock.companion.core
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -16,10 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
@@ -308,7 +313,11 @@ class ClockCoordinator(
     private var updateMonitor: Job? = null
     private var updateWatchId: String? = null
     private var reconnectJob: Job? = null
+    /** The running background search. One that has ended, or was cancelled, no longer blocks the next. */
     private var hostSearch: Job? = null
+        get() = field?.takeIf { it.isActive }
+    /** Addresses a search has put in [state] but not yet in storage. Saving writes the whole library. */
+    private var hostsUnsaved = false
     private var upgradeCheck: Job? = null
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
@@ -365,6 +374,7 @@ class ClockCoordinator(
     }
 
     fun remember() {
+        hostsUnsaved = false
         val encoded = JsonCodec.encodeSortedList(_state.value.clocks.map { it.toMap() })
         preferences.putString("clocks.v1", encoded)
         preferences.remove("clock.selected")
@@ -938,6 +948,7 @@ class ClockCoordinator(
         }
 
         // Concurrent Wi-Fi search + Bluetooth connect race
+        var triedHost = savedHost(id)
         searchForLocalHost(id, net)
         val interval = localWatchIntervalMs
         val route = coroutineScope {
@@ -960,7 +971,9 @@ class ClockCoordinator(
             }
             val wifiDeferred = async {
                 while (isActive) {
-                    delay(interval)
+                    // Don't wait out the interval once the search has found the clock at a new address.
+                    withTimeoutOrNull(interval) { _state.first { savedHost(id) != triedHost } }
+                    triedHost = savedHost(id)
                     connectToKnownLocalHost(id, quiet = true)?.let { (c, greeting) ->
                         return@async EstablishedRoute(c, greeting, ClockLink.LocalNetwork(c.host))
                     }
@@ -1024,16 +1037,44 @@ class ClockCoordinator(
         if (hostSearch != null || !net.shouldSweep()) return
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return
+        startHostSearch(net, expected) { preferLocalNetwork() }
+    }
+
+    private fun savedHost(id: String): String? = _state.value.clocks.firstOrNull { it.peripheral == id }?.host
+
+    /**
+     * Sweeps in the background, remembering each saved clock's address as it answers. The result is ready
+     * as soon as [expected] is verified, or null if the sweep ends without it. The sweep itself stops once
+     * every saved clock has answered, or if the result is cancelled. Only [expected] is saved at once: the
+     * others are current in [state] straight away and saved together.
+     */
+    private fun startHostSearch(
+        net: LocalClockNetwork,
+        expected: String,
+        onMatch: () -> Unit = {},
+    ): Deferred<LocalClockCandidate?> {
+        val match = CompletableDeferred<LocalClockCandidate?>()
+        val unseen = _state.value.clocks.mapTo(HashSet()) { it.id }.apply { add(expected) }
+        hostSearch?.cancel()
         hostSearch = scope.launch {
             try {
-                val found = net.discover()
-                if (!isActive) return@launch
-                rememberLocalHosts(found)
-                if (found.any { it.identity == expected }) preferLocalNetwork()
+                net.discover { candidate ->
+                    rememberLocalHosts(listOf(candidate), save = candidate.identity == expected)
+                    if (candidate.identity == expected && match.complete(candidate)) onMatch()
+                    unseen.remove(candidate.identity)
+                    if (unseen.isEmpty()) {
+                        saveLocalHosts()
+                        this@launch.cancel()
+                    }
+                }
             } finally {
-                hostSearch = null
+                saveLocalHosts()
             }
+        }.also { search ->
+            search.invokeOnCompletion { match.complete(null) }
+            match.invokeOnCompletion { if (match.isCancelled) search.cancel() }
         }
+        return match
     }
 
     private fun preferLocalNetwork() {
@@ -1072,10 +1113,13 @@ class ClockCoordinator(
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return null
         if (!net.shouldSweep()) return null
-        val found = net.discover()
-        coroutineContext.ensureActive()
-        rememberLocalHosts(found)
-        val match = found.firstOrNull { it.identity == expected } ?: return null
+        val search = startHostSearch(net, expected)
+        val match = try {
+            search.await()
+        } catch (e: CancellationException) {
+            search.cancel()
+            throw e
+        } ?: return null
         return net.connect(match.host, expecting = expected)
     }
 
@@ -1144,7 +1188,12 @@ class ClockCoordinator(
         refreshLocalDraft()
     }
 
-    fun rememberLocalHosts(found: List<LocalClockCandidate>) {
+    /** Stores any addresses remembered without saving. It writes the current ones, so it is safe at any time. */
+    fun saveLocalHosts() {
+        if (hostsUnsaved) remember()
+    }
+
+    fun rememberLocalHosts(found: List<LocalClockCandidate>, save: Boolean = true) {
         var changed = false
         val updated = _state.value.clocks.toMutableList()
         var selected = _state.value.selected
@@ -1165,11 +1214,23 @@ class ClockCoordinator(
         }
         if (changed) {
             _state.update { it.copy(clocks = updated, selected = selected) }
-            remember()
+            hostsUnsaved = true
         }
+        if (save) saveLocalHosts()
     }
 
     suspend fun refreshAvailability() {
+        val lastSweep = lastAvailabilitySweepMs
+        try {
+            checkAvailability()
+        } catch (e: CancellationException) {
+            // Opening a clock ends a search started here. That clock must not wait to be looked for.
+            if (lastAvailabilitySweepMs != lastSweep) localNetwork?.allowSweepNow()
+            throw e
+        }
+    }
+
+    private suspend fun checkAvailability() {
         val net = localNetwork ?: return
         if (!foreground) return
         val current = _state.value
@@ -1423,6 +1484,7 @@ class ClockCoordinator(
         reconnectJob?.cancel()
         updateMonitor?.cancel()
         hostSearch?.cancel(); hostSearch = null
+        saveLocalHosts()
         upgradeCheck?.cancel(); upgradeCheck = null
         finishPendingAsUnconfirmed()
         closeLink()
@@ -1805,9 +1867,7 @@ class ClockCoordinator(
         val net = localNetwork ?: return
         val clock = _state.value.selected ?: return
         if (_state.value.activeLink != ClockLink.Bluetooth) return
-        val found = net.discover()
-        rememberLocalHosts(found)
-        if (found.any { it.identity == clock.id }) {
+        if (startHostSearch(net, clock.id).await() != null) {
             lastUpgradeMs = null
             preferLocalNetwork()
         }
