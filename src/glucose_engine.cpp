@@ -907,6 +907,9 @@ static void render_state(DisplayState state) {
                     case WIFI_TRIAL_FAILED_AUTH:
                         snprintf(trial_line, sizeof(trial_line), "Password rejected");
                         break;
+                    case WIFI_TRIAL_FAILED_CA_MEMORY:
+                        snprintf(trial_line, sizeof(trial_line), "Low memory for Wi-Fi certificate");
+                        break;
                     case WIFI_TRIAL_FAILED_NO_AP:
                         snprintf(trial_line, sizeof(trial_line), "Network not found. Check SSID and 2.4 GHz");
                         break;

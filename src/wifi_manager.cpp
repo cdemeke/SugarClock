@@ -7,6 +7,7 @@
 #include <esp_wifi.h>
 #include <Arduino.h>
 #include <atomic>
+#include <stdlib.h>
 
 // The 802.1X ("enterprise") client API was renamed between ESP-IDF releases.
 // platformio.ini pins no framework version, so support whichever header the
@@ -107,6 +108,14 @@ static bool auth_mode_is_enterprise(uint8_t mode) {
     return false;
 }
 
+// The supplicant retains the pointer. Only startup and the Wi-Fi loop call
+// this, and every attempt reloads the current file into the same buffer.
+static char* enterprise_ca_buffer() {
+    static char* pem = nullptr;
+    if (!pem) pem = static_cast<char*>(malloc(MAX_CA_PEM));
+    return pem;
+}
+
 // Map an esp-idf disconnect reason onto something a user can act on. The point
 // of the split is that "no such network" and "wrong password" have completely
 // different fixes, and a single "failed" tells the user neither.
@@ -153,7 +162,7 @@ static void on_wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
 
 // Configure the 802.1X supplicant for the next WiFi.begin(). Must run after the
 // WiFi driver is up (WiFi.mode) and before begin().
-static void enterprise_apply(const WifiTrialParams& p) {
+static bool enterprise_apply(const WifiTrialParams& p) {
     // Outer identity. Blank means "use the real username", which is what a phone
     // does by default.
     const char* anon = (p.anon_identity[0] != '\0') ? p.anon_identity : p.identity;
@@ -166,12 +175,16 @@ static void enterprise_apply(const WifiTrialParams& p) {
         EAP_SET_TTLS_PHASE2(ESP_EAP_TTLS_PHASE2_MSCHAPV2);
     }
 
-    static char ca_pem[MAX_CA_PEM];
     bool ca_loaded = false;
     if (p.validate_ca && config_ca_exists()) {
         size_t stored = config_ca_size();
-        size_t n = (stored > 0 && stored < sizeof(ca_pem))
-            ? config_ca_read(ca_pem, sizeof(ca_pem)) : 0;
+        char* ca_pem = nullptr;
+        size_t n = 0;
+        if (stored > 0 && stored < MAX_CA_PEM) {
+            ca_pem = enterprise_ca_buffer();
+            if (!ca_pem) return false;
+            n = config_ca_read(ca_pem, MAX_CA_PEM);
+        }
         if (n == stored && n > 0) {
             // +1: the supplicant expects the terminating NUL to be counted
             EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1);
@@ -193,6 +206,7 @@ static void enterprise_apply(const WifiTrialParams& p) {
     Serial.printf("[WIFI] Enterprise: method=%s identity='%s' ca=%s\n",
                   p.eap_method == 1 ? "TTLS" : "PEAP", p.identity,
                   ca_loaded ? "validated" : "trusted");
+    return true;
 }
 
 // Start one association attempt with the given credentials.
@@ -204,7 +218,14 @@ static void start_attempt(const WifiTrialParams& p) {
     WiFi.disconnect(false);
 
     if (p.security == 1) {
-        enterprise_apply(p);
+        if (!enterprise_apply(p)) {
+            // Never turn allocation failure into an unvalidated association.
+            EAP_DISABLE();
+            state = WIFI_ST_RETRY_WAIT;
+            retry_wait_start_ms = millis();
+            status_str = portal_up ? "SETUP AP" : "ENTERPRISE ERROR";
+            return;
+        }
         WiFi.begin(p.ssid);
     } else {
         // Leaving stale EAP state enabled would break a later personal network
@@ -323,6 +344,14 @@ void wifi_init() {
         params_from_config(p);
         boot_connect_pending = false;
         start_attempt(p);
+    } else {
+        // The scan completes after web and BLE startup. Reserve before those
+        // allocations fragment the heap. A miss is retried at association.
+        const AppConfig& cfg = config_get();
+        if (cfg.wifi_security == 1 && cfg.wifi_validate_ca && config_ca_exists()) {
+            size_t stored = config_ca_size();
+            if (stored > 0 && stored < MAX_CA_PEM) enterprise_ca_buffer();
+        }
     }
 }
 
@@ -363,6 +392,9 @@ static void trial_finish_failure(WifiTrialState st, int reason) {
     trial_state = st;
     trial_active = false;
     switch (st) {
+        case WIFI_TRIAL_FAILED_CA_MEMORY:
+            snprintf(trial_detail, sizeof(trial_detail), "Insufficient memory for the Wi-Fi certificate.");
+            break;
         case WIFI_TRIAL_FAILED_NO_AP:
             snprintf(trial_detail, sizeof(trial_detail),
                      "Network '%s' was not found. Check the name, and that it is 2.4 GHz.",
@@ -571,6 +603,12 @@ void wifi_loop() {
     // Portal-requested trial takes priority over the retry loop
     if (trial_requested && !trial_active) {
         trial_begin();
+        if (state == WIFI_ST_RETRY_WAIT) {
+            // No association started. A canceled boot scan cannot resume the
+            // saved connection, so let trial recovery own the next attempt.
+            boot_connect_pending = false;
+            trial_finish_failure(WIFI_TRIAL_FAILED_CA_MEMORY, 0);
+        }
         return;
     }
     if (trial_active) {
@@ -733,6 +771,7 @@ const char* wifi_trial_status_str() {
         case WIFI_TRIAL_ASSOCIATING:    return "associating";
         case WIFI_TRIAL_AUTHENTICATING: return "authenticating";
         case WIFI_TRIAL_CONNECTED:      return "connected";
+        case WIFI_TRIAL_FAILED_CA_MEMORY:
         case WIFI_TRIAL_FAILED_AUTH:    return "failed_auth";
         case WIFI_TRIAL_FAILED_NO_AP:   return "failed_no_ap";
         case WIFI_TRIAL_FAILED_TIMEOUT: return "failed_timeout";
