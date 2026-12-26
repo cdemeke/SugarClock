@@ -1,4 +1,5 @@
 // Standalone macOS regression tests. Only local commands and temporary files are used.
+// Put Resources/Tools/mklittlefs under Tools/ next to the test binary, as in ci.yml.
 import Foundation
 
 @main
@@ -86,6 +87,24 @@ struct ProcessRunnerTests {
         }
         precondition(failed.exitCode == -1 && streamed.hasPrefix("Failed to launch process: ")
                      && failed.output == streamed)
+        // CI stages the real packer beside the test executable, as in Setup.
+        // A failing login profile makes an accidental shell launch observable.
+        try "exit 53".write(to: root.appendingPathComponent(".zprofile"), atomically: true, encoding: .utf8)
+        let control = await ProcessRunner.run(command: "/usr/bin/true", environment: env)
+        precondition(control.exitCode == 53)
+        guard let packer = Bundle.main.path(forResource: "mklittlefs", ofType: nil, inDirectory: "Tools") else {
+            fatalError("Stage Tools/mklittlefs next to the test executable")
+        }
+        let tree = root.appendingPathComponent("staging")
+        try fm.createDirectory(at: tree, withIntermediateDirectories: true)
+        try "{}".write(to: tree.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        let image = root.appendingPathComponent("packed.bin")
+        let packed = await ProcessRunner.run(command: packer, arguments: [
+            "-c", tree.path, "-s", "458752", "-b", "4096", "-p", "256", image.path
+        ], environment: env)
+        precondition(packed.exitCode == 0, packed.output)
+        let size = try image.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        precondition(size == 458752)
         print("ProcessRunner tests passed")
     }
 }
