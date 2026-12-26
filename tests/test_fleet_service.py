@@ -272,7 +272,7 @@ class FleetServiceTests(unittest.TestCase):
         self.assertEqual(self.client.get("/healthz").json, {"status": "ok"})
         with self.app.app_context():
             versions = (
-                get_db().execute("SELECT version FROM schema_migrations").fetchall()
+                get_db().execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             )
             self.assertEqual(
                 [row[0] for row in versions],
@@ -285,6 +285,7 @@ class FleetServiceTests(unittest.TestCase):
                     "0006_fleet_rollouts.sql",
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
+                    "0010_maintenance_foreign_keys.sql",
                 ],
             )
 
