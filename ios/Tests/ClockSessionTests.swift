@@ -1856,6 +1856,63 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(model.activeLink,.localNetwork("192.168.1.81"))
         model.suspend()
     }
+    func testAvailabilityBatchesNewClocksAndSkipsUnchangedResults() async {
+        let server=FakeClockServer()
+        let (model,_,_,_)=fixture(server:server,hosts:["192.168.1.10"])
+        model.clocks += (0..<1_000).map {SavedClock(id:String(format:"%012X",$0),peripheral:UUID(),nickname:"Clock")}
+        var updates:[[String:ClockAvailability]]=[]
+        let subscription=model.$availability.dropFirst().sink {updates.append($0)}
+        defer {subscription.cancel()}
+
+        await model.refreshAvailability()
+        XCTAssertEqual(updates.count,2)
+        XCTAssertEqual(updates.first?.count,1_000)
+        XCTAssertTrue(updates.first?.values.allSatisfy {$0 == .checking} == true)
+        XCTAssertEqual(model.availability.count,1_000)
+        XCTAssertTrue(model.availability.values.allSatisfy {$0 == .notFound})
+        XCTAssertNil(model.availability[office])
+
+        await model.refreshAvailability()
+        XCTAssertEqual(updates.count,2)
+        model.clocks.append(SavedClock(id:"00000000FFFF",peripheral:UUID(),nickname:"New"))
+        await model.refreshAvailability()
+        XCTAssertEqual(updates.count,4)
+        XCTAssertEqual(updates.dropLast().last?["00000000FFFF"],.checking)
+        XCTAssertEqual(updates.dropLast().last?["000000000000"],.notFound)
+        XCTAssertEqual(model.availability["00000000FFFF"],.notFound)
+        XCTAssertEqual(server.requests,["GET 192.168.1.10/api/status"])
+    }
+    func testAvailabilityReconcilesLibraryAndSelectionChangesDuringDiscovery() async throws {
+        let (model,_,_,_)=fixture(server:FakeClockServer(),hosts:[])
+        let network=try XCTUnwrap(model.localNetwork)
+        let opened=SavedClock(id:"opened",peripheral:UUID(),nickname:"Opened")
+        let removed=SavedClock(id:"removed",peripheral:UUID(),nickname:"Removed")
+        let kept=SavedClock(id:"kept",peripheral:UUID(),nickname:"Kept")
+        model.clocks += [opened,removed,kept]
+        let subscription=network.$searching.filter {$0}.sink { _ in
+            model.selected=opened
+            model.clocks.removeAll {$0.id==removed.id}
+            model.clocks.append(SavedClock(id:"added",peripheral:UUID(),nickname:"Added"))
+        }
+        defer {subscription.cancel()}
+        await model.refreshAvailability()
+        XCTAssertEqual(model.availability,[kept.id:.notFound])
+        await model.refreshAvailability()
+        XCTAssertEqual(model.availability,[kept.id:.notFound,"added":.notFound,office:.notFound])
+    }
+    func testCancelledAvailabilitySweepDoesNotPublishMissingClocks() async throws {
+        let (model,_,_,_)=fixture(server:FakeClockServer(),hosts:[])
+        model.selected=nil
+        let network=try XCTUnwrap(model.localNetwork)
+        let subscription=network.$searching.filter {$0}.sink { _ in
+            withUnsafeCurrentTask {$0?.cancel()}
+        }
+        defer {subscription.cancel()}
+        let refresh=Task {await model.refreshAvailability()}
+        await refresh.value
+        XCTAssertTrue(refresh.isCancelled)
+        XCTAssertEqual(model.availability,[office:.checking])
+    }
     func testClockListShowsEveryClocksWiFiStatusAtOnce() async throws {
         let kitchenMAC="88:57:21:17:79:0C",bedroomMAC="A0:B7:65:01:02:03"
         let kitchen=try XCTUnwrap(LocalClockIdentity.identity(fromMAC:kitchenMAC))

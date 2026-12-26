@@ -765,37 +765,45 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// search at most every two minutes. The open clock's session is untouched.
     func refreshAvailability() async {
         guard foreground,let localNetwork else {return}
-        let others=clocks.filter {$0.id != selected?.id}
-        for clock in others where availability[clock.id]==nil {availability[clock.id] = .checking}
-        func check(_ clocks:[SavedClock]) async -> [String:String] {
-            await withTaskGroup(of:(String,String?).self) {group in
-                for clock in clocks {
-                    group.addTask {
-                        guard let host=clock.host,await localNetwork.isAvailable(host:host,identity:clock.id) else {return (clock.id,nil)}
-                        return (clock.id,host)
-                    }
-                }
-                var found:[String:String]=[:]
-                for await (id,host) in group {if let host {found[id]=host}}
-                return found
-            }
+        // Snapshot membership before awaiting probes. Clocks without an address
+        // still participate in discovery, but need no individual probe task.
+        let openID=selected?.id
+        var checkedIDs=Set<String>()
+        var probes:[(id:String,host:String)]=[]
+        var checking=availability
+        for clock in clocks where clock.id != openID {
+            checkedIDs.insert(clock.id)
+            if checking[clock.id]==nil {checking[clock.id] = .checking}
+            if let host=clock.host {probes.append((clock.id,host))}
         }
-        var found=await check(others)
-        let missing=others.filter {found[$0.id]==nil}
-        if !missing.isEmpty,hostSearch==nil,localNetwork.shouldSweep(),
+        if checking.count != availability.count {availability=checking}
+
+        var found:[String:String]=[:]
+        await withTaskGroup(of:(String,String?).self) {group in
+            for (id,host) in probes {
+                group.addTask {
+                    let available=await localNetwork.isAvailable(host:host,identity:id)
+                    return (id,available ? host:nil)
+                }
+            }
+            for await (id,host) in group {if let host {found[id]=host}}
+        }
+        if found.count < checkedIDs.count,hostSearch==nil,localNetwork.shouldSweep(),
            lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
             lastAvailabilitySweep=Date()
+            let missing=checkedIDs.subtracting(found.keys)
             let candidates=await localNetwork.discover()
             rememberLocalHosts(candidates)
-            for candidate in candidates where missing.contains(where:{$0.id==candidate.identity}) {found[candidate.identity]=candidate.host}
+            for candidate in candidates where missing.contains(candidate.identity) {found[candidate.identity]=candidate.host}
         }
         guard !Task.isCancelled else {return}
-        var next:[String:ClockAvailability]=[:]
-        for clock in clocks where clock.id != selected?.id {
+        let currentOpenID=selected?.id
+        var next=Dictionary<String,ClockAvailability>(minimumCapacity:checkedIDs.count)
+        for clock in clocks where clock.id != currentOpenID {
             // A clock added or closed during the check waits for the next one.
-            next[clock.id]=others.contains(where:{$0.id==clock.id}) ? found[clock.id].map {.onWiFi($0)} ?? .notFound:availability[clock.id]
+            next[clock.id]=checkedIDs.contains(clock.id) ? found[clock.id].map {.onWiFi($0)} ?? .notFound:availability[clock.id]
         }
-        availability=next
+        if next != availability {availability=next}
     }
     /// Adds a clock found on Wi-Fi. No pairing: the clock's web API is already
     /// open to devices on its network, the same access its admin page uses.
