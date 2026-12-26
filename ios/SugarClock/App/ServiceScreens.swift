@@ -816,13 +816,12 @@ struct PixelPetsView: View {
     private var petKey: String {
         model.fields.contains(where: { $0["key"] as? String == "ambient_character" }) ? "ambient_character" : "ambient_creature"
     }
-    private var maxPet: Int {
-        model.fields.first(where: { $0["key"] as? String == petKey })?["max"] as? Int ?? 6
-    }
     private var selectedPetID: Int { model.draftInt(petKey, fallback: 0) }
     private var selectedArtwork: PixelPetArtwork { PixelPetArtwork(rawValue: selectedPetID) ?? .fish }
     private var choices: [PixelPetArtwork] {
-        PixelPetArtwork.allCases.filter { $0.rawValue <= maxPet }
+        let key = petKey
+        let maxPet = model.fields.first(where: { $0["key"] as? String == key })?["max"] as? Int ?? 6
+        return PixelPetArtwork.allCases.filter { $0.rawValue <= maxPet }
     }
 
     var body: some View {
