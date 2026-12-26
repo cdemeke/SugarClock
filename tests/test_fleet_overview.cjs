@@ -211,12 +211,80 @@ test('locations group by country, expand to cities, and link to exact device loc
   assert.equal(app.node('location-counts').children[0].children.length, 3);
 });
 
+test('the automatic limit counts location links, including the country-only bucket', async () => {
+  const cities = Object.fromEntries(Array.from({length: 100}, (_, i) => [`City ${i}, US`, 2]));
+  const app = await boot(payload({breakdowns: {
+    30: {feature_denominator: 200, location_counts: cities},
+    90: {feature_denominator: 203, location_counts: {...cities, US: 3}},
+  }}));
+  const root = app.node('location-counts');
+  const select = index => app.node('locations-range').children[index].listeners.click();
+  assert.equal(root.all('a').length, 100);
+  select(2);
+  const [us] = root.all('button');
+  assert.equal(us.type, 'button');
+  assert.equal(us.attributes['aria-expanded'], 'false');
+  assert.match(us.textContent, /101 locations›203 · 100%/);
+  assert.equal(root.all('a').length, 0);
+  select(1);
+  assert.equal(root.all('a').length, 100);
+  select(2);
+  root.all('button')[0].listeners.click();
+  const links = root.all('a');
+  assert.equal(links.length, 101);
+  assert.equal(links[0].href, '/admin/devices?location=US');
+  assert.match(links[0].textContent, /\(other\)3/);
+  assert.deepEqual(links.slice(1).map(row => row.href).sort(),
+    Object.keys(cities).map(label => '/admin/devices?location=' + encodeURIComponent(label)).sort());
+  select(1);
+  select(2);
+  assert.equal(root.all('a').length, 101);
+  root.all('button')[0].listeners.click();
+  select(1);
+  assert.equal(root.all('a').length, 0);
+});
+
+test('refresh distinguishes automatic expansion from a manual choice in another country', async () => {
+  const snapshot = n => payload({counts: {...payload().counts, active_30d: n + 2}, location_counts: {
+    ...Object.fromEntries(Array.from({length: n}, (_, i) => [`City ${i}, US`, 1])),
+    'Toronto, CA': 1, 'Ottawa, CA': 1,
+  }});
+  const initial = snapshot(3);
+  initial.location_counts['Toronto, CA'] = 3;
+  initial.counts.active_30d = 7;
+  const app = await boot(initial);
+  const root = app.node('location-counts');
+  const expanded = () => root.all('button').map(row => row.attributes['aria-expanded']);
+  assert.deepEqual(root.all('a').map(row => row.textContent), ['Toronto3', 'Ottawa1']);
+  app.respond(snapshot(3));
+  await app.refresh();
+  assert.deepEqual(expanded(), ['true', 'false']);
+  root.all('button')[1].listeners.click();
+  assert.deepEqual(expanded(), ['true', 'true']);
+  app.respond(new Error('offline'));
+  await app.refresh();
+  assert.match(app.node('overview-status').textContent, /offline/);
+  assert.equal(root.all('a').length, 5);
+  app.respond(snapshot(101));
+  await app.refresh();
+  assert.deepEqual(expanded(), ['false', 'true']);
+  assert.deepEqual(root.all('a').map(row => row.textContent), ['Ottawa1', 'Toronto1']);
+  root.all('button')[0].listeners.click();
+  app.respond(snapshot(102));
+  await app.refresh();
+  assert.deepEqual(expanded(), ['true', 'true']);
+  assert.equal(root.all('a').length, 104);
+  assert.ok(root.all('a').some(row => row.href === '/admin/devices?location=City%20101%2C%20US'));
+});
+
 test('country toggles keep the button, other open cities and following rows in place', async () => {
   const location_counts = {CA: 2, 'Montréal, QC, CA': 3, 'Paris, FR': 1};
   for (let i = 0; i < 1000; i++) location_counts[`City ${i}, US`] = 1;
   const app = await boot(payload({location_counts, counts: {...payload().counts, active_30d: 1006}}));
   const root = app.node('location-counts');
   const [list] = root.children;
+  assert.equal(list.children[0].attributes['aria-expanded'], 'false');
+  list.children[0].listeners.click();
   const [us, cities, canada, france] = list.children;
   const original = [...cities.children];
   assert.equal(original.length, 1000);
@@ -259,6 +327,8 @@ test('equivalent ranges keep live cities and country controls while updating the
   const root = app.node('location-counts');
   const range = app.node('locations-range');
   const [list] = root.children;
+  assert.equal(list.children[0].attributes['aria-expanded'], 'false');
+  list.children[0].listeners.click();
   const [us, cities, canada] = list.children;
   const original = [...cities.children];
   assert.equal(original.length, 1000);

@@ -475,7 +475,9 @@
     node.append(element('p', shared !== undefined ? I18n.message("Share of {0} installations in this time range{1}.", [number(total),shared ? I18n.message("; {0} didn’t report configuration and count as unknown", [number(shared)]) : '']) : I18n.message("Share of {0} installations in this time range. Unknown means the clock didn’t report that setting.", [number(total)]), 'hint panel-footnote'));
   }
 
-  let openCountries = new Set(), locationsTouched = false;
+  // Keep explicit choices separate from the temporary default.
+  let openCountries = new Set(), automaticCountry, locationsTouched = false;
+  const AUTO_EXPAND_LIMIT = 100;
   const countryEmoji = code => {
     if (!code || !/^[A-Za-z]{2}$/.test(code)) return '';
     const upper = code.toUpperCase();
@@ -516,15 +518,18 @@
       const name = entry => typeof entry[0] === 'string' ? entry[0] : group.name;
       return entries.sort((a, b) => b[1] - a[1] || name(a).localeCompare(name(b)));
     };
-    if (!locationsTouched && sorted[0] && entriesOf(sorted[0][1]).length > 1) openCountries.add(sorted[0][0]); // Open the largest country until the user chooses.
+    // Only the current largest country gets the default. Opening a sibling
+    // shouldn't turn that default into permission to render a much larger list.
+    if (!locationsTouched) automaticCountry = sorted[0][0];
     const peak = sorted[0][1].count;
     const list = element('div', null, 'bar-list');
     sorted.forEach(([key, group]) => {
-      const entries = entriesOf(group);
-      const expandable = entries.length > 1;
-      const row = element(expandable ? 'button' : entries.length ? 'a' : 'div', null, 'bar-row location-row');
+      const entryCount = group.cities.length + (group.countryOnly ? 1 : 0);
+      const expandable = entryCount > 1;
+      if (key === automaticCountry && (!expandable || entryCount > AUTO_EXPAND_LIMIT)) automaticCountry = undefined;
+      const row = element(expandable ? 'button' : entryCount ? 'a' : 'div', null, 'bar-row location-row');
       if (expandable) row.type = 'button';
-      else if (entries.length) row.href = devicesLocationLink(entries[0][2]);
+      else if (entryCount) row.href = devicesLocationLink(group.cities[0]?.[2] ?? group.code);
       const label = element('span', null, 'bar-label');
       const emoji = countryEmoji(group.code || key);
       if (emoji) {
@@ -540,7 +545,7 @@
       if (group.cities.length && !group.countryOnly) {
         label.append(element('span', group.cities.length === 1 ? group.cities[0][0] : I18n.message("{0} cities", [group.cities.length]), 'bar-sublabel'));
       } else if (expandable) {
-        label.append(element('span', I18n.message("{0} locations", [entries.length]), 'bar-sublabel'));
+        label.append(element('span', I18n.message("{0} locations", [entryCount]), 'bar-sublabel'));
       }
       if (expandable) {
         const toggle = element('span', '›', 'location-toggle');
@@ -554,9 +559,9 @@
       if (!expandable) return;
 
       // Each button owns only its city list for the current range and snapshot.
-      let cities;
+      let cities, entries;
       function renderCities() {
-        const expanded = openCountries.has(key);
+        const expanded = key === automaticCountry || openCountries.has(key);
         row.setAttribute('aria-expanded', String(expanded));
         if (!expanded) {
           cities?.remove();
@@ -564,6 +569,7 @@
           return;
         }
         cities = element('div', null, 'city-list');
+        entries ??= entriesOf(group);
         entries.forEach(([name, count, locationKey]) => {
           const link = element('a', null, 'bar-row city-row');
           link.href = devicesLocationLink(locationKey);
@@ -575,7 +581,9 @@
       renderCities();
       row.addEventListener('click', () => {
         locationsTouched = true;
-        if (openCountries.has(key)) openCountries.delete(key); else openCountries.add(key);
+        if (key === automaticCountry) automaticCountry = undefined;
+        else if (openCountries.has(key)) openCountries.delete(key);
+        else openCountries.add(key);
         renderCities();
         row.focus?.();
       });
