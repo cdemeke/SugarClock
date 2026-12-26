@@ -33,14 +33,26 @@ def new_clock(index):
             "registered": False}
 
 
+def encode_clock(clock):
+    return json.dumps(clock, separators=(",", ":"))
+
+
 def save_state(path, clocks):
+    """Save all identities and return their JSON for subsequent checkpoints."""
+    records = [encode_clock(clock) for clock in clocks]
+    write_snapshot(path, records)
+    return records
+
+
+def write_snapshot(path, records):
     # Credentials are private from the moment the temporary file is created.
     temporary = path + ".tmp"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(descriptor, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump({"clocks": clocks}, stream, indent=2)
-        stream.write("\n")
+        stream.write('{"clocks":[')
+        stream.write(",".join(records))
+        stream.write("]}\n")
     os.replace(temporary, path)
 
 
@@ -178,10 +190,10 @@ def main():
     if not 1 <= args.count <= 1000:
         parser.error("--count must be 1-1000; use fleet.load_test for capacity tests (registration is rate limited)")
     clocks = load_state(args.state, args.count)
-    save_state(args.state, clocks)
+    records = save_state(args.state, clocks)
     while True:
         checked, delivered = 0, 0
-        for clock in clocks[:args.count]:
+        for index, clock in enumerate(clocks[:args.count]):
             if not args.once and clock.get("next_checkin_at", 0) > time.time():
                 continue
             try:
@@ -194,7 +206,9 @@ def main():
                 # Do not echo arbitrary exception bodies or credential-bearing data.
                 print(f"visit failed: {type(error).__name__}; HTTP {getattr(error, 'code', 'n/a')}", flush=True)
             finally:
-                save_state(args.state, clocks)
+                # A visit can change only this clock, even on a partial failure.
+                records[index] = encode_clock(clock)
+                write_snapshot(args.state, records)
         if checked:
             print(f"checked in {checked} clocks; processed {delivered} commands", flush=True)
         if args.once:
