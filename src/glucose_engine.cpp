@@ -902,7 +902,9 @@ static void render_state(DisplayState state) {
                         snprintf(trial_line, sizeof(trial_line), "Connecting %s", wifi_trial_ssid());
                         break;
                     case WIFI_TRIAL_CONNECTED:
-                        snprintf(trial_line, sizeof(trial_line), "Successfully connected %s", wifi_get_ip());
+                        // Let even a 15-character IPv4 address scroll into view
+                        // before the setup portal closes after 10 seconds.
+                        snprintf(trial_line, sizeof(trial_line), "OK IP %s", wifi_get_ip());
                         break;
                     case WIFI_TRIAL_FAILED_AUTH:
                         snprintf(trial_line, sizeof(trial_line), "Password rejected");
