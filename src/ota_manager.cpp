@@ -24,6 +24,7 @@
 
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include <http_parser.h>
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <esp_app_format.h>
@@ -59,33 +60,85 @@ struct ManagedInstallRequest {
 };
 static ManagedInstallRequest managed_request;
 
-class CappedManifestStream : public Stream {
+// Arduino-ESP32 2.0.17's writeToStream can wait indefinitely for payload
+// bytes. Keep its header decisions, but time progress on this GET only.
+class ManifestHttpClient final : public HTTPClient {
 public:
-    CappedManifestStream(char* buffer, size_t capacity)
-        : buffer_(buffer), capacity_(capacity), length_(0), overflow_(false) {}
+    // The caller provides OTA_MANIFEST_MAX_BYTES plus one byte for NUL.
+    // Return a byte count, one over the limit for overflow, or -1 on failure.
+    int readManifest(char* body) {
+        if (_size > OTA_MANIFEST_MAX_BYTES) return OTA_MANIFEST_MAX_BYTES + 1;
+        last_read_ms_ = millis();
+        if (_transferEncoding == HTTPC_TE_CHUNKED)
+            return _size == -1 ? readChunks(body) : -1;
+        if (_transferEncoding != HTTPC_TE_IDENTITY || _size < -1) return -1;
 
-    size_t write(uint8_t value) override { return write(&value, 1); }
-    size_t write(const uint8_t* data, size_t size) override {
-        size_t room = length_ < capacity_ ? capacity_ - length_ : 0;
-        size_t copied = size < room ? size : room;
-        if (copied) memcpy(buffer_ + length_, data, copied);
-        length_ += copied;
-        if (copied != size) overflow_ = true;
-        // Report consumption so HTTPClient can drain and close the response.
-        return size;
+        const int limit = _size == -1 ? OTA_MANIFEST_MAX_BYTES + 1 : _size;
+        int used = 0;
+        while (used < limit) {
+            int n = readSome(body + used, limit - used);
+            if (n <= 0) return n == 0 && _size == -1 ? used : -1;
+            used += n;
+        }
+        return used;
     }
-    int available() override { return 0; }
-    int read() override { return -1; }
-    int peek() override { return -1; }
-    void flush() override {}
-    size_t length() const { return length_; }
-    bool overflowed() const { return overflow_; }
 
 private:
-    char* buffer_;
-    size_t capacity_;
-    size_t length_;
-    bool overflow_;
+    uint32_t last_read_ms_ = 0;
+
+    int readSome(char* out, int capacity) {
+        for (;;) {
+            // connected() probes TLS again and can swallow the close reason.
+            const int pending = _client->available();
+            const int n = pending > 0
+                ? _client->read(reinterpret_cast<uint8_t*>(out), min(pending, capacity)) : 0;
+            const uint32_t now = millis();
+            const uint32_t idle = now - last_read_ms_;
+            if (idle > _tcpTimeout || n < 0) return -1;
+            if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
+            if (n > 0) {
+                last_read_ms_ = now;
+                return n;
+            }
+            if (idle >= _tcpTimeout) return -1;
+            delay(1);
+        }
+    }
+
+    int readChunks(char* body) {
+        // HTTPClient already consumed the headers. Prime IDF's decoder with
+        // the selected framing so it checks the zero chunk and trailers too.
+        static const char header[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        struct Output { char* data; int used; } output{body, 0};
+        http_parser parser{};
+        http_parser_init(&parser, HTTP_RESPONSE);
+        parser.data = &output;
+        http_parser_settings callbacks{};
+        callbacks.on_chunk_header = [](http_parser* p) {
+            auto& out = *static_cast<Output*>(p->data);
+            return p->content_length > uint64_t(OTA_MANIFEST_MAX_BYTES - out.used) ? 1 : 0;
+        };
+        callbacks.on_body = [](http_parser* p, const char* data, size_t n) {
+            auto& out = *static_cast<Output*>(p->data);
+            if (n > size_t(OTA_MANIFEST_MAX_BYTES - out.used)) return 1;
+            memcpy(out.data + out.used, data, n);
+            out.used += n;
+            return 0;
+        };
+        callbacks.on_message_complete = [](http_parser* p) {
+            http_parser_pause(p, 1);
+            return 0;
+        };
+        http_parser_execute(&parser, &callbacks, header, sizeof(header) - 1);
+        while (HTTP_PARSER_ERRNO(&parser) == HPE_OK) {
+            char block[256];
+            int n = readSome(block, sizeof(block));
+            if (n <= 0) return -1;
+            http_parser_execute(&parser, &callbacks, block, n);
+        }
+        if (HTTP_PARSER_ERRNO(&parser) == HPE_CB_chunk_header) return OTA_MANIFEST_MAX_BYTES + 1;
+        return HTTP_PARSER_ERRNO(&parser) == HPE_PAUSED ? output.used : -1;
+    }
 };
 
 static void copy_text(char* destination, size_t size, const char* source) {
@@ -211,7 +264,7 @@ static bool download_manifest_from_url(const char* manifest_url, OtaManifest& ma
     WiFiClientSecure client;
     client.setCACert(OTA_TRUSTED_ROOTS_PEM);
     client.setHandshakeTimeout(15);
-    HTTPClient http;
+    ManifestHttpClient http;
     String url = manifest_url ? manifest_url : "";
     int code = open_https_with_redirects(http, client, url, error, error_size);
     if (code != HTTP_CODE_OK) {
@@ -234,17 +287,15 @@ static bool download_manifest_from_url(const char* manifest_url, OtaManifest& ma
         http.end();
         return false;
     }
-    CappedManifestStream sink(body, OTA_MANIFEST_MAX_BYTES);
-    int written = http.writeToStream(&sink);
+    int length = http.readManifest(body);
     http.end();
-    if (written < 0 || sink.overflowed() || sink.length() == 0 ||
-        (content_length >= 0 && sink.length() != static_cast<size_t>(content_length))) {
-        copy_text(error, error_size, sink.overflowed() ? "manifest_too_large" : "manifest_read_failed");
+    if (length <= 0 || length > OTA_MANIFEST_MAX_BYTES) {
+        copy_text(error, error_size, length > OTA_MANIFEST_MAX_BYTES ? "manifest_too_large" : "manifest_read_failed");
         free(body);
         return false;
     }
-    body[sink.length()] = '\0';
-    bool parsed = ota_manifest_parse(body, sink.length(), manifest, error, error_size);
+    body[length] = '\0';
+    bool parsed = ota_manifest_parse(body, length, manifest, error, error_size);
     free(body);
     return parsed;
 }
