@@ -25,6 +25,9 @@ void netcheck_request();
 // This only sets an atomic flag; netcheck_loop performs the work.
 void netcheck_configuration_changed();
 
+// Main-loop cleanup only while HTTP, BLE or OTA prevents running probes.
+void netcheck_while_busy();
+
 bool netcheck_running();
 
 NetCheckResult netcheck_dns();
