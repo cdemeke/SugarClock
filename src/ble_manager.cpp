@@ -234,11 +234,13 @@ void execute(JsonDocument& in,JsonDocument& out) {
  } else if(!strcmp(op,"settings.get")) {
   ConfigGuard guard;config_public(out["settings"].to<JsonObject>(),config_get());out["saved"]=config_is_durable();
  } else if(!strcmp(op,"schema.get")) {
-  // Page to stay below the fixed message budget.
-  JsonDocument all;config_schema(all.to<JsonArray>());int page=in["page"]|0;
-  if(page<0 || page>10) { out["error"]="invalid_page";return; }
-  auto fields=out["fields"].to<JsonArray>();for(size_t i=page*16;i<all.size() && i<size_t((page+1)*16);++i) fields.add(all[i]);
-  out["more"]=(page+1)*16<int(all.size());
+  // Check bounds before narrowing or an oversized integer defaults to page zero.
+  const JsonVariantConst requested=in["page"];
+  if(requested<0 || requested>10) { out["error"]="invalid_page";return; }
+  const int page=requested|0;
+  constexpr size_t pageSize=16;
+  auto fields=out["fields"].to<JsonArray>();
+  out["more"]=config_schema_slice(fields,page*pageSize,pageSize);
  } else if(!strcmp(op,"status.get")) status(out["status"].to<JsonObject>());
  else if(!strcmp(op,"settings.patch")) {
   if(ota_is_busy()) { out["error"]="busy";return; }

@@ -99,13 +99,25 @@ const Field fields[] = {
 };
 }
 void config_schema(JsonArray a) {
+ config_schema_slice(a,0,sizeof(fields)/sizeof(fields[0]));
+}
+bool config_schema_slice(JsonArray a,size_t skip,size_t limit) {
  for(const auto& f:fields) {
   if(!strncmp(f.name,"wifi_",5) || !strcmp(f.name,"ambient_creature")) continue;
-  JsonObject o=a.add<JsonObject>(); o["key"]=f.name;
-  o["type"]=f.secret?"secret":f.kind==Kind::Text?"text":f.kind==Kind::Bool?"bool":"int";
+  if(skip) { --skip;continue; }
+  if(!limit) return true;
+  --limit;
+  JsonObject o=a.add<JsonObject>();
+  // Field names are string literals in the static table, never configuration data.
+  o["key"]=JsonString(f.name,true);
+  if(f.secret) o["type"]="secret";
+  else if(f.kind==Kind::Text) o["type"]="text";
+  else if(f.kind==Kind::Bool) o["type"]="bool";
+  else o["type"]="int";
   if(f.kind==Kind::Text) o["max_length"]=f.size-1;
   else if(f.kind!=Kind::Bool) { o["min"]=f.lo; o["max"]=f.hi; }
  }
+ return false;
 }
 void config_public(JsonObject o,const AppConfig& c) {
  for(const auto& f:fields) {

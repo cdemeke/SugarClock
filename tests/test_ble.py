@@ -4,6 +4,21 @@ import tempfile
 import unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 class BLEHostTests(unittest.TestCase):
+    def test_schema_pages(self):
+        library=ROOT/'.pio/libdeps/esp32dev/ArduinoJson/src'
+        if not library.exists():
+            self.skipTest('Run pio pkg install or pio run first for pinned ArduinoJson headers')
+        with tempfile.TemporaryDirectory() as tmp:
+            source=(ROOT/'src/ble_manager.cpp').read_text()
+            start=source.index('else if(!strcmp(op,"schema.get")) {')
+            end=source.index('} else if(!strcmp(op,"status.get"))',start)
+            (pathlib.Path(tmp)/'ble_schema.inc').write_text(source[source.index('{',start)+1:end])
+            exe=str(pathlib.Path(tmp)/'ble-schema')
+            subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-Iinclude','-I'+tmp,
+                            '-I'+str(library),'tests/test_ble_schema.cpp','src/config_patch.cpp',
+                            'src/libre_patient.cpp','-o',exe],cwd=ROOT,check=True)
+            subprocess.run([exe],cwd=ROOT,check=True)
+
     def test_discovery_and_admission_during_network_pause(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/ble_manager.cpp').read_text()
