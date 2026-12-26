@@ -28,6 +28,7 @@ static uint8_t current_brightness = 40;
 static uint8_t transition_level = 255;
 static bool composing_frame = false;
 static bool frame_pending = false;
+static bool frame_forced = false;
 static DisplayFrame frame_buffers[2];
 static uint8_t published_index = 0;
 static bool viewer_requested = false;
@@ -102,6 +103,7 @@ void display_clear() {
 void display_begin_frame() {
     composing_frame = true;
     frame_pending = false;
+    frame_forced = false;
 }
 
 static void commit_frame(bool force);
@@ -110,15 +112,16 @@ void display_end_frame() {
     composing_frame = false;
     if (frame_pending) {
         frame_pending = false;
-        commit_frame(false);
+        commit_frame(frame_forced);
     }
 }
 
-void display_show() {
+void display_show(bool force) {
     // Normal, OTA and pairing renderers share one framebuffer. Sending each
     // intermediate image makes the LEDs alternate even within a single loop.
     if (composing_frame) {
         frame_pending = true;
+        frame_forced |= force;
         return;
     }
     commit_frame(true);

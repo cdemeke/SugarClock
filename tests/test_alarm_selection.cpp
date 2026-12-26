@@ -51,7 +51,7 @@ static uint8_t normal_brightness = 40, brightness = 40;
 static int shows = 0;
 static uint8_t effective_brightness() { return normal_brightness; }
 void display_set_brightness(uint8_t value) { brightness = value; }
-void display_show() { ++shows; }
+void display_show(bool force) { assert(force); ++shows; }
 static std::vector<std::string> notes;
 void notify_push(const char* text, int duration_sec, bool urgent) {
     assert(duration_sec == 2 && !urgent);

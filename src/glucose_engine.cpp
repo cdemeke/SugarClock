@@ -291,7 +291,9 @@ static void update_alarm_flash() {
     if (on != alarm_flash_on) {
         alarm_flash_on = on;
         if (!on) display_set_brightness(normal);
-        display_show();
+        // Preserve every existing flash submission, including a rising edge
+        // between scheduled renders. A 150 ms pulse has only 3–4 chances.
+        display_show(/*force=*/true);
     }
 }
 

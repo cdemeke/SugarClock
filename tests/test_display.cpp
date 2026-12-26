@@ -38,6 +38,14 @@ int main() {
 
  // Brightness-only alarm pulse and fade edges must update immediately.
  submit(false, 40);
+ const int before_force = FastLED.shows;
+ display_begin_frame();
+ display_show(true);
+ display_show(); // A later layer can't cancel the forced transfer.
+ assert(FastLED.shows == before_force);
+ display_end_frame();
+ assert(FastLED.shows == before_force + 1);
+ submit(false, 40); // Force applies to just one composed frame.
  display_set_brightness(200);
  submit(true, 200);
  display_set_brightness(40);

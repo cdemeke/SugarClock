@@ -45,7 +45,7 @@ bool buzzer_test_active() {return false;}
 uint16_t buzzer_sweep_hz() {return 0;}
 void notify_push(const char*,int,bool) {}
 void display_set_brightness(uint8_t) {}
-void display_show() {}
+void display_show(bool) {}
 uint8_t effective_brightness() {return 40;}
 bool engine_low_glucose_lock_active() { return false; }
 #include "glucose_switch.inc"
