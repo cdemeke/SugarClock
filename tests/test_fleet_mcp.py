@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -506,6 +507,35 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(ready_cand["gate"], "ready_to_promote")
         self.assertEqual(ready_cand["recommended_wait_days"], 0)
         self.assertIn("Stage 2/4", ready_cand["next_action"])
+
+    def test_rollout_filters_apply_before_the_response_cap(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        full = client.list_rollouts()
+        self.assertEqual(set(full), {"rollouts"})
+        stable = [r for r in full["rollouts"] if r["kind"] == "stable"]
+        newest = stable[0]
+        self.assertTrue(newest["targets"])
+        args = {"kind": "stable", "limit": 1, "include_targets": True, "target_status": "unknown"}
+        # Fit the filtered reply, but not the same rollout with per-clock rows.
+        expected = {"total_matching": len(stable), "rollouts": [{**newest, "targets": []}]}
+        with patch("fleet.client.MAX_RESPONSE_BYTES", len(json.dumps(expected).encode())):
+            error, filtered = self._call(mcp, "fleet_list_rollouts", args)
+            self.assertFalse(error, filtered)
+            self.assertEqual(filtered["total_matching"], len(stable))
+            self.assertEqual(filtered["rollouts"], [
+                {**newest, "targets": [], "stage_summary": build_stage_summary(newest)}
+            ])
+            error, oversized = self._call(mcp, "fleet_list_rollouts", {**args, "target_status": None})
+            self.assertTrue(error)
+            self.assertIn("exceeded size limit", oversized["error"])
+
+        # A legacy server returns the full list regardless of query parameters.
+        with patch.object(client, "request", return_value=full):
+            error, legacy = self._call(mcp, "fleet_list_rollouts", args)
+            self.assertFalse(error, legacy)
+            self.assertEqual(legacy["rollouts"], filtered["rollouts"])
+            self.assertEqual(legacy["total_matching"], len(stable))
 
     def test_cli_check_reports_live_counts(self):
         with tempfile.TemporaryDirectory() as directory:

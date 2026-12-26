@@ -472,7 +472,11 @@ def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str
     limit = _optional_int(args, "limit", default=10, minimum=1, maximum=100)
     include_targets = bool(_optional_bool(args, "include_targets", default=False))
     target_status = _optional_str(args, "target_status")
-    rollouts = client.list_rollouts().get("rollouts", [])
+    # Older servers ignore the view parameters. Keep filtering locally as well.
+    data = client.list_rollouts(
+        view_limit=limit, kind=kind, include_targets=include_targets, target_status=target_status
+    )
+    rollouts = data.get("rollouts", [])
     if kind:
         rollouts = [item for item in rollouts if item.get("kind") == kind]
     result = []
@@ -487,7 +491,7 @@ def _handle_list_rollouts(client: FleetClient, args: dict[str, Any]) -> dict[str
         result.append(entry)
     return {
         "observed_at": _utc_now_iso(),
-        "total_matching": len(rollouts),
+        "total_matching": data.get("total_matching", len(rollouts)),
         "rollouts": result,
     }
 

@@ -95,6 +95,61 @@ class RolloutTests(unittest.TestCase):
             value["features"] = features
         return self.client.post("/device/v1/check-in", json=value, headers=self.auth)
 
+    def test_rollout_list_view_filters_within_latest_100_and_keeps_all_counts(self):
+        path = "/admin/api/rollouts"
+        self.assertEqual(self.client.get(path).json, {"rollouts": []})
+        self.assertEqual(self.client.get(path + "?view_limit=1").json, {"rollouts": [], "total_matching": 0})
+        release = self.release()
+        installation = self.clock()
+        with self.app.app_context():
+            db = get_db()
+            db.executemany(
+                "INSERT INTO rollouts(release_id,kind,percentage,created_at,administrator) "
+                "VALUES(?,?,100,1,'admin')",
+                [(release, "stable" if i in (1, 3, 101) else "candidate") for i in range(1, 103)],
+            )
+            db.execute("INSERT INTO rollout_cohort VALUES(101,?,0)", (installation,))
+            db.executemany(
+                "INSERT INTO rollout_targets(id,rollout_id,installation_id,status,offered_at,updated_at) "
+                "VALUES(?,101,?,?,?,?)",
+                [
+                    ("a", installation, "failed", 1, 2),
+                    ("b", "gone", "failed", 1, 3),
+                    ("c", "waiting", "targeted", None, 4),
+                    ("d", "zero", "targeted", 0, 5),
+                    ("e", "offered", "targeted", 1, 6),
+                    ("f", "validated", "boot_validated", 1, 7),
+                ],
+            )
+            db.commit()
+
+        full = self.client.get(path).json
+        self.assertEqual(set(full), {"rollouts"})
+        self.assertEqual([r["id"] for r in full["rollouts"]], list(range(102, 2, -1)))
+        stable = full["rollouts"][1]
+        self.assertEqual(stable, self.client.get(path + "/101").json["rollout"])
+        self.assertEqual(stable["target_count"], 6)
+        self.assertEqual(stable["outcomes"]["waiting_for_contact"], 2)
+        self.assertEqual(stable["cohort_count"], 1)
+        view = path + "?kind=stable&view_limit=1"
+        self.assertEqual(self.client.get(view).json, {"total_matching": 2, "rollouts": [stable]})
+        failed = self.client.get(view + "&target_status=failed").json
+        targets = [t for t in stable["targets"] if t["status"] == "failed"]
+        self.assertEqual([t["id"] for t in targets], ["b", "a"])
+        self.assertIsNone(targets[0]["device_id"])
+        self.assertEqual(failed, {"total_matching": 2, "rollouts": [{**stable, "targets": targets}]})
+        summary = self.client.get(view + "&include_targets=0&target_status=failed").json
+        self.assertEqual(summary["rollouts"], [{k: v for k, v in stable.items() if k != "targets"}])
+        empty = self.client.get(path + "?target_status=unknown").json
+        self.assertEqual(empty["total_matching"], 100)
+        for actual, expected in zip(empty["rollouts"], full["rollouts"], strict=True):
+            self.assertEqual(actual, {**expected, "targets": []})
+
+    def test_rollout_list_rejects_invalid_view_options(self):
+        for query in ("view_limit=0", "view_limit=101", "view_limit=x", "kind=other", "include_targets=2"):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get("/admin/api/rollouts?" + query).status_code, 400)
+
     def test_frozen_cohort_expansion_and_legacy_exclusion(self):
         ids = [self.clock() for _ in range(20)]
         legacy = self.clock(False)

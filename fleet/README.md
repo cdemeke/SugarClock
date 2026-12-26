@@ -149,6 +149,10 @@ confirm expected device counts, and exercise a test clock before starting a roll
 
 Agents can inspect fleet status, synchronize signed releases, and manage rollouts through a local `stdio` MCP server (`fleet/mcp_server.py`, pure Python 3 standard library — no extra packages required) instead of driving the web UI visually.
 
+Use `fleet_list_rollouts(limit=1, include_targets=true, target_status="failed")` to inspect failures on the newest rollout. The tool filters the latest 100 rollouts by kind before applying the limit. Counts and stage summaries cover all targets, even when only failures are listed.
+
+`GET /admin/api/rollouts` still returns the full latest 100 with targets by default. The optional query parameters are `view_limit` (1–100), `kind` (`stable` or `candidate`), `include_targets` (0 or 1), and `target_status` (exact match on returned rows). A filtered response includes `total_matching` before the limit. Older servers may send the full list for local filtering. Responses over the client's 4 MiB limit fail explicitly.
+
 1. **Enable API tokens on the Fleet server:** Set `FLEET_ADMIN_TOKENS_ENABLED=1` in `fleet/.env` and restart the service. Token authentication is disabled by default.
 2. **Mint a scoped token in the dashboard:** Sign into `/admin/tokens` with GitHub OAuth (token management is strictly browser-session-only and never accessible via bearer tokens). Pick a label per machine (for example `macbook-mcp`), select only the scopes you need (`read`, `releases:sync`, `rollouts:candidate`, and optionally `rollouts:stable`), and choose your allowlisted test clock UUID(s) if granting `rollouts:candidate`. Only the SHA-256 hash is stored in SQLite.
 3. **Store the token locally on each computer:**

@@ -523,10 +523,32 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
 @scope_required("read")
 def api_rollouts():
     connection = get_db()
-    rows = connection.execute(
-        "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
-    ).fetchall()
-    return {"rollouts": rollouts.serialize_many(connection, rows)}
+    latest = "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
+    args = request.args
+    if not any(key in args for key in ("view_limit", "kind", "include_targets", "target_status")):
+        return {"rollouts": rollouts.serialize_many(connection, connection.execute(latest))}
+
+    limit = args.get("view_limit", type=int) if "view_limit" in args else 100
+    if limit is None or not 1 <= limit <= 100:
+        raise ApiError("invalid_limit", "view_limit must be between 1 and 100")
+    kind = args.get("kind")
+    if kind is not None and kind not in ("candidate", "stable"):
+        raise ApiError("invalid_kind", "kind must be candidate or stable")
+    include = args.get("include_targets", "1")
+    if include not in ("0", "1"):
+        raise ApiError("invalid_include_targets", "include_targets must be 0 or 1")
+
+    # Keep the history window, outcome counts and filtered details on one snapshot.
+    with connection:
+        connection.execute("BEGIN")
+        matches = [row for row in connection.execute(latest) if not kind or row["kind"] == kind]
+        return {
+            "total_matching": len(matches),
+            "rollouts": rollouts.serialize_many(
+                connection, matches[:limit], include_targets=include == "1",
+                target_status=args.get("target_status") or None,
+            ),
+        }
 
 
 @bp.get("/api/rollouts/<int:rollout_id>")

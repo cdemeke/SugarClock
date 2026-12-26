@@ -29,7 +29,7 @@ def compatible(device):
     )
 
 
-def _serialize_one(row, release, cohort_count, targets):
+def _serialize_one(row, release, cohort_count, targets, *, counts=None):
     value = dict(row)
     value["stage_changed_at"] = value.get("stage_changed_at") or value["created_at"]
     value["release"] = dict(release)
@@ -37,7 +37,7 @@ def _serialize_one(row, release, cohort_count, targets):
     value["release_version"] = release["version"]
     value["paused"] = bool(row["paused"])
     value["cohort_count"] = cohort_count
-    value["target_count"] = len(targets)
+    value["target_count"] = 0
     value["outcomes"] = {
         k: 0
         for k in (
@@ -50,11 +50,19 @@ def _serialize_one(row, release, cohort_count, targets):
             "rolled_back",
         )
     }
-    for target in targets:
-        value["outcomes"][target["status"]] += 1
-        if target["status"] == "targeted" and not target["offered_at"]:
-            value["outcomes"]["waiting_for_contact"] += 1
-    value["targets"] = [dict(t) for t in targets]
+    if counts is None:
+        value["target_count"] = len(targets)
+        for target in targets:
+            value["outcomes"][target["status"]] += 1
+            if target["status"] == "targeted" and not target["offered_at"]:
+                value["outcomes"]["waiting_for_contact"] += 1
+    else:
+        for status, count, waiting in counts:
+            value["target_count"] += count
+            value["outcomes"][status] += count
+            value["outcomes"]["waiting_for_contact"] += waiting
+    if targets is not None:
+        value["targets"] = [dict(t) for t in targets]
     value["rounding"] = "ceil(percentage × frozen cohort / 100)"
     return value
 
@@ -73,7 +81,7 @@ def serialize(connection, row):
     return _serialize_one(row, release, cohort_count, targets)
 
 
-def serialize_many(connection, rows):
+def serialize_many(connection, rows, *, include_targets=True, target_status=None):
     rows = list(rows)
     if not rows:
         return []
@@ -94,19 +102,36 @@ def serialize_many(connection, rows):
             rollout_ids,
         )
     }
-    targets_by_rollout = {rid: [] for rid in rollout_ids}
-    for t in connection.execute(
-        f"SELECT t.*,d.id AS device_id,d.last_checkin_at,d.friendly_name FROM rollout_targets t "
-        f"LEFT JOIN devices d USING(installation_id) WHERE t.rollout_id IN ({id_ph}) ORDER BY t.updated_at DESC",
-        rollout_ids,
-    ):
-        targets_by_rollout[t["rollout_id"]].append(t)
+    # Filter only details. Stage summaries and health gates need every outcome.
+    counts = {}
+    if not include_targets or target_status:
+        counts = {rid: [] for rid in rollout_ids}
+        for rid, status, count, waiting in connection.execute(
+            "SELECT rollout_id, status, COUNT(*), "
+            "SUM(CASE WHEN status='targeted' AND (offered_at IS NULL OR offered_at=0) THEN 1 ELSE 0 END) "
+            f"FROM rollout_targets WHERE rollout_id IN ({id_ph}) GROUP BY rollout_id, status",
+            rollout_ids,
+        ):
+            counts[rid].append((status, count, waiting))
+
+    targets_by_rollout = {}
+    if include_targets:
+        targets_by_rollout = {rid: [] for rid in rollout_ids}
+        status_filter = " AND t.status=?" if target_status else ""
+        for t in connection.execute(
+            "SELECT t.*,d.id AS device_id,d.last_checkin_at,d.friendly_name FROM rollout_targets t "
+            f"LEFT JOIN devices d USING(installation_id) WHERE t.rollout_id IN ({id_ph})"
+            f"{status_filter} ORDER BY t.updated_at DESC",
+            [*rollout_ids, target_status] if target_status else rollout_ids,
+        ):
+            targets_by_rollout[t["rollout_id"]].append(t)
     return [
         _serialize_one(
             row,
             releases[row["release_id"]],
             cohort_counts.get(row["id"], 0),
-            targets_by_rollout[row["id"]],
+            targets_by_rollout.get(row["id"]),
+            counts=counts.get(row["id"]),
         )
         for row in rows
     ]
