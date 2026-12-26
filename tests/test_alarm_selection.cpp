@@ -48,8 +48,8 @@ int http_get_failure_count() { return failures; }
 bool http_has_ever_received() { return ever_received; }
 #define FAILURE_STALE_COUNT 5
 static uint8_t normal_brightness = 40, brightness = 40;
-static int shows = 0;
-static uint8_t effective_brightness() { return normal_brightness; }
+static int shows = 0, brightness_reads = 0;
+static uint8_t effective_brightness() { ++brightness_reads; return normal_brightness; }
 void display_set_brightness(uint8_t value) { brightness = value; }
 void display_show() { ++shows; }
 static std::vector<std::string> notes;
@@ -120,6 +120,7 @@ int main() {
     run(200); assert(!sounding());
     run(150); assert(sounding());
     run(200); assert(!sounding() && !buzzer_is_active());
+    assert(brightness_reads == 0 && shows == 0);
 
     // --- URGENT alarm at 50% duty, 2700 Hz, flashing the display even at night.
     normal_brightness = 5;  // night mode
@@ -131,8 +132,14 @@ int main() {
     const unsigned long start = now_ms;
     run(1); assert(sounding() && ledc_hz == 2700 && brightness == 200);
     assert(buzzer_active_alarm() == ALARM_URGENT && buzzer_alarm_output_on());
-    run(150); assert(!sounding() && brightness == 5);
-    run(100); assert(sounding() && brightness == 200);
+    assert(brightness_reads == 1 && shows == 1);
+    run(149); assert(brightness_reads == 150 && shows == 1);
+    normal_brightness = 0;  // A settings change right at the falling edge.
+    run(1); assert(!sounding() && brightness == 0);
+    assert(brightness_reads == 151 && shows == 2);
+    run(99); assert(brightness_reads == 151 && shows == 2);
+    normal_brightness = 5;
+    run(1); assert(sounding() && brightness == 200 && shows == 3);
     run(1300 - 250); assert(!sounding() && brightness == 5 && buzzer_is_active());
     assert(freq_changes == 5);  // pitch set once per pulse
     run(6000 - (now_ms - start)); run(1); assert(sounding());
@@ -237,6 +244,5 @@ int main() {
     // Glucose off silences everything except an explicit test.
     reading.glucose = 40; cfg.glucose_enabled = false;
     run(10); assert(!buzzer_is_active() && !engine_alert_sounding());
-    (void)shows;
     return 0;
 }
