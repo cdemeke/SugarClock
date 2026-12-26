@@ -67,7 +67,18 @@ public struct Reassembly {
     var packetLimit: Int { get }
     func write(_ packet: Data) async throws
     func read() async throws -> Data
+    /// Ask the clock to push replies. False keeps every reply on the read path.
+    func subscribe() async throws -> Bool
+    /// Forget packets pushed for earlier requests.
+    func discardPushed()
+    /// The next pushed packet, or nil when none arrives within `seconds`.
+    func pushed(within seconds: TimeInterval) async throws -> Data?
     func close()
+}
+public extension ClockTransport {
+    func subscribe() async throws -> Bool {false}
+    func discardPushed() {}
+    func pushed(within seconds: TimeInterval) async throws -> Data? {nil}
 }
 /// Checkpoints are private metadata until the last schema page arrives. The
 /// session coordinator discards them whenever verified boot identity changes.
@@ -81,6 +92,7 @@ public struct Reassembly {
     public let transport: ClockTransport
     private var nextID: UInt16=1
     private var busy=false
+    private var streaming=false
     public var requestTimeout:TimeInterval
     private let pollDelay:UInt64
     public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
@@ -107,6 +119,8 @@ public struct Reassembly {
         busy=true;defer {busy=false}
         let id=nextID;nextID+=1
         var message=fields;message["v"]=1;message["id"]=Int(id);message["op"]=operation
+        let stream=streaming;var pushing=stream
+        if stream {message["stream"]=true;transport.discardPushed()}
         let bytes=try JSONSerialization.data(withJSONObject:message,options:[.sortedKeys])
         for packet in try Frame.split(bytes,id:id,packetLimit:transport.packetLimit) {
             try Task.checkCancellation();try await transport.write(packet.data)
@@ -115,10 +129,23 @@ public struct Reassembly {
         var emptyReads=0
         while Date()<deadline {
             try Task.checkCancellation()
-            let frame=try Frame(data:await transport.read())
+            let frame:Frame
+            if pushing {
+                let pushed=try await transport.pushed(within:SessionPolicy.pushedReplyTimeout).flatMap {try? Frame(data:$0)}
+                if let pushed,pushed.id != id {continue}
+                // A piece is late, lost or out of order. The clock still holds this reply, so
+                // read it within the same deadline. Never send the command again.
+                guard let pushed,pushed.offset<=assembly.bytes.count else {pushing=false;continue}
+                frame=pushed
+            } else {frame=try Frame(data:await transport.read())}
             if frame.id != id || frame.total==0 {
                 emptyReads+=1
                 try await Task.sleep(nanoseconds:SessionPolicy.mailboxDelay(emptyReads:emptyReads,maximum:pollDelay));continue
+            }
+            if stream,frame.offset>assembly.bytes.count {
+                // Core Bluetooth reports pushed and read values alike, so a piece already
+                // on its way when reading began can answer the read. Ask again for ours.
+                try await transport.write(Frame(flags:2,id:id,offset:assembly.bytes.count,total:frame.total).data);continue
             }
             emptyReads=0
             let complete=try assembly.append(frame,expectedID:id)
@@ -127,8 +154,13 @@ public struct Reassembly {
                       response["v"] as? Int==1, response["id"] as? Int==Int(id),
                       let state=response["state"] as? String, ["queued","applied","failed"].contains(state) else { throw ClockError.malformed }
                 if let error=response["error"] as? String { throw ClockError.rejected(error + (response["field"].map { ": \($0)" } ?? "")) }
+                // The link is authenticated by now, so subscribing never starts pairing.
+                if operation=="hello",!streaming,(response["capabilities"] as? [String])?.contains("response.stream")==true {
+                    streaming=try await transport.subscribe()
+                }
                 return response
             }
+            if pushing {continue}
             try await transport.write(Frame(flags:2,id:id,offset:assembly.bytes.count,total:frame.total).data)
         }
         transport.close();throw ClockError.timeout

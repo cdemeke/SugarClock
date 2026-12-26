@@ -22,6 +22,7 @@
 #include <mbedtls/sha256.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <nimble/porting/nimble/include/os/os_mbuf.h>
 
 #ifndef SUGARCLOCK_BLE_COEXIST_TEST
 #define SUGARCLOCK_BLE_COEXIST_TEST 0
@@ -29,6 +30,10 @@
 #if SUGARCLOCK_BLE_COEXIST_TEST && SUGARCLOCK_TLS_TX_BYTES != 4096
 #error "The coexistence experiment requires the reduced TLS send buffer"
 #endif
+
+// NimBLE's count of free controller send buffers. It returns to its starting
+// value only after the phone's radio has acknowledged every packet sent to it.
+extern "C" uint16_t ble_hs_hci_avail_pkts;
 
 namespace {
 NimBLEServer* server=nullptr;
@@ -49,6 +54,12 @@ bool enabled=false,queued=false,working=false,suspended=false,responsePending=fa
 std::atomic<bool> networkLease{false};
 std::atomic<uint32_t> networkReleasedAt{0};
 uint32_t networkWaitingSince=0;
+// Reply notifications. Guarded by mutex except the lock-free idle check.
+constexpr int NotifyReserve=6; // NimBLE buffers left free for ATT and pairing traffic.
+constexpr uint32_t NotifyBudgetMs=2; // Longest one loop pass keeps starting sends.
+std::atomic<bool> streaming{false};
+bool subscribed=false,pulled=false;
+uint16_t streamOffset=0,sendBuffers=0;
 uint16_t workID=0,workLen=0;
 std::atomic<uint32_t> sessionEpoch{0};
 uint32_t workEpoch=0;
@@ -69,7 +80,7 @@ bool allowed(NimBLEConnInfo& c) {
  return secure && connection==c.getConnHandle() && peerAuthorized(c);
 }
 void disconnect() { uint16_t c=connection;if(server && c!=BLE_HS_CONN_HANDLE_NONE) server->disconnect(c); }
-void clearMailbox() { receiver.reset();memset(response,0,sizeof(response));responseID=responseLen=responseOffset=lastID=0;queued=false;responsePending=false; }
+void clearMailbox() { receiver.reset();memset(response,0,sizeof(response));responseID=responseLen=responseOffset=lastID=0;queued=false;responsePending=subscribed=streaming=pulled=false;streamOffset=0; }
 void rejectPeer(NimBLEConnInfo& c,const char* reason) {
  Serial.printf("[BLE] Rejecting handle=%u reason=%s\n",unsigned(c.getConnHandle()),reason);
  if(server) server->disconnect(c.getConnHandle());
@@ -183,17 +194,21 @@ class Characteristics:public NimBLECharacteristicCallbacks {
   Guard g;lastActivity=millis();
   const uint8_t* p=value.data();size_t n=value.size();
   if(n==scble::Header && p[0]==1 && p[1]==2) {
-   if(scble::u16(p+2)==responseID && scble::u16(p+6)==responseLen && scble::u16(p+4)<=responseLen) responseOffset=scble::u16(p+4);
+   if(scble::u16(p+2)==responseID && scble::u16(p+6)==responseLen && scble::u16(p+4)<=responseLen) {
+    // The phone is reading instead, so stop pushing and protect the rest of the reply.
+    streaming=false;pulled=true;responseOffset=scble::u16(p+4);
+    responsePending=responsePending || responseOffset<responseLen;
+   }
    return;
   }
   if(queued || working) {disconnect();return;}
   auto result=receiver.accept(p,n,millis());
   if(result==scble::Result::Invalid) { receiver.reset();disconnect();return; }
-  if(result==scble::Result::Complete) queued=true;
+  if(result==scble::Result::Complete) {queued=true;streaming=pulled=false;}
  }
  void onRead(NimBLECharacteristic* ch,NimBLEConnInfo& c) override {
   if(!allowed(c)) {ch->setValue("");rejectPeer(c,"read_security");return;}
-  Guard g;lastActivity=millis();
+  Guard g;lastActivity=millis();streaming=false;pulled=true;
   uint8_t packet[scble::MaxPacket];
   size_t capacity=std::min<size_t>(scble::MaxPacket,c.getMTU()-3);
   size_t len=std::min<size_t>(capacity-scble::Header,responseLen-responseOffset);
@@ -201,7 +216,46 @@ class Characteristics:public NimBLECharacteristicCallbacks {
   memcpy(packet+scble::Header,response+responseOffset,len);ch->setValue(packet,len+scble::Header);
   if(responseLen && responseOffset+len==responseLen) responsePending=false;
  }
+ void onSubscribe(NimBLECharacteristic*,NimBLEConnInfo& c,uint16_t value) override {
+  // Also runs when NimBLE restores a bonded phone's subscription, after encryption.
+  if(!allowed(c)) {rejectPeer(c,"subscribe_security");return;}
+  Guard g;subscribed=value&1;if(!subscribed) streaming=false;
+ }
 } characteristics;
+// Main loop task only. NimBLE's host task runs the callbacks above and may take
+// the mailbox lock in them, so each piece is copied under the lock and sent
+// outside it. Advertising restarts only on this task, so no other phone can take
+// over the connection handle between the security check and the send.
+void pushReply() {
+ if(!streaming) return;
+ const uint32_t started=millis();
+ do {
+  const uint16_t handle=connection;
+  const size_t capacity=std::min<size_t>(scble::MaxPacket,std::max<int>(server->getPeerMTU(handle)-3,0));
+  uint8_t packet[scble::MaxPacket];size_t len=0;uint32_t epoch;uint16_t id,offset;
+  { Guard g;if(!streaming || !subscribed || capacity<=scble::Header) return;
+    epoch=sessionEpoch;id=responseID;offset=streamOffset;
+    if(offset==responseLen) {
+     // Handed to the stack is not delivered: keep the network from pausing
+     // Bluetooth until the phone has acknowledged every piece.
+     if(ble_hs_hci_avail_pkts>=sendBuffers) {streaming=responsePending=false;lastActivity=millis();}
+     return;
+    }
+    len=std::min<size_t>(capacity-scble::Header,responseLen-offset);
+    scble::header(packet,1,id,offset,responseLen);memcpy(packet+scble::Header,response+offset,len); }
+  if(os_msys_num_free()<NotifyReserve) return; // Resume on a later pass.
+  NimBLEConnInfo peer=server->getPeerInfoByHandle(handle);
+  if(epoch!=sessionEpoch) return;
+  if(!allowed(peer)) {
+   {Guard g;if(epoch==sessionEpoch) streaming=false;}
+   if(connection==handle) rejectPeer(peer,"notify_security");
+   return;
+  }
+  if(!tx->notify(packet,len+scble::Header,handle)) return;
+  { Guard g;if(epoch!=sessionEpoch || !streaming || id!=responseID || offset!=streamOffset) return;
+    streamOffset+=len;lastActivity=millis(); }
+ } while(millis()-started<NotifyBudgetMs);
+}
 void status(JsonObject o) {
  o["wifi"]=wifi_get_status();o["trial"]=wifi_trial_status_str();
  o["trial_detail"]=wifi_trial_detail();o["network_saved"]=config_has_wifi();o["configuration_saved"]=config_is_durable();
@@ -230,7 +284,7 @@ void execute(JsonDocument& in,JsonDocument& out) {
   out["firmware"]=SUGARCLOCK_VERSION;out["hardware"]="ulanzi-tc001-esp32-4mb";
   out["ota_disconnect"]=true;out["max_message"]=scble::MaxMessage;out["max_packet"]=scble::MaxPacket;
   auto a=out["capabilities"].to<JsonArray>();
-  for(auto cap:{"settings.patch","wifi.trial","wifi.enterprise.preserve","ota.signed_wifi","bonds.physical_reset","schema","network.pause","identify","alarm.test"}) a.add(cap);
+  for(auto cap:{"settings.patch","wifi.trial","wifi.enterprise.preserve","ota.signed_wifi","bonds.physical_reset","schema","network.pause","identify","alarm.test","response.stream"}) a.add(cap);
  } else if(!strcmp(op,"settings.get")) {
   ConfigGuard guard;config_public(out["settings"].to<JsonObject>(),config_get());out["saved"]=config_is_durable();
  } else if(!strcmp(op,"schema.get")) {
@@ -308,6 +362,7 @@ void ble_init() {
  snprintf(identity,sizeof(identity),"%012llX",ESP.getEfuseMac());scble::discovery_name(name,sizeof(name),identity);
  loadBondOrder();admittedPairing=false; // Before the NimBLE host task can call back.
  if(!NimBLEDevice::init(name)) { Serial.println("[BLE] Unavailable; normal clock operation continues");return; }
+ sendBuffers=ble_hs_hci_avail_pkts; // Host is synchronized and no phone can be connected yet.
  NimBLEDevice::setDeviceCallbacks(&deviceCallbacks);
  if(config_bond_reset_pending() && NimBLEDevice::deleteAllBonds()) config_bond_reset_finished();
  NimBLEDevice::setSecurityAuth(true,true,true);ble_hs_cfg.sm_sc_only=1;
@@ -319,7 +374,7 @@ void ble_init() {
  auto* service=server->createService(scble::Service);
  if(!service) { NimBLEDevice::deinit(true);server=nullptr;return; }
  auto* rx=service->createCharacteristic(scble::Request,NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC|NIMBLE_PROPERTY::WRITE_AUTHEN,scble::MaxPacket);
- tx=service->createCharacteristic(scble::Response,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|NIMBLE_PROPERTY::READ_AUTHEN,scble::MaxPacket);
+ tx=service->createCharacteristic(scble::Response,NIMBLE_PROPERTY::NOTIFY|NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|NIMBLE_PROPERTY::READ_AUTHEN,scble::MaxPacket);
  if(!service || !rx || !tx) { NimBLEDevice::deinit(true);server=nullptr;return; }
  rx->setCallbacks(&characteristics);tx->setCallbacks(&characteristics);if(!server->start()) {NimBLEDevice::deinit(true);server=nullptr;return;}
  auto* adv=NimBLEDevice::getAdvertising();
@@ -336,7 +391,7 @@ void ble_identify() { identifyUntil=millis()+3000; buzzer_beep(2,2400,100); }
 void ble_suspend_for_ota() {
  if(!enabled) return;
  disconnect();NimBLEDevice::stopAdvertising();
- if(NimBLEDevice::deinit(true)) {enabled=false;suspended=true;server=nullptr;tx=nullptr;connection=BLE_HS_CONN_HANDLE_NONE;secure=false;}
+ if(NimBLEDevice::deinit(true)) {enabled=false;suspended=true;server=nullptr;tx=nullptr;connection=BLE_HS_CONN_HANDLE_NONE;secure=false;Guard g;++sessionEpoch;clearMailbox();}
 }
 bool ble_acquire_network() {
  if(networkLease) return false;
@@ -382,6 +437,7 @@ void ble_loop() {
   if(!ota_is_busy() && !NimBLEDevice::getAdvertising()->isAdvertising()) NimBLEDevice::startAdvertising();
  }
  if(ota_is_busy()) NimBLEDevice::stopAdvertising();
+ pushReply();
  // Copy bounded work while locked, then release before configuration or network queues.
  { Guard g;if(!queued || working) return;working=true;queued=false;workID=receiver.id;workLen=receiver.total;workEpoch=sessionEpoch;
    memcpy(work,receiver.bytes,receiver.total+1);receiver.reset(); }
@@ -395,8 +451,10 @@ void ble_loop() {
  { Guard g;if(workEpoch!=sessionEpoch) {working=false;memset(work,0,sizeof(work));return;}
    responseOffset=0;responseID=lastID=workID;memcpy(lastHash,hash,32);
    if(measureJson(out)>scble::MaxMessage) {out.clear();out["v"]=1;out["id"]=workID;out["state"]="failed";out["error"]="response_too_large";}
-   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;working=false;lastActivity=millis(); }
+   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;working=false;lastActivity=millis();
+   streamOffset=0;streaming=subscribed && !pulled && (in["stream"]|false); }
  memset(work,0,sizeof(work));
+ pushReply();
 }
 void ble_render() {
  if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;

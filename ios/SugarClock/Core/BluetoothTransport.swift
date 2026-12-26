@@ -36,6 +36,12 @@ import Combine
     private var connecting:CheckedContinuation<Void,Error>?
     private var writing:CheckedContinuation<Void,Error>?
     private var reading:CheckedContinuation<Data,Error>?
+    private var subscribing:CheckedContinuation<Bool,Error>?
+    private var awaitingPush:CheckedContinuation<Data?,Error>?
+    private var pushes:[Data]=[]
+    private var subscribed=false
+    // An unanswered subscription blocks later operations, so do not repeat it after reconnecting.
+    private var subscriptionStalled=false
     private var operationTimer:Task<Void,Never>?
     private var connectionTimer:Task<Void,Never>?
     public override convenience init() {self.init(enableRadio:true)}
@@ -183,9 +189,12 @@ import Combine
         connectionTimer?.cancel();let c=connecting;connecting=nil;c?.resume()
     }
     private func startOperationTimer() {
+        startTimer(operationTimeout) {self.fail(ClockError.timeout);self.close()}
+    }
+    private func startTimer(_ seconds:TimeInterval,expired:@escaping @MainActor ()->Void) {
         operationTimer?.cancel()
-        let duration=UInt64(operationTimeout * 1_000_000_000)
-        operationTimer=Task {try? await Task.sleep(nanoseconds:duration);if !Task.isCancelled {self.fail(ClockError.timeout);self.close()} }
+        let duration=UInt64(seconds * 1_000_000_000)
+        operationTimer=Task {try? await Task.sleep(nanoseconds:duration);if !Task.isCancelled {expired()} }
     }
     public func write(_ packet:Data) async throws {
         guard let peripheral,let rx,connected else {throw ClockError.disconnected}
@@ -216,6 +225,42 @@ import Combine
         try Task.checkCancellation()
         return data
     }
+    public func subscribe() async throws -> Bool {
+        guard let peripheral,let tx,connected else {throw ClockError.disconnected}
+        guard tx.properties.contains(.notify) else {return false}
+        return try await awaitSubscription {peripheral.setNotifyValue(true,for:tx)}
+    }
+    func awaitSubscription(timeout:TimeInterval=SessionPolicy.subscriptionTimeout,start:()->Void) async throws -> Bool {
+        guard writing==nil,reading==nil,subscribing==nil else {throw ClockError.busy}
+        guard !subscriptionStalled else {return false}
+        try Task.checkCancellation()
+        let generation=lifecycle.generation
+        let enabled=try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                subscribing=$0
+                startTimer(timeout) {self.subscriptionStalled=true;let c=self.subscribing;self.subscribing=nil;c?.resume(returning:false)}
+                start()
+            }
+        } onCancel: { self.cancelOperation(generation:generation) }
+        try Task.checkCancellation()
+        return enabled
+    }
+    public func discardPushed() {pushes=[]}
+    public func pushed(within seconds:TimeInterval) async throws -> Data? {
+        guard writing==nil,reading==nil,awaitingPush==nil else {throw ClockError.busy}
+        try Task.checkCancellation()
+        if !pushes.isEmpty {return pushes.removeFirst()}
+        guard subscribed else {throw ClockError.disconnected}
+        let generation=lifecycle.generation
+        let data=try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                awaitingPush=$0
+                startTimer(seconds) {let c=self.awaitingPush;self.awaitingPush=nil;c?.resume(returning:nil)}
+            }
+        } onCancel: { self.cancelOperation(generation:generation) }
+        try Task.checkCancellation()
+        return data
+    }
     nonisolated func cancelOperation(generation:UInt64) {
         Task { @MainActor [weak self] in
             guard let self,self.lifecycle.generation==generation else {return}
@@ -239,8 +284,23 @@ import Combine
     }
     func completeRead(data:Data?,error:Error?,generation:UInt64) {
         guard generation==lifecycle.generation else {return}
-        operationTimer?.cancel();let c=reading;reading=nil
-        if let error {c?.resume(throwing:error)} else if let data {c?.resume(returning:data)} else {c?.resume(throwing:ClockError.malformed)}
+        guard let c=reading else {if error==nil,let data {receivePush(data)};return}
+        operationTimer?.cancel();reading=nil
+        if let error {c.resume(throwing:error)} else if let data {c.resume(returning:data)} else {c.resume(throwing:ClockError.malformed)}
+    }
+    private func receivePush(_ data:Data) {
+        guard subscribed else {return}
+        if let c=awaitingPush {operationTimer?.cancel();awaitingPush=nil;c.resume(returning:data)}
+        else if pushes.count<Frame.maximum {pushes.append(data)} // One reply never needs more pieces than bytes.
+    }
+    public func peripheral(_ peripheral:CBPeripheral,didUpdateNotificationStateFor characteristic:CBCharacteristic,error:Error?) {
+        guard self.peripheral === peripheral, lifecycle.phase == .ready, characteristic === tx else {return}
+        completeSubscription(enabled:error==nil && characteristic.isNotifying,generation:lifecycle.generation)
+    }
+    func completeSubscription(enabled:Bool,generation:UInt64) {
+        guard generation==lifecycle.generation,let c=subscribing else {return}
+        operationTimer?.cancel();subscribing=nil
+        subscribed=enabled;c.resume(returning:enabled)
     }
     public func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) {
         guard self.peripheral === peripheral, lifecycle.phase == .connecting else {return}
@@ -253,7 +313,10 @@ import Combine
     private func fail(_ error:Error) {
         connected=false;operationTimer?.cancel();connectionTimer?.cancel()
         let a=connecting;connecting=nil;let b=writing;writing=nil;let c=reading;reading=nil
+        let d=subscribing;subscribing=nil;let e=awaitingPush;awaitingPush=nil
+        subscribed=false;pushes=[]
         a?.resume(throwing:error);b?.resume(throwing:error);c?.resume(throwing:error)
+        d?.resume(throwing:error);e?.resume(throwing:error)
     }
     public func close() {
         stopScan()

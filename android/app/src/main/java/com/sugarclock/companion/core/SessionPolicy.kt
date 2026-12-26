@@ -63,6 +63,13 @@ object SessionPolicy {
         return minOf(baseMs, 30_000L / multiplier) * multiplier
     }
 
+    /**
+     * Reading must take over before the clock's 1.5-second quiet period lets it
+     * pause Bluetooth, or a reply that lost a piece would become unconfirmed.
+     */
+    const val PUSHED_REPLY_TIMEOUT_MS: Long = 1_000L
+    const val SUBSCRIPTION_TIMEOUT_MS: Long = 3_000L
+
     fun mailboxDelayMs(emptyReads: Int, maximumMs: Long): Long {
         val shift = minOf(maxOf(emptyReads - 1, 0), 4)
         return minOf(maximumMs, 20L shl shift)

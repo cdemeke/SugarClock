@@ -132,6 +132,15 @@ interface ClockTransport {
     val packetLimit: Int
     suspend fun write(packet: ByteArray)
     suspend fun read(): ByteArray
+
+    /** Ask the clock to push replies. False keeps every reply on the read path. */
+    suspend fun subscribe(): Boolean = false
+
+    /** Forget packets pushed for earlier requests. */
+    fun discardPushed() {}
+
+    /** The next pushed packet, or null when none arrives within [timeoutMs]. */
+    suspend fun pushed(timeoutMs: Long): ByteArray? = null
     fun close()
 }
 
@@ -156,6 +165,7 @@ class ClockClient(
 ) : ClockRequesting {
     private var nextId: Int = 1
     private var busy: Boolean = false
+    private var streaming: Boolean = false
 
     override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> {
         val state = progress ?: SchemaProgress()
@@ -191,6 +201,11 @@ class ClockClient(
             message["v"] = 1
             message["id"] = id
             message["op"] = operation
+            var pushing = streaming
+            if (pushing) {
+                message["stream"] = true
+                transport.discardPushed()
+            }
             val bytes = JsonCodec.encodeSorted(message).toByteArray(Charsets.UTF_8)
             for (packet in Frame.split(bytes, id = id, packetLimit = transport.packetLimit)) {
                 coroutineContext.ensureActive()
@@ -201,7 +216,20 @@ class ClockClient(
             var emptyReads = 0
             while (nowMs() < deadline) {
                 coroutineContext.ensureActive()
-                val frame = Frame.parse(transport.read())
+                val frame = if (pushing) {
+                    val pushed = transport.pushed(SessionPolicy.PUSHED_REPLY_TIMEOUT_MS)
+                        ?.let { runCatching { Frame.parse(it) }.getOrNull() }
+                    if (pushed != null && pushed.id != id) continue
+                    if (pushed == null || pushed.offset > assembly.size) {
+                        // A piece is late, lost or out of order. The clock still holds this reply, so
+                        // read it within the same deadline. Never send the command again.
+                        pushing = false
+                        continue
+                    }
+                    pushed
+                } else {
+                    Frame.parse(transport.read())
+                }
                 if (frame.id != id || frame.total == 0) {
                     emptyReads += 1
                     val sleepMs = SessionPolicy.mailboxDelayMs(emptyReads = emptyReads, maximumMs = pollDelayMs)
@@ -224,8 +252,15 @@ class ClockClient(
                         val fieldSuffix = response["field"]?.let { ": $it" } ?: ""
                         throw ClockError.Rejected(error + fieldSuffix)
                     }
+                    // The link is authenticated by now, so subscribing never starts pairing.
+                    if (operation == "hello" && !streaming &&
+                        response["capabilities"].asStringListOrNull()?.contains("response.stream") == true
+                    ) {
+                        streaming = transport.subscribe()
+                    }
                     return response
                 }
+                if (pushing) continue
                 transport.write(
                     Frame(flags = 2, id = id, offset = assembly.size, total = frame.total).toByteArray()
                 )
