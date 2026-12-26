@@ -1,5 +1,6 @@
 #include "ble_discovery.h"
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <string>
 // Model legacy advertisement budgets and NimBLE's name destination selection.
