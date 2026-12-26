@@ -38,9 +38,10 @@ def handshake_problem(code, block, name):
     if not use:
         return "never sets a handshake limit"
     if use[1] == "setHandshakeTimeout":
-        seconds = use[2].strip()
-        if seconds.isdigit() and not 0 < int(seconds) <= MAX_SECONDS:
-            return f"handshake limit is {seconds} s"
+        # A plain number, with or without a C++ suffix such as 120UL.
+        seconds = re.fullmatch(r"\s*(\d+)[uUlL]*\s*", use[2])
+        if seconds and not 0 < int(seconds[1]) <= MAX_SECONDS:
+            return f"handshake limit is {seconds[1]} s"
         return None
     # Handed to a helper: the helper has to set the limit before it connects.
     helper = use[3] and re.search(
@@ -107,7 +108,9 @@ class TlsHandshakeLimitTests(unittest.TestCase):
         self.assertTrue(problems("c.setTimeout(15); http.begin(c, url);"))
         self.assertTrue(problems("http.begin(c, url); c.setHandshakeTimeout(15);"))
         self.assertTrue(problems("c.connect(host, 443); c.setHandshakeTimeout(15);"))
-        self.assertTrue(problems("c.setHandshakeTimeout(120); http.begin(c, url);"))
+        for seconds in ("0", "120", "120U", "120UL", "120ull"):
+            self.assertTrue(problems(f"c.setHandshakeTimeout({seconds}); http.begin(c, url);"), seconds)
+        self.assertEqual(problems("c.setHandshakeTimeout(15U); http.begin(c, url);"), [])
         self.assertTrue(check("auto c = std::make_unique<WiFiClientSecure>();")[1])
 
 
