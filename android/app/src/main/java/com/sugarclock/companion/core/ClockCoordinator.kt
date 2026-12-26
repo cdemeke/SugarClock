@@ -313,7 +313,9 @@ class ClockCoordinator(
     private var updateMonitor: Job? = null
     private var updateWatchId: String? = null
     private var reconnectJob: Job? = null
+    /** The running background search. One that has ended, or was cancelled, no longer blocks the next. */
     private var hostSearch: Job? = null
+        get() = field?.takeIf { it.isActive }
     private var upgradeCheck: Job? = null
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
@@ -1029,7 +1031,7 @@ class ClockCoordinator(
     }
 
     private fun searchForLocalHost(id: String, net: LocalClockNetwork) {
-        if (hostSearch?.isActive == true || !net.shouldSweep()) return
+        if (hostSearch != null || !net.shouldSweep()) return
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return
         startHostSearch(net, expected) { preferLocalNetwork() }
@@ -1221,7 +1223,7 @@ class ClockCoordinator(
 
         val missing = others.filter { !found.containsKey(it.id) }
         val lastSweep = lastAvailabilitySweepMs
-        if (missing.isNotEmpty() && hostSearch?.isActive != true && net.shouldSweep() &&
+        if (missing.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
             lastAvailabilitySweepMs = nowMs()
