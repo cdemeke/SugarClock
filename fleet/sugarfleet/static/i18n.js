@@ -64,14 +64,28 @@
     if (element.textContent !== value) element.textContent = value;
     return value;
   }
+  // A page with a large data-only subtree can opt out of scanning it. Keep
+  // explicit text() bindings independent and look up fresh targets on each pass.
+  function targets(selector) {
+    const skip = document.getElementById('i18n-skip');
+    if (!skip) return document.querySelectorAll(selector);
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: node => node === skip ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    });
+    const matches = [];
+    while (walker.nextNode()) {
+      if (walker.currentNode.matches(selector)) matches.push(walker.currentNode);
+    }
+    return matches;
+  }
   function apply() {
     document.documentElement.lang = locale;
     document.documentElement.dir = ['ar', 'ur'].includes(locale) ? 'rtl' : 'ltr';
-    document.querySelectorAll('[data-i18n]').forEach(element => {
+    targets('[data-i18n]').forEach(element => {
       if (!bindings.has(element)) element.textContent = t(element.dataset.i18n);
     });
     for (const attr of ['title', 'placeholder', 'alt', 'aria-label']) {
-      document.querySelectorAll(`[data-i18n-${attr}]`).forEach(element => {
+      targets(`[data-i18n-${attr}]`).forEach(element => {
         element.setAttribute(attr, t(element.getAttribute(`data-i18n-${attr}`)));
       });
     }
@@ -125,7 +139,7 @@
       setBusy(false);
       // Keep the working language and form values; allow retry from the selector.
       renderPickers();
-      document.querySelectorAll('[data-language-status]').forEach(status => {
+      targets('[data-language-status]').forEach(status => {
         status.textContent = t('Could not load this language. Please try again.');
       });
       return false;
@@ -137,7 +151,7 @@
   const chevron = svg('<path d="m6 8 4 4 4-4"/>', '2');
   const check = svg('<path d="m5 10.5 3.2 3L15 6.5"/>', '2.2');
   function setBusy(busy) {
-    document.querySelectorAll('.language-picker').forEach(picker => {
+    targets('.language-picker').forEach(picker => {
       picker.classList.toggle('is-loading', busy);
       picker.querySelector('.language-trigger').setAttribute('aria-busy', String(busy));
     });
@@ -162,7 +176,7 @@
   }
   // The selector is drawn in each language's own name, so anyone can find theirs.
   function renderPickers() {
-    document.querySelectorAll('.language-picker').forEach(picker => {
+    targets('.language-picker').forEach(picker => {
       const trigger = picker.querySelector('.language-trigger');
       trigger.querySelector('.language-sr').textContent = t('Language') + ': ';
       trigger.querySelector('.language-trigger-name').textContent = nameOf(locale);
@@ -208,7 +222,7 @@
     if (restoreFocus) picker.querySelector('.language-trigger').focus();
   }
   function openMenu(picker, focus = 'checked') {
-    document.querySelectorAll('.language-picker').forEach(other => { if (other !== picker) closeMenu(other); });
+    targets('.language-picker').forEach(other => { if (other !== picker) closeMenu(other); });
     const menu = ensureMenu(picker);
     menu.hidden = false;
     picker.querySelector('.language-trigger').setAttribute('aria-expanded', 'true');
@@ -262,11 +276,11 @@
     host.append(picker);
   }
   function mount() {
-    document.querySelectorAll('[data-language-picker]').forEach(build);
+    targets('[data-language-picker]').forEach(build);
     document.addEventListener('pointerdown', event => {
-      document.querySelectorAll('.language-picker').forEach(picker => { if (!picker.contains(event.target)) closeMenu(picker); });
+      targets('.language-picker').forEach(picker => { if (!picker.contains(event.target)) closeMenu(picker); });
     });
-    window.addEventListener('resize', () => document.querySelectorAll('.language-picker').forEach(picker => closeMenu(picker)));
+    window.addEventListener('resize', () => targets('.language-picker').forEach(picker => closeMenu(picker)));
     renderPickers();
     setLanguage(pageLocale || preference, false);
   }
