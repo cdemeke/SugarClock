@@ -136,34 +136,110 @@
         const hourSelect=document.getElementById('ota-hour');
         for(let h=0;h<24;h++){const o=document.createElement('option');o.value=h;I18n.text(o, (h===0?'12':h>12?h-12:h)+(h<12?' AM':' PM'));hourSelect.appendChild(o);}
 
-        let otaTimer=null;
-        async function loadOta(){
+        const checkButton=document.getElementById('ota-check-btn');
+        const installButton=document.getElementById('ota-install-btn');
+        const autoUpdate=document.getElementById('ota-auto');
+        let otaTimer,otaRead,pendingSince=null,posting=false;
+        let scheduleRevision=0,scheduleToSave=null,protectScheduleUntil=0;
+
+        function nextOtaDelay(pending,busy,queued){
+            if(!pending)pendingSince=null;
+            if(busy)return 2000;
+            if(queued){
+                // Keep the normal 15 s deadline. Skip missed slots on slow links.
+                const now=performance.now();
+                if(pendingSince===null)pendingSince=now;
+                const elapsed=now-pendingSince;
+                const slot=[500,1000,2000,4000,8000].find(ms=>ms>=elapsed+250);
+                if(elapsed<15000)return Math.max(250,(slot || 15000)-elapsed);
+            }
+            return 15000;
+        }
+
+        function stopOtaRead(){
             clearTimeout(otaTimer);
+            if(otaRead)otaRead.abort();
+            otaRead=null;
+        }
+
+        async function loadOta(){
+            if(document.hidden || posting || otaRead)return;
+            clearTimeout(otaTimer);
+            const read=otaRead=new AbortController();
+            const timeout=setTimeout(()=>read.abort(),10000);
+            const revision=scheduleToSave || performance.now()<protectScheduleUntil ? null : scheduleRevision;
             let nextMs=15000;
             try{
-                const r=await fetch('/api/ota/status'),o=await r.json();
+                const r=await fetch('/api/ota/status',{signal:read.signal,cache:'no-store'});
+                if(!r.ok)return;
+                const o=await r.json();
+                if(read.signal.aborted || document.hidden || typeof o.state!=='string')return;
+                const pending=o.request_pending===true;
+                const busy=['checking','downloading','verifying','pending_reboot'].includes(o.state);
+                const queued=pending && o.state==='idle';
                 I18n.text(document.getElementById('fw-version'), 'v'+o.current_version, false);
                 I18n.text(document.getElementById('ota-current'), 'v'+o.current_version, false);
                 I18n.text(document.getElementById('ota-available'), o.available_version ? 'v'+o.available_version : 'None');
-                I18n.text(document.getElementById('ota-state'), otaLabel(o.state));
+                I18n.text(document.getElementById('ota-state'), queued ? 'Update request queued' : otaLabel(o.state));
                 I18n.text(document.getElementById('ota-last-check'), o.last_check ? new Date(o.last_check*1000).toLocaleString() : 'Never');
                 document.getElementById('ota-progress').style.width=(o.progress||0)+'%';
-                const err=document.getElementById('ota-error'),message=o.safety_reason||o.last_error||'';
-                I18n.text(err, message ? otaLabel(message) : '', false);err.style.display=message?'block':'none';
-                document.getElementById('ota-auto').checked=!!o.auto_update_enabled;
-                hourSelect.value=String(o.auto_update_hour);
-                const busy=['checking','downloading','verifying','pending_reboot'].includes(o.state);
-                document.getElementById('ota-check-btn').disabled=busy;
-                const install=document.getElementById('ota-install-btn');
-                install.disabled=busy;
-                if(busy)nextMs=2000;
-            }catch(e){}
-            if(!document.hidden)otaTimer=setTimeout(loadOta,nextMs);
+                const err=document.getElementById('ota-error'),message=o.safety_reason||o.last_error;
+                const failed=!pending && o.request_failed===true;
+                I18n.text(err, message ? otaLabel(message) : failed ? 'Request failed' : '', !message);
+                err.style.display=message || failed ? 'block' : 'none';
+                // A GET can predate an edit, or the clock's snapshot can lag the save.
+                if(revision===scheduleRevision){
+                    autoUpdate.checked=!!o.auto_update_enabled;
+                    hourSelect.value=String(o.auto_update_hour);
+                }
+                checkButton.disabled=installButton.disabled=busy || pending;
+                nextMs=nextOtaDelay(pending,busy,queued);
+            }catch(e){
+                // A failed read backs off to normal polling. Never retry a POST.
+            }finally{
+                clearTimeout(timeout);
+                if(otaRead===read){
+                    otaRead=null;
+                    if(!document.hidden)otaTimer=setTimeout(loadOta,nextMs);
+                }
+            }
+        }
+
+        // Bound a lost acknowledgment without replaying a write.
+        async function postOta(path,body){
+            const request=new AbortController();
+            const timeout=setTimeout(()=>request.abort(),15000);
+            try{
+                const options={method:'POST',signal:request.signal};
+                if(body){
+                    options.headers={'Content-Type':'application/json'};
+                    options.body=body;
+                }
+                const r=await fetch(path,options);
+                if(!body || !r.ok){
+                    const result=await r.json();
+                    if(!r.ok)throw new Error(result.reason||result.error||'Request failed');
+                }
+            }finally{
+                clearTimeout(timeout);
+            }
         }
 
         async function otaAction(path){
-            try{const r=await fetch(path,{method:'POST'}),body=await r.json();if(!r.ok)throw new Error(body.reason||body.error||'Request failed');showToast('Update request queued');loadOta();}
-            catch(e){showToast(otaLabel(e.message),'error');loadOta();}
+            if(posting || checkButton.disabled)return;
+            posting=true;
+            checkButton.disabled=installButton.disabled=true;
+            stopOtaRead();
+            try{
+                await postOta(path);
+                showToast('Update request queued');
+            }catch(e){
+                checkButton.disabled=installButton.disabled=false;
+                showToast(otaLabel(e.message),'error');
+            }finally{
+                posting=false;
+                loadOta();
+            }
         }
 
         async function load(){
@@ -178,16 +254,34 @@
             }catch(e){}
         }
 
-        document.getElementById('ota-check-btn').addEventListener('click',()=>otaAction('/api/ota/check'));
-        document.getElementById('ota-install-btn').addEventListener('click',()=>{if(confirm(I18n.t('Install the currently assigned release now? This one attempt bypasses automatic-update settings and the nightly window, but still requires fleet authorization and device safety checks. The clock may restart.')))otaAction('/api/ota/install');});
-        async function saveOtaSettings(){try{const r=await fetch('/api/ota/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_update_enabled:document.getElementById('ota-auto').checked,auto_update_hour:Number(hourSelect.value)})});if(!r.ok)throw new Error();showToast('Update schedule saved');}catch(e){showToast('Failed to save update schedule','error');}}
-        document.getElementById('ota-auto').addEventListener('change',saveOtaSettings);
+        checkButton.addEventListener('click',()=>otaAction('/api/ota/check'));
+        installButton.addEventListener('click',()=>{if(confirm(I18n.t('Install the currently assigned release now? This one attempt bypasses automatic-update settings and the nightly window, but still requires fleet authorization and device safety checks. The clock may restart.')))otaAction('/api/ota/install');});
+        async function saveOtaSettings(){
+            scheduleRevision++;
+            const saving=scheduleToSave!==null;
+            scheduleToSave=JSON.stringify({auto_update_enabled:autoUpdate.checked,auto_update_hour:Number(hourSelect.value)});
+            if(saving)return;
+            // Serialize edits and send only the latest choices if they changed mid-save.
+            let body;
+            do{
+                body=scheduleToSave;
+                try{
+                    await postOta('/api/ota/settings',body);
+                    protectScheduleUntil=performance.now()+15000;
+                    if(body===scheduleToSave)showToast('Update schedule saved');
+                }catch(e){
+                    if(body===scheduleToSave)showToast('Failed to save update schedule','error');
+                }
+            }while(body!==scheduleToSave);
+            scheduleToSave=null;
+        }
+        autoUpdate.addEventListener('change',saveOtaSettings);
         hourSelect.addEventListener('change',saveOtaSettings);
         document.getElementById('restart-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Restart?')))return;try{await fetch('/api/restart',{method:'POST'});showToast('Restarting...');}catch(e){showToast('Failed','error');}});
         document.getElementById('reset-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Factory reset? All settings erased.')))return;try{await fetch('/api/factory-reset',{method:'POST'});showToast('Resetting...');}catch(e){showToast('Failed','error');}});
         load();
         loadOta();
-        document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadOta();});
+        document.addEventListener('visibilitychange',()=>{if(document.hidden)stopOtaRead();else loadOta();});
 
         function toggleTheme(){
             const d=document.documentElement;
