@@ -8,7 +8,6 @@ import uuid
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
-from fleet.sugarfleet.telemetry import prune_history
 from fleet.sugarfleet.util import now_epoch
 
 CREDENTIAL = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -430,6 +429,8 @@ class RolloutTests(unittest.TestCase):
         )
 
     def _prune_without_target_query(self, db, now):
+        from fleet.sugarfleet.telemetry import prune_history
+
         statements = []
         db.set_trace_callback(statements.append)
         try:
@@ -493,6 +494,8 @@ class RolloutTests(unittest.TestCase):
             )
 
     def test_prune_old_candidates_uses_latest_assignment_per_existing_device(self):
+        from fleet.sugarfleet.telemetry import prune_history
+
         first, second, removed = self.clock(), self.clock(), self.clock()
         release = self.release(channel="preview")
         for ids in ([first, second], [first], [removed], [first]):
