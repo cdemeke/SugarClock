@@ -83,6 +83,24 @@ int main() {
  fetch_running=false;lease=false;
  config.data_source=0;last_poll_ms=now;now+=59999;http_loop();assert(glucoseTasks==2);
  ++now;http_loop();assert(glucoseTasks==3); // Custom HTTP keeps configured cadence.
+ {
+  // Scheduled Libre polling runs before time_loop on connection. An RTC seed
+  // alone cannot authorize a fetch or consume the first poll interval.
+  fetch_running=false;lease=false;config.data_source=3;configuration_changed=true;
+  const unsigned tasksBefore=glucoseTasks,leasesBefore=acquisitions;
+  assert(time_is_available() && !time_is_network_synced());
+  http_loop();now+=2149;http_loop();
+  assert(glucoseTasks==tasksBefore && acquisitions==leasesBefore && !last_poll_ms);
+  ++now;networkTime=true;http_loop();
+  assert(glucoseTasks==tasksBefore+1 && last_poll_ms==now && fetch_running);
+  fetch_running=false;lease=false;now+=59999;http_loop();
+  assert(glucoseTasks==tasksBefore+1);
+  ++now;http_loop();assert(glucoseTasks==tasksBefore+2);
+  // An explicit test can still report the worker's unsynced-clock result.
+  networkTime=false;fetch_running=false;lease=false;force_requested=true;http_loop();
+  assert(glucoseTasks==tasksBefore+3 && !force_requested);
+  config.data_source=0;networkTime=true;
+ }
  fetch_running=false;lease=false;
  // Group a successful management check-in with the existing pause, even early.
  next_attempt_ms=now+30000;fleet_loop();assert(fleetTasks==1 && worker_running && lease);
@@ -127,19 +145,4 @@ int main() {
  config.glucose_enabled=true;config.data_source=1;configuration_changed=true;
  http_loop();assert(glucoseTasks==tasksBefore+1 && fetch_running);
 
- // Scheduled Libre polling runs before time_loop on connection. An RTC seed
- // alone cannot authorize a fetch or consume the first poll interval.
- fetch_running=false;lease=false;config.data_source=3;configuration_changed=true;
- tasksBefore=glucoseTasks;leasesBefore=acquisitions;
- assert(time_is_available() && !time_is_network_synced());
- http_loop();now+=2149;http_loop();
- assert(glucoseTasks==tasksBefore && acquisitions==leasesBefore && !last_poll_ms);
- ++now;networkTime=true;http_loop();
- assert(glucoseTasks==tasksBefore+1 && last_poll_ms==now && fetch_running);
- fetch_running=false;lease=false;now+=59999;http_loop();
- assert(glucoseTasks==tasksBefore+1);
- ++now;http_loop();assert(glucoseTasks==tasksBefore+2);
- // An explicit test can still report the worker's unsynced-clock result.
- networkTime=false;fetch_running=false;lease=false;force_requested=true;http_loop();
- assert(glucoseTasks==tasksBefore+3 && !force_requested);
 }
