@@ -264,6 +264,36 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     return ok;
 }
 
+// Count a dropped firmware transfer against its target. Kept in flash so a
+// restart can't reset the limit; if it can't be saved the failure stays final.
+static bool schedule_download_retry() {
+    DisplayFlashGuard display_guard;
+    Preferences prefs;
+    if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+    char target[37] = "";
+    prefs.getString("dl_target", target, sizeof(target));
+    const bool same = strcmp(target, pending_ota_command) == 0;
+    const unsigned drops = (same ? prefs.getUChar("dl_drops", 0) : 0) + 1U;
+    const uint32_t wait_seconds = ota_retry_delay_ms(drops) / 1000U;
+    const bool saved = drops < FLEET_DOWNLOAD_ATTEMPTS &&
+                       (same || prefs.putString("dl_target", pending_ota_command)) &&
+                       prefs.putUChar("dl_drops", drops) &&
+                       prefs.putUInt("dl_retry_at", static_cast<uint32_t>(time(nullptr)) + wait_seconds);
+    prefs.end();
+    return saved;
+}
+
+static bool download_retry_waiting(const char* id) {
+    Preferences prefs;
+    if (!prefs.begin(FLEET_NAMESPACE, true)) return false;
+    char target[37] = "";
+    prefs.getString("dl_target", target, sizeof(target));
+    const uint32_t retry_at = strcmp(target, id) == 0 ? prefs.getUInt("dl_retry_at", 0) : 0;
+    prefs.end();
+    return fleet_download_retry_waiting(static_cast<uint32_t>(time(nullptr)), retry_at,
+                                        ota_retry_delay_ms(FLEET_DOWNLOAD_ATTEMPTS) / 1000U);
+}
+
 static void clear_pending_ota() {
     pending_manual_install = false;
     pending_ota_command[0] = '\0';
@@ -551,43 +581,13 @@ static bool handle_command(JsonObjectConst command) {
     return post_result(id, "failed", "unsupported_command");
 }
 
-// Count a dropped firmware transfer against its target. Kept in flash so a
-// restart can't reset the limit; if it can't be saved the failure stays final.
-static bool schedule_download_retry() {
-    DisplayFlashGuard display_guard;
-    Preferences prefs;
-    if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
-    char target[37] = "";
-    prefs.getString("dl_target", target, sizeof(target));
-    const bool same = strcmp(target, pending_ota_command) == 0;
-    const unsigned drops = (same ? prefs.getUChar("dl_drops", 0) : 0) + 1U;
-    const uint32_t wait_seconds = ota_retry_delay_ms(drops) / 1000U;
-    const bool saved = drops < FLEET_DOWNLOAD_ATTEMPTS &&
-                       (same || prefs.putString("dl_target", pending_ota_command)) &&
-                       prefs.putUChar("dl_drops", drops) &&
-                       prefs.putUInt("dl_retry_at", static_cast<uint32_t>(time(nullptr)) + wait_seconds);
-    prefs.end();
-    return saved;
-}
-
-static bool download_retry_waiting(const char* id) {
-    Preferences prefs;
-    if (!prefs.begin(FLEET_NAMESPACE, true)) return false;
-    char target[37] = "";
-    prefs.getString("dl_target", target, sizeof(target));
-    const uint32_t retry_at = strcmp(target, id) == 0 ? prefs.getUInt("dl_retry_at", 0) : 0;
-    prefs.end();
-    return fleet_download_retry_waiting(static_cast<uint32_t>(time(nullptr)), retry_at,
-                                        ota_retry_delay_ms(FLEET_DOWNLOAD_ATTEMPTS) / 1000U);
-}
-
 static void handle_update_offer(JsonObjectConst offer, bool manual) {
     if (offer.isNull() || pending_ota_command[0] || ota_is_busy()) return;
     const char* id = offer["target_id"] | "";
     const char* version = offer["version"] | "";
-    if (strlen(id) != 36 || !*version || strlen(version) >= sizeof(pending_ota_version)) return;
     // Wait out a dropped download; only a new local button press may skip this.
     if (!manual && download_retry_waiting(id)) return;
+    if (strlen(id) != 36 || !*version || strlen(version) >= sizeof(pending_ota_version)) return;
     const char* local_block = fleet_local_install_block(
         manual, config_get().auto_update_enabled && maintenance_automatic, minute_in_window());
     if (local_block) {

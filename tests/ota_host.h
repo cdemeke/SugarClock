@@ -96,6 +96,8 @@ struct Stream {
 struct WiFiClient {
     int available();
     int read(uint8_t* out, size_t size);
+    bool connected() { return false; }
+    void stop() {}
 };
 struct WiFiClientSecure : WiFiClient {
     void setCACert(const char*) {}
@@ -107,11 +109,14 @@ struct WiFiClientSecure : WiFiClient {
 #define HTTP_CODE_FOUND 302
 #define HTTP_CODE_TEMPORARY_REDIRECT 307
 #define HTTP_CODE_PERMANENT_REDIRECT 308
+enum { HTTPC_ERROR_CONNECTION_REFUSED = -1, HTTPC_ERROR_SEND_HEADER_FAILED = -2, HTTPC_ERROR_SEND_PAYLOAD_FAILED = -3,
+       HTTPC_ERROR_NOT_CONNECTED = -4, HTTPC_ERROR_CONNECTION_LOST = -5 };
 class HTTPClient {
 public:
     bool begin(WiFiClient& client, const String& url) { client_ = &client; url_ = url; return true; }
     void setConnectTimeout(int) {}
     void setTimeout(int) {}
+    void setReuse(bool) {}
     void setUserAgent(const String&) {}
     void addHeader(const char*, const String&) {}
     int GET();
