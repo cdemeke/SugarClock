@@ -313,7 +313,7 @@ function visit({ pathname = '/', search = '', hash = '', referrer = '', userAgen
   };
   const navigator = { userAgent, maxTouchPoints: touchPoints };
   if (serial) navigator.serial = {};
-  vm.runInNewContext(source, { window, document, location: window.location, navigator, URL, Date: class extends Date {
+  vm.runInNewContext(source, { window, document, location: window.location, navigator, URL, URLSearchParams, Date: class extends Date {
     static now() { return clock.now; }
   } });
   const load = () => { winListeners.load(); [...timers].filter(([, t]) => t.ms === 0).forEach(([id, t]) => { timers.delete(id); t.cb(); }); scripts[0].onload(); };
@@ -439,6 +439,7 @@ test('marks only a shared setup link opened on a computer', () => {
   assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (Macintosh)', touchPoints: 5 }), undefined);
   assert.equal(marker({ hash: '' }), undefined);
   assert.equal(marker({ search: '?from=setup-share-sentinel' }), undefined);
+  assert.equal(marker({ search: '?next=?from=setup-share' }), undefined);
   assert.equal(marker({ search: '?from=sentinel' }), undefined);
   assert.equal(marker({ pathname: '/faq.html' }), undefined);
 });

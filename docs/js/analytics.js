@@ -259,7 +259,7 @@
     var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
       (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
     if (mobile || page.indexOf("home") !== 0 || window.location.hash !== "#install" ||
-        !/[?&]from=setup-share(?:&|$)/.test(window.location.search)) return {};
+        new URLSearchParams(window.location.search).get("from") !== "setup-share") return {};
     return { handoff_source: "setup_share" };
   }
   track("$pageview", pageviewProperties());
