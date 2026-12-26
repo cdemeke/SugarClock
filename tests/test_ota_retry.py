@@ -73,7 +73,7 @@ class OtaRetryTests(unittest.TestCase):
         self.nvs.write_text(self.identity + "sugarfleet/window_start\n0\nsugarfleet/window_end\n0\n")
         self.rollout = None
         self.offline = lambda now: False
-        self.glucose = True
+        self.glucose = "1"  # "0" is off, "n" has no source
         self.source_down = (0, 0)
         self.corrections = []  # (when, seconds the clock is off from then on)
 
@@ -105,7 +105,7 @@ class OtaRetryTests(unittest.TestCase):
         """Power the clock on and return its log; NVS carries over to the next boot."""
         process = subprocess.Popen(
             [self.clock, str(self.nvs), str(start), str(seconds), version, str(int(automatic)), action, faults,
-             str(int(self.glucose)), *map(str, self.source_down), *(str(part) for pair in self.corrections for part in pair)],
+             self.glucose, *map(str, self.source_down), *(str(part) for pair in self.corrections for part in pair)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         log = []
         with process:
@@ -313,6 +313,18 @@ class OtaRetryTests(unittest.TestCase):
                 self.assertEqual(log[-1], ("RESTART", ""))
                 self.assert_glucose_recovers(log)
 
+    def test_a_corrected_clock_cannot_skip_the_wait_for_glucose(self):
+        for after_the_drop in (60, 400, 800):
+            with self.subTest(after_the_drop=after_the_drop):
+                self.doCleanups()
+                self.setUp()
+                self.corrections = [(0, -2 * HOUR), (WINDOW + 80 + after_the_drop, 0)]
+                # One reading arrives before the drop. It is recent, but not newer.
+                self.source_down = (WINDOW + 5, WINDOW + 25 * 60)
+                log = self.boot("closed", seconds=2 * HOUR)
+                self.assertEqual(log[-1], ("RESTART", ""))
+                self.assert_glucose_recovers(log)
+
     def test_a_restart_while_waiting_still_waits_for_glucose(self):
         self.source_down = (WINDOW, WINDOW + 40 * 60)
         log = self.boot("closed", seconds=900)
@@ -321,15 +333,18 @@ class OtaRetryTests(unittest.TestCase):
         self.assert_glucose_recovers(log)
 
     def test_glucose_that_is_off_or_broken_does_not_block_retries_forever(self):
-        for glucose in (True, False):
+        for glucose in ("1", "0", "n"):
             with self.subTest(glucose=glucose):
                 self.doCleanups()
                 self.setUp()
                 self.glucose = glucose
                 self.source_down = (WINDOW, WINDOW + 9 * DAY)
-                starts = self.times(self.boot(",".join(["closed"] * 9), seconds=6 * HOUR))
+                starts = self.times(self.boot(",".join(["closed"] * 9), seconds=8 * HOUR))
                 self.assertEqual(len(starts), 5)
-                self.assertGreaterEqual(starts[1] - starts[0], (30 if glucose else 15) * 60)
+                if glucose == "1":
+                    self.assertGreaterEqual(starts[1] - starts[0], 30 * 60)
+                else:
+                    self.assertLess(starts[1] - starts[0], 15 * 60 + 700)
                 self.assertEqual(self.target()[0], "failed")
 
     def test_retries_stay_inside_the_nightly_window(self):

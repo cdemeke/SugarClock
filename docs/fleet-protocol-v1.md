@@ -142,6 +142,8 @@ firmware transfer (connection failure, stall, early close, or HTTP
 408/425/429/5xx) defers, with reason `download_interrupted`. The clock starts
 over from a new offer and authorization after 15, 30, 60, then 120 minutes, and
 the fifth drop of one target reports `failed`. The count survives restarts.
+A retry also waits, up to 30 more minutes, for a glucose reading newer than the
+drop. An administrator pause, the nightly window and the automatic switch still apply.
 Certificate, size, hash, image, flash, boot, and rollback failures stay final.
 Deferred attempts can be offered again. Failed attempts require an
 administrator retry, which creates a fresh target UUID. No prior release or

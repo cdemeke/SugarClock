@@ -121,9 +121,10 @@ struct WiFiClientSecure : WiFiClient {
 #define HTTP_CODE_PERMANENT_REDIRECT 308
 enum { HTTPC_ERROR_CONNECTION_REFUSED = -1, HTTPC_ERROR_SEND_HEADER_FAILED = -2, HTTPC_ERROR_SEND_PAYLOAD_FAILED = -3,
        HTTPC_ERROR_NOT_CONNECTED = -4, HTTPC_ERROR_CONNECTION_LOST = -5 };
+enum transferEncoding_t { HTTPC_TE_IDENTITY, HTTPC_TE_CHUNKED };
 class HTTPClient {
 public:
-    bool begin(WiFiClient& client, const String& url) { client_ = &client; url_ = url; return true; }
+    bool begin(WiFiClient& client, const String& url) { _client = &client; url_ = url; return true; }
     void setConnectTimeout(int) {}
     void setTimeout(int) {}
     void setReuse(bool) {}
@@ -132,17 +133,20 @@ public:
     int GET();
     int POST(uint8_t* body, size_t size);
     String getLocation();
-    int getSize() { return size_; }
+    int getSize() { return _size; }
     int writeToStream(Stream* out) {
         return int(out->write(reinterpret_cast<const uint8_t*>(body_.data()), body_.size()));
     }
-    WiFiClient* getStreamPtr() { return client_; }
+    WiFiClient* getStreamPtr() { return _client; }
     bool connected();
     void end() {}
+protected:  // The SDK's names, for clients that read a reply themselves.
+    WiFiClient* _client = nullptr;
+    int _size = 0;
+    transferEncoding_t _transferEncoding = HTTPC_TE_IDENTITY;
+    uint16_t _tcpTimeout = 15000;
 private:
-    WiFiClient* client_ = nullptr;
     std::string url_, body_;
-    int size_ = 0;
 };
 
 typedef int esp_err_t;
@@ -166,6 +170,7 @@ esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot();
 
 #define MBEDTLS_ERR_SSL_CONN_EOF -0x7280
 #define MBEDTLS_ERR_SSL_TIMEOUT -0x6800
+#define MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY -0x7880
 #define MBEDTLS_ERR_NET_RECV_FAILED -0x004C
 #define MBEDTLS_ERR_NET_SEND_FAILED -0x004E
 #define MBEDTLS_ERR_NET_CONN_RESET -0x0050

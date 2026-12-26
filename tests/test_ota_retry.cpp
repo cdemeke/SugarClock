@@ -106,7 +106,9 @@ static std::string image_digest() {
 
 // ---- network: each install attempt takes the next fault from the list
 static size_t sent, sendable;
+static std::string reply;  // A manifest or Fleet reply; empty while the image is sent.
 int HTTPClient::GET() {
+    reply.clear();
     delay(1000);
     if (url_ == "https://example.com/m.json") {
         fault = faults.empty() ? "" : faults.front();
@@ -129,7 +131,8 @@ int HTTPClient::GET() {
         doc["signature"] = "signed";
         doc["published_at"] = "2026-12-26T00:00:00Z";
         serializeJson(doc, body_);
-        size_ = int(body_.size());
+        _size = int(body_.size());
+        reply = body_;
         return 200;
     }
     const bool redirected = url_ == "https://example.com/moved.bin";
@@ -140,7 +143,7 @@ int HTTPClient::GET() {
         if (fault == "redirect_dropped") return HTTPC_ERROR_CONNECTION_LOST;
     }
     if (fault.compare(0, 5, "http_") == 0) return atoi(fault.c_str() + 5);
-    size_ = fault == "no_length" ? -1 : int(IMAGE_BYTES) - (fault == "wrong_size") + (fault == "announced_extra");
+    _size = fault == "no_length" ? -1 : int(IMAGE_BYTES) - (fault == "wrong_size") + (fault == "announced_extra");
     sent = 0;
     sendable = fault == "closed_first_byte" ? 0 : fault == "closed_last_byte" ? IMAGE_BYTES - 1 :
                fault == "closed_complete" ? IMAGE_BYTES : fault == "extra" ? IMAGE_BYTES + 500 :
@@ -156,10 +159,17 @@ bool HTTPClient::connected() {
     return !dropped;
 }
 int WiFiClient::available() {
+    if (!reply.empty()) return int(reply.size());
     if (fault == "power" && sent == sendable) power_off("POWER");
     return int(sendable - sent);
 }
 int WiFiClient::read(uint8_t* out, size_t size) {
+    if (!reply.empty()) {
+        size = std::min(size, reply.size());
+        memcpy(out, reply.data(), size);
+        reply.erase(0, size);
+        return int(size);
+    }
     for (size_t i = 0; i < size; ++i, ++sent) out[i] = image_byte(sent) ^ (fault == "corrupt" && sent == 5000);
     return int(size);
 }
@@ -170,7 +180,8 @@ int HTTPClient::POST(uint8_t* body, size_t size) {
     std::string code;
     std::getline(std::cin, code);
     std::getline(std::cin, body_);
-    size_ = int(body_.size());
+    _size = int(body_.size());
+    reply = body_;
     return atoi(code.c_str());
 }
 int mbedtls_pk_verify(mbedtls_pk_context*, int, const unsigned char*, size_t, const unsigned char*, size_t) { return fault == "bad_signature"; }
@@ -217,7 +228,8 @@ void config_lock() {}
 void config_unlock() {}
 bool config_save() { return true; }
 bool config_is_loaded() { return true; }
-bool config_has_server() { return true; }
+static bool source_configured;
+bool config_has_server() { return source_configured; }
 bool settings_apply(const AppConfig&) { return true; }
 const char* config_patch(AppConfig&, JsonObjectConst, bool, const LibrePatientSnapshot*) { return nullptr; }
 bool wifi_is_connected() { return true; }
@@ -253,7 +265,7 @@ bool ble_network_batch_window() { return false; }
 void ble_suspend_for_ota() {}
 
 // argv: nvs file, start time, seconds, version, automatic updates, action, faults,
-// glucose enabled, source down from, until, then pairs of when the clock's time
+// glucose (1 on, 0 off, n no source), source down from, until, then pairs of when the clock's time
 // is corrected and how far off it is from then on
 int main(int argc, char** argv) {
     assert(argc >= 11 && argc % 2);
@@ -270,7 +282,8 @@ int main(int argc, char** argv) {
     config.auto_update_enabled = argv[5][0] == '1';
     config.auto_update_hour = 3;
     config.data_source = 1;
-    config.glucose_enabled = argv[8][0] == '1';
+    config.glucose_enabled = argv[8][0] != '0';
+    source_configured = argv[8][0] != 'n';
     source_down_from = uint32_t(strtoul(argv[9], nullptr, 10));
     source_down_to = uint32_t(strtoul(argv[10], nullptr, 10));
     for (int i = 11; i < argc; i += 2) corrections.emplace_back(uint32_t(strtoul(argv[i], nullptr, 10)), atoi(argv[i + 1]));

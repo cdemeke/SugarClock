@@ -266,6 +266,8 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     return ok;
 }
 
+static uint32_t download_dropped_ms = 0;  // Uptime at the last drop; 0 is this boot.
+
 // Count a dropped firmware transfer against its target. Kept in flash so a
 // restart can't reset the limit; if it can't be saved the failure stays final.
 static bool schedule_download_retry() {
@@ -282,6 +284,7 @@ static bool schedule_download_retry() {
                        prefs.putUChar("dl_drops", drops) &&
                        prefs.putUInt("dl_retry_at", static_cast<uint32_t>(time(nullptr)) + wait_seconds);
     prefs.end();
+    download_dropped_ms = millis();
     return saved;
 }
 
@@ -299,12 +302,17 @@ static bool download_retry_waiting(const char* id) {
 
     // Give a recovering source a chance between radio pauses, including after
     // reboot. Bound the extra wait so an offline source cannot block updates.
-    if (now < retry_at || now - retry_at >= 30U * 60U) return false;
+    // Uptime counts too, so correcting the clock's time can't skip this.
+    const uint32_t since_drop = static_cast<uint32_t>(millis()) - download_dropped_ms;
+    if ((now < retry_at || now - retry_at >= 30U * 60U) && since_drop >= 30U * 60U * 1000U) return false;
+    if (!config_has_server()) return false;
     {
         ConfigGuard guard;
         if (!config_get().glucose_enabled) return false;
     }
-    return !http_has_ever_received() || http_time_since_last_reading() >= ota_retry_delay_ms(1);
+    // The reading must be newer than the drop, and recent.
+    const uint32_t oldest_allowed = since_drop < ota_retry_delay_ms(1) ? since_drop : ota_retry_delay_ms(1);
+    return !http_has_ever_received() || http_time_since_last_reading() >= oldest_allowed;
 }
 
 static void clear_pending_ota() {
