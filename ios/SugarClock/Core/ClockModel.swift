@@ -1026,6 +1026,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     static func updateRequestSettled(_ ota:[String:Any])->Bool {
         if ota["request_pending"] as? Bool==true {return false}
         if ota["request_failed"] as? Bool==true {return true}
+        // Freshly booted firmware is idle while it still checks itself.
+        if ota["pending_verification"] as? Bool==true {return false}
         return ["error","deferred","update_available","idle"].contains(ota["state"] as? String ?? "")
     }
     private func monitorUpdate(clock:SavedClock,expected:String?) {

@@ -1883,6 +1883,8 @@ class ClockCoordinator(
         fun updateRequestSettled(ota: Map<String, Any?>): Boolean {
             if (ota["request_pending"] == true) return false
             if (ota["request_failed"] == true) return true
+            // Freshly booted firmware is idle while it still checks itself.
+            if (ota["pending_verification"] == true) return false
             return (ota["state"] as? String) in setOf("error", "deferred", "update_available", "idle")
         }
 

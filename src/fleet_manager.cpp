@@ -690,6 +690,12 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     JsonDocument result;
     if (deserializeJson(result, response) || !result["commands"].is<JsonArrayConst>()) return false;
     next_seconds = result["next_checkin_seconds"] | 300;
+    // Show the current offer even when its install must wait for the nightly
+    // window or a person. RAM only: a restart forgets it until the next check-in,
+    // so an offer withdrawn while the clock was off is never shown.
+    JsonObjectConst offer = result["update_offer"].as<JsonObjectConst>();
+    const bool usable = strlen(offer["target_id"] | "") == 36;
+    ota_show_offered_version(usable ? offer["version"].as<const char*>() : nullptr);
     // Bound a fleet visit even if a server sends a large command batch. Remaining
     // commands stay retryable on the service, preserving time for core requests.
     for (JsonObjectConst command : result["commands"].as<JsonArrayConst>()) {
