@@ -31,11 +31,10 @@ static unsigned long last_ntp_sync_ms = 0;
 static unsigned long last_ntp_attempt_ms = 0;
 static unsigned long boot_millis = 0;
 
-static bool get_valid_local_time(struct tm* out) {
+bool get_valid_local_time(struct tm* out) {
     time_t now = time(nullptr);
     if (now < 1600000000) return false;
-    localtime_r(&now, out);
-    return true;
+    return localtime_r(&now, out) != nullptr;
 }
 
 // BCD conversion helpers
@@ -257,19 +256,6 @@ int time_get_weekday() {
         return timeinfo.tm_wday;  // 0=Sun
     }
     return -1;
-}
-
-static const char* MONTH_ABBRS[] = {
-    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
-};
-
-const char* time_get_month_abbr() {
-    struct tm timeinfo;
-    if (get_valid_local_time(&timeinfo)) {
-        return MONTH_ABBRS[timeinfo.tm_mon];
-    }
-    return "???";
 }
 
 unsigned long time_get_uptime_sec() {

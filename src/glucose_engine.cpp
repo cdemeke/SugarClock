@@ -201,12 +201,8 @@ static uint16_t themed_glucose_color(int mg_dl, const AppConfig& cfg) {
 }
 
 // Check if currently in night mode hours
-static bool is_night_mode() {
-    AppConfig& cfg = config_get();
-    if (!cfg.night_mode_enabled) return false;
-    if (!time_is_available()) return false;
-
-    int hour = time_get_hour();
+static bool is_night_mode(const AppConfig& cfg, int hour) {
+    if (!cfg.night_mode_enabled || hour < 0) return false;
     if (cfg.night_start_hour > cfg.night_end_hour) {
         // Wraps midnight: e.g., 22 to 7
         return (hour >= cfg.night_start_hour || hour < cfg.night_end_hour);
@@ -217,15 +213,19 @@ static bool is_night_mode() {
 }
 
 // Get effective brightness considering night mode
-static uint8_t effective_brightness() {
-    AppConfig& cfg = config_get();
-    if (is_night_mode()) {
+static uint8_t effective_brightness(const AppConfig& cfg, int hour) {
+    if (is_night_mode(cfg, hour)) {
         return cfg.night_brightness;
     }
     if (cfg.auto_brightness) {
         return sensors_get_auto_brightness();
     }
     return cfg.brightness;
+}
+
+static uint8_t effective_brightness() {
+    const AppConfig& cfg = config_get();
+    return effective_brightness(cfg, cfg.night_mode_enabled ? time_get_hour() : -1);
 }
 
 static bool alert_snooze_active() {
@@ -523,7 +523,13 @@ static DisplayState evaluate_state() {
 
 static void render_state(DisplayState state) {
     AppConfig& cfg = config_get();
-    display_set_brightness(effective_brightness());
+    // Keep the clock, date and night brightness consistent across rollovers.
+    struct tm local;
+    const bool needs_time = cfg.night_mode_enabled || state == STATE_TIME_DISPLAY ||
+                            state == STATE_DATE_DISPLAY;
+    const bool have_time = needs_time && get_valid_local_time(&local);
+    const uint8_t brightness = effective_brightness(cfg, have_time ? local.tm_hour : -1);
+    display_set_brightness(brightness);
     display_set_transition_level(transition_level);
 
     switch (state) {
@@ -602,31 +608,32 @@ static void render_state(DisplayState state) {
             break;
         }
 
-        case STATE_TIME_DISPLAY: {
-            if (!time_is_available()) {
+        case STATE_TIME_DISPLAY:
+        case STATE_DATE_DISPLAY: {
+            if (!have_time) {
                 display_clear();
                 display_draw_text("--:--", 4, 0, display_color(100, 100, 100));
                 display_show();
                 break;
             }
 
-            int h = time_get_hour();
-            int m = time_get_minute();
-            int s = time_get_second();
+            if (state == STATE_TIME_DISPLAY) {
+                display_draw_time(local.tm_hour, local.tm_min, local.tm_sec % 2 == 0,
+                                  cfg.use_24h, color_from_uint32(cfg.color_clock));
+                display_show();
+                break;
+            }
 
-            bool show_colon = (s % 2 == 0);
-            display_draw_time(h, m, show_colon, cfg.use_24h, color_from_uint32(cfg.color_clock));
-            display_show();
-            break;
-        }
-
-        case STATE_DATE_DISPLAY: {
             display_clear();
             char dbuf[8];
-            int day = time_get_day();
-            int month = time_get_month();
+            const int day = local.tm_mday;
+            const int month = local.tm_mon + 1;
             if (cfg.date_format == 1) {
-                const char* abbr = time_get_month_abbr();
+                static const char* const months[] = {
+                    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+                };
+                const char* abbr = months[local.tm_mon];
                 snprintf(dbuf, sizeof(dbuf), "%s%d", abbr, day);
             } else if (cfg.date_format == 2) {
                 snprintf(dbuf, sizeof(dbuf), "%d/%d", day, month);
@@ -853,7 +860,7 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_STALE_WARNING: {
-            glucose_render_stale(http_get_reading(), cfg, effective_brightness());
+            glucose_render_stale(http_get_reading(), cfg, brightness);
             break;
         }
 

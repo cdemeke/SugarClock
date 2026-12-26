@@ -2,6 +2,7 @@
 #define TIME_ENGINE_H
 
 #include <stdint.h>
+#include <time.h>
 
 // Initialize time engine (NTP + RTC)
 void time_init();
@@ -19,6 +20,9 @@ bool time_is_available();
 // doesn't count. Use when correctness depends on the clock, e.g. data age.
 bool time_is_network_synced();
 
+// Read all fields from the same instant. Only use out on success.
+bool get_valid_local_time(struct tm* out);
+
 // Get current time components
 int time_get_hour();    // 0-23
 int time_get_minute();  // 0-59
@@ -28,7 +32,6 @@ int time_get_second();  // 0-59
 int time_get_day();       // 1-31
 int time_get_month();     // 1-12
 int time_get_weekday();   // 0=Sun, 1=Mon, ..., 6=Sat
-const char* time_get_month_abbr();  // "JAN", "FEB", etc.
 
 // Get formatted time string
 void time_get_string(char* buf, int bufsize, bool use_24h);
