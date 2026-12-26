@@ -25,6 +25,19 @@ The combined source passed 225 host tests. The Swift suite passed 219 tests and 
 
 These results use synthetic accounts and controlled transport, including timeouts, stale addresses and dropped connections. The web renderer was checked against 207 full RGBA buffers. Constrained checks used Node 16 with a 32 MiB heap and JIT disabled, SQLite limited to 999 variables, and the 4 MB ESP32 build. The numbers describe specific operations on a host or compiler, with no physical phone or clock timing. Entries with zero remaining sleeps, requests or notifications report work removed. They do not imply a zero-duration operation.
 
+## Related PRs tested with the twelve above
+
+These four PRs are ranked separately because the timings come from their own benchmarks. The combined run checked compatibility. It did not measure a cumulative speedup.
+
+| Rank | Pull request and tested revision | Win | Risk | Measured effect | Limits |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [#153 · Wi-Fi reconnect](https://github.com/cdemeke/SugarClock/pull/153) · 3ba33d6c | High | Low | First retry after a stable connection dropped in simulation took 10 ms instead of 30,020 ms | The router must already be reachable for an immediate recovery. Longer outages still back off. |
+| 2 | [#155 · DNS and TLS diagnostics](https://github.com/cdemeke/SugarClock/pull/155) · cc1dd57d | High | Medium | Longest simulated loop pass fell from 14,010 to 10 ms with a 14 s DNS timeout | Based on #146. The worker still waits for DNS. Its RAM use and scheduling need a hardware check. |
+| 3 | [#157 · Mac installer](https://github.com/cdemeke/SugarClock/pull/157) · 2ac43a69 | High | Low | Post-write wait fell from 40 s to 0.02 s in the installer harness | One-time setup only. No physical flash or whole-install timing. |
+| 4 | [#154 · Manual navigation](https://github.com/cdemeke/SugarClock/pull/154) · bf9cbdfc | Medium | Low | Median time to first lit frame fell from 733 to 83 ms in virtual time | Manual changes skip the fade. LED transfer duration was estimated. |
+
+With #151 at 27369cc, Git merged the scheduler tests cleanly with #155. Both network schedule tests, including the C++ loop checks, passed on #151 alone and in the combined tree. All 242 combined host tests passed. The ESP32 build and layout checks passed with a size warning. Firmware used 1,759,584 of 1,835,008 bytes (95.9%), leaving 75,424 bytes in the OTA slot.
+
 ## Reproduction
 
 From this branch on macOS, run `performance/10wh/compare-ios.sh`. It compiles the baseline and the combined #144 and #147 revisions with the same optimized Swift harness. Both commits must be present locally. Pass two Git revisions as arguments to compare another pair. The benchmark injects all HTTP replies, disables Bluetooth and uses ephemeral test settings. It checks that the recovered session received the expected settings and synthetic status. The address printed as host 224 uses a shorter 150 ms timeout for absent addresses.
