@@ -6,7 +6,7 @@
 #include "wifi_manager.h"
 
 #include <WiFi.h>
-#include <WiFiUdp.h>
+#include "ntp_socket.h"  // Include after WiFi.h so lwIP does not shadow Arduino's INADDR_NONE.
 #include <WiFiClientSecure.h>
 #include <Arduino.h>
 #include <atomic>
@@ -50,7 +50,7 @@ static bool provider_response_ok = false;
 
 // Only the main loop owns the socket. Wi-Fi and settings callbacks only
 // signal configuration_changed.
-static WiFiUDP ntp_udp;
+static NtpSocket ntp_udp;
 static bool ntp_pending = false;
 static bool ntp_expired = false;
 static uint32_t ntp_started_ms;
@@ -148,9 +148,7 @@ static bool send_ntp() {
     uint8_t packet[48] = {};
     packet[0] = 0b00100011; // LI = 0, VN = 4, Mode = 3 (client)
 
-    if (!ntp_udp.begin(0) || !ntp_udp.beginPacket(addr, NTP_PORT) ||
-        ntp_udp.write(packet, sizeof(packet)) != sizeof(packet) || !ntp_udp.endPacket()) {
-        ntp_udp.stop();
+    if (!ntp_udp.sendRequest(addr, NTP_PORT, packet)) {
         Serial.println("[NETCHK] NTP send failed");
         return false;
     }
@@ -189,14 +187,7 @@ static NetCheckResult probe_ntp() {
         last_poll_ms = now;
     }
 
-    const int size = ntp_udp.parsePacket();
-    if (size < 48) {
-#ifdef ARDUINO_ARCH_ESP32
-        // ESP32 WiFiUDP retains unread datagrams and won't parse the next one.
-        if (size > 0) ntp_udp.flush();
-#endif
-        return NC_UNKNOWN;
-    }
+    if (ntp_udp.receive() < 48) return NC_UNKNOWN;
     cancel_ntp();
     Serial.println("[NETCHK] NTP ok");
     return NC_OK;
