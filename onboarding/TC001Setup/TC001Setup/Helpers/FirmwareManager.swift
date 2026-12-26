@@ -175,7 +175,7 @@ final class FirmwareManager {
         let size = try extractFilesystem(from: backup, to: old)
         try fm.createDirectory(at:tree,withIntermediateDirectories:true)
         let extracted=await ProcessRunner.run(command:tool,arguments:["-u",tree.path,"-s",String(size),"-b","4096","-p","256",old.path])
-        guard extracted.exitCode==0 else {throw FirmwareError.buildFailed("Could not preserve the existing filesystem and certificates. No firmware was written. Backup: \(backup.path)")}
+        try validateUnpack(extracted, backup: backup)
         let overlay=tree.appendingPathComponent("config.json")
         if fm.fileExists(atPath:overlay.path) {
             let retained=tree.appendingPathComponent("migration-config-\(UUID().uuidString).json")
@@ -187,6 +187,15 @@ final class FirmwareManager {
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:output.path)
         onOutput?("Settings and certificates preserved. Private recovery backup: \(backup.path)\n")
         return output.path
+    }
+
+    static func validateUnpack(_ result: ProcessRunner.Result, backup: URL) throws {
+        // Bundled mklittlefs can exit zero after a mount error. A formatted empty
+        // filesystem is valid, so match LittleFS diagnostics, not the file count.
+        let diagnostic = #"(?m)^littlefs/lfs\.c:[0-9]+:error:"#
+        guard result.exitCode == 0, result.output.range(of: diagnostic, options: .regularExpression) == nil else {
+            throw FirmwareError.buildFailed("Could not preserve the existing filesystem and certificates. No firmware was written. Backup: \(backup.path)")
+        }
     }
 
     private static let backupSize = 0x400000

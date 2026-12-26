@@ -22,13 +22,52 @@ struct BackupTests {
         return bytes
     }
 
-    static func main() throws {
+    @MainActor
+    static func checkUnpack(in dir: URL, backup: URL) async throws {
+        let tool = URL(fileURLWithPath: "onboarding/TC001Setup/TC001Setup/Resources/Tools/mklittlefs").path
+        let fm = FileManager.default
+        for size in [0x70000, 0x1f0000] {
+            let tree = dir.appendingPathComponent("files-\(size)")
+            let image = dir.appendingPathComponent("fs-\(size).bin")
+            try fm.createDirectory(at: tree, withIntermediateDirectories: false)
+            func run(_ mode: String) async -> ProcessRunner.Result {
+                await ProcessRunner.run(command: tool, arguments: [
+                    mode, tree.path, "-s", String(size), "-b", "4096", "-p", "256", image.path
+                ], environment: ["ZDOTDIR": dir.path])
+            }
+
+            let packed = await run("-c")
+            precondition(packed.exitCode == 0, packed.output)
+            let empty = await run("-u")
+            try FirmwareManager.validateUnpack(empty, backup: backup)
+
+            // Damage both root metadata blocks of the same formatted image.
+            let writer = try FileHandle(forWritingTo: image)
+            try writer.write(contentsOf: Data(repeating: 0, count: 2 * 4096))
+            try writer.close()
+            let corrupt = await run("-u")
+            precondition(corrupt.exitCode == 0 && corrupt.output.contains("Corrupted dir pair"), corrupt.output)
+            do {
+                try FirmwareManager.validateUnpack(corrupt, backup: backup)
+                fatalError("Accepted corrupt filesystem")
+            } catch FirmwareManager.FirmwareError.buildFailed(let detail) {
+                precondition(detail.contains(backup.path))
+            }
+        }
+        // A file listing may contain the same text as a diagnostic.
+        let listing = "//littlefs/lfs.c:1379:error: Corrupted dir pair at {0x0, 0x1}\t > /tmp/file"
+        try FirmwareManager.validateUnpack(.init(exitCode: 0, output: listing), backup: backup)
+    }
+
+    @MainActor
+    static func main() async throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: dir) }
         let source = dir.appendingPathComponent("backup.bin")
         let image = dir.appendingPathComponent("old.bin")
+        try await checkUnpack(in: dir, backup: source)
 
         for (offset, size) in [(0x390000, 0x70000), (0x210000, 0x1f0000), (0x15f001, 0x110077), (0x3fffff, 1)] {
             let bytes = backup(offset: offset, size: size)
