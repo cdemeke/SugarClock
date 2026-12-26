@@ -102,6 +102,9 @@ unsigned fetch_generation=0,requests=0;
 int polling_source=0,last_response_code=0,failure_count=0;
 scnet::DexcomSchedule dexcom_schedule;
 uint32_t wifi_connection_generation() {return 1;}
+bool networkTime=true;
+bool time_is_network_synced() {return networkTime;}
+bool dexcom_extra_try=false;
 bool config_has_server() {return true;}
 void publish_result() {}
 void demo_generate() {}
@@ -222,7 +225,7 @@ void begin(int minutes,int source=1,bool glucoseOn=true) {
     phone::connected=phone::appOpen=phone::suspended=phone::networkLease=false;phone::enabled=true;
     phone::networkWaitingSince=0;phone::drops=0;
     glucose::fetch_running=glucose::fetch_complete=glucose::configuration_changed=false;
-    glucose::http_init();glucose::requests=0;glucose::latest=glucose::dueAt=0;
+    glucose::networkTime=true;glucose::http_init();glucose::requests=0;glucose::latest=glucose::dueAt=0;
     fetch_running=false;fetch_complete=false;weather_paused=false;weather_init();
     assert(until("London,GB",60)>=0);
     run(60);weatherRequests=0;phone::drops=0;glucose::latest=0;
@@ -355,6 +358,16 @@ void test_phone_reconnects_during_acquisition() {
     assert(!connectOnAcquire && phone::connected && !phone::drops && weatherRequests==0);
     phone::appOpen=phone::connected=false;
     assert(until("Paris,FR",5)>=0 && weatherRequests==1);
+    // The refused try leaves the regular schedule where it was.
+    begin(15,1,false);const unsigned long polled=last_poll_ms;
+    city("Paris,FR");connectOnAcquire=true;
+    run(5);assert(phone::connected && weatherRequests==0 && last_poll_ms==polled);
+}
+void test_libre_without_network_time() {
+    // Libre cannot use its turn yet, so weather must not wait for it.
+    begin(180,3);glucose::networkTime=false;glucose::last_poll_ms=0;
+    assert(!http_request_due_within(20000));
+    glucose::networkTime=true;assert(http_request_due_within(20000));
 }
 void test_short_dexcom_fallback() {
     begin(180);
@@ -392,7 +405,7 @@ void test_glucose_goes_first() {
 int main() {
     test_city_change();test_other_changes();test_units();test_change_during_a_request();
     test_many_changes();test_failure_and_rejected_save();test_offline_paused_and_restart();
-    test_short_dexcom_fallback();test_phone_reconnects_during_acquisition();
+    test_short_dexcom_fallback();test_libre_without_network_time();test_phone_reconnects_during_acquisition();
     test_phone_keeps_its_connection();test_glucose_goes_first();
 }
 #endif

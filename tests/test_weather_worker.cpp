@@ -26,6 +26,7 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
     if(taskFails) return 0;
     ++tasks;pendingWorker=worker;return pdPASS;
 }
+struct ConfigGuard {~ConfigGuard() {}};
 bool ble_is_connected() {return false;}
 bool ble_network_is_busy() {return lease;}
 bool http_request_due_within(uint32_t) {return false;}

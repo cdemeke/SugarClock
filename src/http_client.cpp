@@ -609,8 +609,9 @@ bool http_request_due_within(uint32_t milliseconds) {
         ConfigGuard guard;
         const AppConfig& cfg=config_get();
         // Dexcom was checked above, and demo readings need no request.
+        // Libre sends nothing before network time arrives.
         if(http_paused || !cfg.glucose_enabled || cfg.data_source==1 || cfg.data_source==2 ||
-           !config_has_server()) return false;
+           !config_has_server() || (cfg.data_source==3 && !time_is_network_synced())) return false;
         interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
     }
     const uint32_t elapsed=millis()-last_poll_ms;

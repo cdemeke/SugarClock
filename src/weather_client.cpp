@@ -27,19 +27,14 @@ static bool worker_ok=false,worker_holds_network=false;
 static std::atomic<unsigned> refresh_wanted{0},city_version{0}; // 0: no refresh
 static std::atomic<unsigned long> settings_changed_ms{0};
 static unsigned refresh_done=0,worker_city=0;
-static unsigned long last_refresh_ms=0;
+static unsigned long last_refresh_ms=0,held_poll_ms=0;
 
 WeatherSnapshot weather_snapshot() {
     portENTER_CRITICAL(&weather_mux);auto snapshot=published;portEXIT_CRITICAL(&weather_mux);
     return snapshot;
 }
-// False, changing nothing, if the city changed after the request started.
-static bool publish_weather(const WeatherSnapshot& result) {
-    portENTER_CRITICAL(&weather_mux);
-    const bool current=worker_city==city_version;
-    if(current) published=result;
-    portEXIT_CRITICAL(&weather_mux);
-    return current;
+static void publish_weather(const WeatherSnapshot& result) {
+    portENTER_CRITICAL(&weather_mux);published=result;portEXIT_CRITICAL(&weather_mux);
 }
 
 // Detect whether the location string looks like a zip/postal code.
@@ -221,7 +216,7 @@ static void weather_worker(void*) {
 }
 
 void weather_init() {
-    refresh_wanted=0;last_refresh_ms=0;worker_city=city_version;
+    refresh_wanted=0;last_refresh_ms=held_poll_ms=0;
     publish_weather(WeatherSnapshot{});
     last_poll_ms=0;force_requested=false;force_inflight=false;
 }
@@ -249,17 +244,29 @@ static bool refresh_may_start() {
         !http_request_due_within(20000);
 }
 
+// False, publishing nothing, if the city changed after the request started. City
+// changes hold the settings lock, so none can slip in between check and publish.
+static bool publish_if_current() {
+    ConfigGuard guard;
+    if(worker_city!=city_version) return false;
+    publish_weather(worker_result);
+    return true;
+}
+
 void weather_loop() {
     if(fetch_running) return;
     // Read before the settings, so a change in between counts as a later one.
     const unsigned refresh=refresh_wanted,city=city_version;
-    // A reconnect can deny the lease after this check. Keep the regular
-    // deadline intact so the next pass has to check the phone again.
+    // A refresh makes the regular poll due for this pass only. If it cannot start,
+    // as when a phone has just connected, the next pass restores the schedule and
+    // checks everything again.
+    if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;}
     const bool refresh_due=refresh && refresh!=refresh_done && refresh_may_start();
+    if(refresh_due) {held_poll_ms=last_poll_ms;last_poll_ms=0;}
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         // Repeat a web test whose city changed while it ran.
-        if(!publish_weather(worker_result) && force_inflight) force_requested=true;
+        if(!publish_if_current() && force_inflight) force_requested=true;
         force_inflight=false;
     }
     if (weather_paused) return;
@@ -268,7 +275,7 @@ void weather_loop() {
     if(!forced) {
         if(!cfg.weather_enabled || !strlen(cfg.weather_api_key) || !wifi_is_connected()) return;
         const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
-        if(!refresh_due && last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
+        if(last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
     }
     const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
     if(needs_network && !ble_acquire_network()) return;
@@ -277,6 +284,7 @@ void weather_loop() {
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
     if(refresh_due) last_refresh_ms=last_poll_ms;
+    held_poll_ms=0;
     refresh_done=refresh;worker_city=city;
     if(xTaskCreate(weather_worker,"weather_https",12288,nullptr,1,nullptr)!=pdPASS) {
         if(needs_network) ble_release_network();
@@ -284,7 +292,7 @@ void weather_loop() {
         worker_result.http_code=-1000;
         snprintf(worker_result.response,sizeof(worker_result.response),"Could not start weather request");
         if(forced) {worker_result.force_ok=false;++worker_result.force_generation;}
-        publish_weather(worker_result);force_inflight=false;
+        publish_if_current();force_inflight=false;
     }
 }
 
