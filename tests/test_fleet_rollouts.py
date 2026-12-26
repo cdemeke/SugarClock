@@ -246,6 +246,65 @@ class RolloutTests(unittest.TestCase):
             self.assertEqual(self.check(a, bad).status_code, 400)
         self.assertEqual(len(overview["daily"]), 1)
 
+    def test_hourly_and_overview_counts_at_checkin_boundaries(self):
+        from fleet.sugarfleet import telemetry
+
+        now = now_epoch()
+        day = 86400
+        ages = (
+            600, 601,
+            7 * day, 7 * day + 1,
+            30 * day, 30 * day + 1,
+            90 * day, 90 * day + 1,
+        )
+        for _ in range(len(ages) + 4):
+            self.clock()
+        self.app.config["ENROLLMENT_MAX_DEVICES"] = 15
+        with self.app.app_context():
+            db = get_db()
+            db.executemany(
+                "UPDATE devices SET last_checkin_at=? WHERE id=?",
+                ((now - age, i) for i, age in enumerate(ages, 1)),
+            )
+            db.execute("UPDATE devices SET last_checkin_at=NULL WHERE id=9")
+            db.execute("UPDATE devices SET last_checkin_at=0 WHERE id=10")
+            db.execute("UPDATE devices SET retired_at=? WHERE id IN (11,12)", (now,))
+            db.execute("UPDATE devices SET blocked_at=? WHERE id=12", (now,))
+            db.execute("UPDATE devices SET capabilities_json='[]' WHERE id IN (5,6)")
+            db.execute(
+                "UPDATE devices SET features_json=? WHERE id IN (5,6)",
+                (json.dumps({"companion_character": 0, "weather_enabled": False}),),
+            )
+            telemetry.maintenance(db, now)
+            data = telemetry.overview(db, now)
+
+        expected = {
+            "total": 12,
+            "active_30d": 5,
+            "active_7d": 3,
+            "online": 1,
+            "retired": 1,
+            "blocked": 1,
+            "dormant": 3,
+            "registration_only": 2,
+            "feature_reporting": 1,
+            "legacy": 1,
+        }
+        self.assertEqual(data["counts"], expected)
+        self.assertEqual(json.loads(data["daily"][0]["counts_json"]), expected)
+        self.assertEqual(data["capacity"], {"records": 12, "ceiling": 15, "warning": True})
+        self.assertEqual(
+            [(key, b["feature_denominator"]) for key, b in data["breakdowns"].items()],
+            [("7", 3), ("30", 5), ("90", 7), ("all", 8)],
+        )
+        self.assertEqual(
+            data["category_counts"]["companion_character"], {"unknown": 4, "0": 1}
+        )
+        self.assertEqual(
+            data["feature_counts"]["weather_enabled"],
+            {"enabled": 0, "known": 1, "unknown": 4},
+        )
+
     def test_capacity_cleanup_block_tombstone_and_reporting(self):
         self.app.config["ENROLLMENT_MAX_DEVICES"] = 2
         active = self.clock()
