@@ -1028,6 +1028,10 @@ private struct EstablishedRoute:@unchecked Sendable {
         if ota["request_failed"] as? Bool==true {return true}
         return ["error","deferred","update_available","idle"].contains(ota["state"] as? String ?? "")
     }
+    private static func firmwareValidated(_ ota:[String:Any],expected:String?)->Bool {
+        guard let expected else {return false}
+        return ota["current_version"] as? String==expected && ota["pending_verification"] as? Bool==false
+    }
     private func monitorUpdate(clock:SavedClock,expected:String?) {
         updateMonitor?.cancel()
         let watchID=UUID(),timeout=updateWatchTimeout
@@ -1045,7 +1049,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                 self.updateMessage="Automatic reconnection timed out. Reconnect from My Clocks and check the current version and update status."
                 self.updateMonitor?.cancel()
             }
-            var ownsBusy=false
+            var ownsBusy=false,firstPoll=true
             defer {
                 deadline.cancel()
                 if ownsBusy {self.busy=false}
@@ -1060,13 +1064,24 @@ private struct EstablishedRoute:@unchecked Sendable {
                 if self.busy {continue}
                 self.busy=true;ownsBusy=true
                 do {
-                    if !self.linkConnected {try await self.establish(clock.peripheral)}
-                    try await self.refresh()
+                    // Keep single-poll requests on the normal refresh path.
+                    // Establishment already reads settings, but may reuse status.
+                    let reconnecting = !self.linkConnected
+                    if reconnecting {try await self.establish(clock.peripheral)}
+                    else if firstPoll {try await self.refreshSettings()}
+                    try await self.refreshStatus()
+                    var ota=self.status["ota"] as? [String:Any] ?? [:]
+                    if !firstPoll && !reconnecting && (Self.updateRequestSettled(ota) || Self.firmwareValidated(ota,expected:expected)) {
+                        // Progress only needs status. Recheck a possible result
+                        // after syncing settings, which can take several seconds.
+                        try await self.refresh()
+                        ota=self.status["ota"] as? [String:Any] ?? [:]
+                    }
+                    firstPoll=false
                     try Task.checkCancellation()
-                    let ota=self.status["ota"] as? [String:Any] ?? [:]
                     let state=ota["state"] as? String ?? ""
                     self.updateMessage="Clock update: \(state) · \(ota["progress"] as? Int ?? 0)%"
-                    if let expected,ota["current_version"] as? String==expected,ota["pending_verification"] as? Bool==false {
+                    if let expected,Self.firmwareValidated(ota,expected:expected) {
                         self.updateMessage="Reconnected. Firmware \(expected) passed startup validation."
                         preferences.removeObject(forKey:"update.expected."+clock.id)
                         self.sessionReady=true;self.connectionState="Connected"

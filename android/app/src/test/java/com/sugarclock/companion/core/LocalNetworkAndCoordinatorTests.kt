@@ -192,6 +192,58 @@ class LocalNetworkAndCoordinatorTests {
     }
 
     @Test
+    fun firmwareProgressKeepsFreshDurabilityAndSyncsSettingsBeforeCompletion() = runTest {
+        var pending = false
+        var saved = true
+        var brightness = 77
+        val http = StubLocalHTTP { request ->
+            val json = when (java.net.URL(request.url).path) {
+                "/api/debug" -> """{"mac":"0c:79:17:21:57:88"}"""
+                "/api/status" -> """{"firmware_version":"1","wifi_connected":true,"valid":true,"glucose":125}"""
+                "/api/config" -> """{"brightness":$brightness,"configuration_saved":$saved}"""
+                "/api/ota/check" -> { pending = true; """{"status":"queued"}""" }
+                "/api/ota/status" -> """{"state":"idle","request_pending":$pending,"request_failed":false}"""
+                else -> "{}"
+            }
+            LocalHttpResponse(200, json.toByteArray())
+        }
+        val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf("192.0.2.1") })
+        val model = ClockCoordinator(
+            transport = StubConnectionTransport(), localNetwork = network, scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+        )
+        model.addLocalClock(network.probe("192.0.2.1")!!)
+        http.requests.clear()
+        model.command("ota.check")
+        testScheduler.advanceTimeBy(2_001)
+        val synced = model.state.value.lastSettingsRefreshMs
+        model.updateDraftInt(120, "brightness")
+        saved = false
+        brightness = 99
+        testScheduler.advanceTimeBy(4_000)
+        val progress = model.state.value
+        assertTrue(progress.updatingClock)
+        assertEquals(false, progress.status["configuration_saved"])
+        assertEquals(synced, progress.lastSettingsRefreshMs)
+        assertEquals(77, progress.settings["brightness"])
+        // Legacy status still reads config once per tick for durability.
+        assertEquals(4, http.requests.count { it.url.endsWith("/api/config") })
+
+        pending = false
+        saved = true
+        testScheduler.advanceTimeBy(2_000)
+        val done = model.state.value
+        assertFalse(done.updatingClock)
+        assertTrue(done.sessionReady)
+        assertEquals(true, done.status["configuration_saved"])
+        assertEquals(99, done.settings["brightness"])
+        assertEquals(120, done.draftInt("brightness", 0))
+        assertEquals(1, done.pendingChangeCount)
+        assertEquals(1, http.requests.count { it.method == "POST" })
+        model.suspend()
+    }
+
+    @Test
     fun discoveryShowsDeviceNameAndSyncsAcrossDevices() = runTest {
         assertNull(LocalClockIdentity.normalizedDeviceName("   \n"))
         assertEquals("Kitchen Clock", LocalClockIdentity.normalizedDeviceName("  Kitchen Clock  "))
