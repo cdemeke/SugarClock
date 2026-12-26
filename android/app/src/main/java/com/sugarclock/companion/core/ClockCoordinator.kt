@@ -297,6 +297,7 @@ class ClockCoordinator(
     private var settingsUpdateJob: Job? = null
     private var settingsUpdateId: String = UUID.randomUUID().toString()
     private var lastAvailabilitySweepMs: Long? = null
+    private var availabilityJob: Job? = null
     private val pendingLocalClocks = LinkedHashMap<String, LocalClockCandidate>()
     private var unconfirmedChange = false
     private var foreground = true
@@ -744,6 +745,7 @@ class ClockCoordinator(
 
     fun suspend() {
         foreground = false
+        availabilityJob?.cancel()
         automaticReconnect = false
         healthJob?.cancel()
         healthJob = null
@@ -1172,6 +1174,21 @@ class ClockCoordinator(
     suspend fun refreshAvailability() {
         val net = localNetwork ?: return
         if (!foreground) return
+        // Cancel just this pass, leaving the My Clocks polling loop alive for resume.
+        coroutineScope {
+            val refresh = launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { probeAvailability(net) }
+            val previous = availabilityJob
+            availabilityJob = refresh
+            previous?.cancel()
+            try {
+                refresh.join()
+            } finally {
+                if (availabilityJob === refresh) availabilityJob = null
+            }
+        }
+    }
+
+    private suspend fun probeAvailability(net: LocalClockNetwork) {
         val current = _state.value
         val others = current.clocks.filter { it.id != current.selected?.id }
         if (others.isNotEmpty()) {
@@ -1197,6 +1214,7 @@ class ClockCoordinator(
         if (missing.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
+            coroutineContext.ensureActive()
             lastAvailabilitySweepMs = nowMs()
             val candidates = net.discover()
             rememberLocalHosts(candidates)

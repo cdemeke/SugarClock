@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -60,6 +61,136 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals(253, hosts.size)
         assertTrue(hosts[0] in setOf("192.168.1.9", "192.168.1.11"))
         assertFalse("192.168.1.10" in hosts)
+    }
+
+    private val saved = SavedClock("88572117790C", "p1", "Office", "192.0.2.1")
+
+    private fun available(request: LocalHttpRequest): LocalHttpResponse {
+        val body = if (request.url.endsWith("/api/status")) {
+            """{"firmware_version":"0.3.7","glucose":118}"""
+        } else {
+            """{"mac":"0c:79:17:21:57:88"}"""
+        }
+        return LocalHttpResponse(200, body.toByteArray())
+    }
+
+    // Blocking HTTP can finish even after its coroutine is cancelled.
+    private suspend fun CompletableDeferred<Unit>.awaitHttpReply() =
+        withContext(kotlinx.coroutines.NonCancellable) { await() }
+
+    @Test
+    fun lateMissPreservesResultAndLeavesSweepDueOnResume() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var drop = false
+        var sweeps = 0
+        var now = 0L
+        val http = StubLocalHTTP { request ->
+            if (drop && request.url.startsWith("http://${saved.host}/")) {
+                release.awaitHttpReply()
+                throw java.io.IOException("Dropped")
+            }
+            available(request)
+        }
+        val moved = "192.0.2.2"
+        val net = LocalClockNetwork(http, http, hosts = { sweeps++; listOf(moved) }, nowMs = { now })
+        val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+        model.applyPreviewState { it.copy(clocks = listOf(saved)) }
+        model.refreshAvailability()
+        val direct = mapOf(saved.id to ClockAvailability.OnWiFi(saved.host!!))
+        assertEquals(direct, model.state.value.availability)
+        assertEquals(2, http.requests.size)
+
+        drop = true
+        val poll = launch { model.refreshAvailability() }
+        testScheduler.runCurrent()
+        assertEquals(3, http.requests.size)
+        model.suspend()
+        release.complete(Unit)
+        poll.join()
+        assertFalse(poll.isCancelled)
+        model.refreshAvailability()
+        assertEquals(3, http.requests.size)
+        assertEquals(0, sweeps)
+        assertTrue(net.shouldSweep())
+        assertEquals(direct, model.state.value.availability)
+
+        model.resume()
+        model.refreshAvailability()
+        assertEquals(1, sweeps)
+        assertEquals(moved, model.state.value.clocks.single().host)
+        assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+
+        model.applyPreviewState { it.copy(clocks = listOf(saved)) }
+        now = model.availabilitySweepIntervalMs - 1
+        model.refreshAvailability()
+        assertEquals(1, sweeps)
+        assertEquals(ClockAvailability.NotFound, model.state.value.availability[saved.id])
+        now++
+        model.refreshAvailability()
+        assertEquals(2, sweeps)
+        assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+    }
+
+    @Test
+    fun resumedOrSupersededProbeCannotStartAnotherRequest() = runTest {
+        for (background in listOf(true, false)) {
+            val release = CompletableDeferred<Unit>()
+            val moved = "192.0.2.2"
+            val http = StubLocalHTTP { request ->
+                if (request.url.startsWith("http://${saved.host}/")) release.awaitHttpReply()
+                available(request)
+            }
+            val net = LocalClockNetwork(http, http, hosts = { emptyList() })
+            val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope)
+            model.applyPreviewState { it.copy(clocks = listOf(saved)) }
+            val old = launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            assertEquals(1, http.requests.size)
+            if (background) {
+                model.suspend()
+                model.resume()
+            } else {
+                model.applyPreviewState { it.copy(clocks = listOf(saved.copy(host = moved))) }
+                model.refreshAvailability()
+                assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+            }
+            val before = model.state.value.availability
+            release.complete(Unit)
+            old.join()
+            assertFalse(old.isCancelled)
+            assertEquals(if (background) 1 else 3, http.requests.size)
+            assertFalse(net.searched.value)
+            assertEquals(before, model.state.value.availability)
+        }
+    }
+
+    @Test
+    fun cancelledSweepCannotSaveLateHostAfterResume() = runTest {
+        val verifying = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = StubLocalHTTP { request ->
+            if (request.url.endsWith("/api/debug")) {
+                verifying.complete(Unit)
+                release.awaitHttpReply()
+            }
+            available(request)
+        }
+        val net = LocalClockNetwork(http, http, hosts = { listOf("192.0.2.2") })
+        val prefs = MemoryPreferencesStore()
+        val model = ClockCoordinator(StubConnectionTransport(), net, prefs, scope = backgroundScope)
+        val unknown = saved.copy(host = null)
+        model.applyPreviewState { it.copy(clocks = listOf(unknown)) }
+        val old = launch { model.refreshAvailability() }
+        verifying.await()
+        model.suspend()
+        model.resume()
+        release.complete(Unit)
+        old.join()
+        assertFalse(net.searching.value)
+        assertTrue(net.candidates.value.isEmpty())
+        assertNull(prefs.getString("clocks.v1"))
+        assertEquals(unknown, model.state.value.clocks.single())
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[saved.id])
     }
 
     @Test
