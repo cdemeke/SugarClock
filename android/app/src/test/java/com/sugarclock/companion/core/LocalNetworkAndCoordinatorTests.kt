@@ -2,6 +2,8 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -15,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 private class StubLocalHTTP(
     private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
@@ -189,6 +192,141 @@ class LocalNetworkAndCoordinatorTests {
         )
         assertEquals(2, merged.size)
         assertEquals(-40, merged.first { it["ssid"] == "Home" }["rssi"])
+    }
+
+    private fun TestScope.availabilityCoordinator(
+        clocks: List<SavedClock>,
+        hosts: () -> List<String> = { emptyList() },
+        handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
+    ): ClockCoordinator {
+        val http = object : LocalHTTP {
+            override suspend fun send(request: LocalHttpRequest) = handler(request)
+        }
+        return ClockCoordinator(
+            transport = StubConnectionTransport(),
+            localNetwork = LocalClockNetwork(http = http, probeHttp = http, hosts = hosts),
+            scope = backgroundScope,
+        ).also { coordinator -> coordinator.applyPreviewState { it.copy(clocks = clocks) } }
+    }
+
+    private fun clockResponse(request: LocalHttpRequest, mac: String): LocalHttpResponse {
+        val body = if (request.url.endsWith("/api/status")) {
+            """{"firmware_version":"0.3.7","glucose":118}"""
+        } else {
+            """{"mac":"$mac"}"""
+        }
+        return LocalHttpResponse(200, body.toByteArray())
+    }
+
+    @Test
+    fun availabilityProbesDuplicateIdsConcurrentlyAndKeepsLastSuccessInSavedOrder() = runTest {
+        val first = SavedClock("88572117790C", "p1", "First", "192.168.1.1")
+        val second = first.copy(host = "192.168.1.2")
+        val dropped = first.copy(host = "192.168.1.3")
+        val release = CompletableDeferred<Unit>()
+        val started = mutableSetOf<String>()
+        val coordinator = availabilityCoordinator(listOf(first, second, dropped)) { request ->
+            val host = request.url.substringAfter("http://").substringBefore('/')
+            started.add(host)
+            if (host == first.host) release.await()
+            if (host == dropped.host) throw IOException("Dropped")
+            clockResponse(request, "0c:79:17:21:57:88")
+        }
+
+        val refresh = launch { coordinator.refreshAvailability() }
+        testScheduler.runCurrent()
+        assertEquals(setOf(first.host, second.host, dropped.host), started)
+        assertEquals(mapOf(first.id to ClockAvailability.Checking), coordinator.state.value.availability)
+        release.complete(Unit)
+        refresh.join()
+        assertFalse(coordinator.localNetwork!!.searched.value)
+        assertEquals(mapOf(first.id to ClockAvailability.OnWiFi(second.host!!)), coordinator.state.value.availability)
+    }
+
+    @Test
+    fun availabilityMergesAgainstLatestSelectionAndSavedClocksAfterSlowProbe() = runTest {
+        val selected = SavedClock("selected", "p1", "Selected", "192.168.1.1")
+        val slow = SavedClock("slow", "p2", "Slow", "192.168.1.2")
+        val removed = SavedClock("removed", "p3", "Removed")
+        val added = SavedClock("added", "p4", "Added")
+        val release = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val coordinator = availabilityCoordinator(listOf(selected, slow, removed)) { request ->
+            requests.add(request.url)
+            release.await()
+            LocalHttpResponse(503, byteArrayOf())
+        }
+        val previous = ClockAvailability.OnWiFi("192.168.1.4")
+        coordinator.applyPreviewState { it.copy(selected = selected, availability = mapOf(slow.id to previous)) }
+        val refresh = launch { coordinator.refreshAvailability() }
+        testScheduler.runCurrent()
+        assertEquals(listOf("http://192.168.1.2/api/status"), requests)
+        assertEquals(
+            mapOf(slow.id to previous, removed.id to ClockAvailability.Checking),
+            coordinator.state.value.availability,
+        )
+        coordinator.applyPreviewState {
+            it.copy(
+                clocks = listOf(selected, slow, added),
+                selected = slow,
+                availability = it.availability + (added.id to previous),
+            )
+        }
+        release.complete(Unit)
+        refresh.join()
+        assertEquals(mapOf(added.id to previous), coordinator.state.value.availability)
+    }
+
+    @Test
+    fun availabilityCancellationLeavesPendingStateAndSkipsSweep() = runTest {
+        val slow = SavedClock("slow", "p1", "Slow", "192.168.1.1")
+        val coordinator = availabilityCoordinator(listOf(slow)) { awaitCancellation() }
+        val refresh = launch { coordinator.refreshAvailability() }
+        testScheduler.runCurrent()
+        refresh.cancelAndJoin()
+        assertTrue(refresh.isCancelled)
+        assertFalse(coordinator.localNetwork!!.searched.value)
+        assertEquals(mapOf(slow.id to ClockAvailability.Checking), coordinator.state.value.availability)
+    }
+
+    @Test
+    fun availabilitySweepFillsOnlyMissingIdsAfterDroppedProbe() = runTest {
+        val known = SavedClock("88572117790C", "p1", "Direct", "192.168.1.1")
+        val missing = SavedClock("88572117790D", "p2", "Dropped", "192.168.1.2")
+        val coordinator = availabilityCoordinator(listOf(known, missing), hosts = {
+            listOf("192.168.1.3", "192.168.1.4", "192.168.1.5")
+        }) { request ->
+            when (request.url.substringAfter("http://").substringBefore('/')) {
+                "192.168.1.2" -> throw IOException("Dropped")
+                "192.168.1.4", "192.168.1.5" -> clockResponse(request, "0d:79:17:21:57:88")
+                else -> clockResponse(request, "0c:79:17:21:57:88")
+            }
+        }
+        coordinator.refreshAvailability()
+        assertEquals(
+            mapOf(
+                known.id to ClockAvailability.OnWiFi(known.host!!),
+                missing.id to ClockAvailability.OnWiFi("192.168.1.5"),
+            ),
+            coordinator.state.value.availability,
+        )
+    }
+
+    @Test
+    fun availabilityHandlesLargeHostlessListAndClearsStaleResultsWhenOnlySelectionRemains() = runTest {
+        val clocks = List(10_000) { SavedClock("id$it", "p$it", "Clock $it") }
+        var sweeps = 0
+        val coordinator = availabilityCoordinator(clocks, hosts = {
+            sweeps++
+            emptyList()
+        }) { error("No hosts") }
+        repeat(2) { coordinator.refreshAvailability() }
+        assertEquals(1, sweeps)
+        assertEquals(clocks.associate { it.id to ClockAvailability.NotFound }, coordinator.state.value.availability)
+
+        coordinator.applyPreviewState { it.copy(clocks = clocks.take(1), selected = clocks.first()) }
+        coordinator.refreshAvailability()
+        assertTrue(coordinator.state.value.availability.isEmpty())
     }
 
     @Test
