@@ -81,6 +81,8 @@ private class PushingClock(
             .toByteArray()
     }
 
+    val lastPiece get() = (reply.size - 1) / (packetLimit - 8) * (packetLimit - 8)
+
     override suspend fun subscribe(): Boolean {
         subscriptions += 1
         return canSubscribe
@@ -146,8 +148,7 @@ class PushedReplyTests {
             Triple("nothing arrives", 12) { emptyList() },
             Triple("stops part-way", 24) { it.take(2) },
             Triple("one missing", 24) { it.take(2) + it.drop(3) },
-            Triple("out of order", 12) { listOf(it[0], it[2], it[1]) + it.drop(3) },
-            Triple("first missing", 12) { it.drop(1) },
+            Triple("first missing", 36) { it.drop(1) },
             Triple("unreadable", 12) { listOf(it[0], byteArrayOf(9)) + it.drop(2) },
         )
         for ((name, resume, deliver) in damage) {
@@ -165,6 +166,48 @@ class PushedReplyTests {
             assertEquals(name, 77, brightness(client.request("settings.get")))
             assertEquals(name, 0, clock.reads)
         }
+    }
+
+    @Test
+    fun onlyMissingPiecesAndTheLastOneAreRead() = runTest {
+        val cases = listOf<Triple<String, List<Int>, (List<ByteArray>) -> List<ByteArray>>>(
+            Triple("one lost", listOf(36)) { it.take(3) + it.drop(4) },
+            Triple("two lost", listOf(12, 60)) { it.filterIndexed { i, _ -> i != 1 && i != 5 } },
+            Triple("lost, then the end never comes", listOf(36)) { (it.take(3) + it.drop(4)).dropLast(1) },
+        )
+        for ((name, missing, deliver) in cases) {
+            val clock = PushingClock()
+            val client = ready(clock)
+            clock.deliver = deliver
+            assertEquals(name, 77, brightness(client.request("settings.get")))
+            // Reading the last piece is how the clock learns the reply is finished.
+            assertEquals(name, missing + clock.lastPiece, clock.offsets)
+            assertEquals(name, missing.size + 2, clock.reads)
+        }
+    }
+
+    @Test
+    fun piecesOutOfOrderNeedNoReads() = runTest {
+        val clock = PushingClock()
+        val client = ready(clock)
+        clock.deliver = { listOf(it[0], it[2], it[1], it[3], it[6], it[5], it[4]) + it.drop(7) }
+        assertEquals(77, brightness(client.request("settings.get")))
+        assertEquals(0, clock.reads)
+        assertTrue(clock.offsets.isEmpty())
+    }
+
+    @Test
+    fun heldPieceOfAnotherReplyIsNotUsed() {
+        fun piece(offset: Int, total: Int, byte: Byte) =
+            Frame(flags = 1, id = 7, offset = offset, total = total, payload = byteArrayOf(byte, byte))
+        val assembly = Reassembly()
+        assembly.hold(piece(2, 8, 9))
+        assembly.hold(piece(4, 6, 3))
+        assembly.hold(Frame(flags = 0, id = 7, offset = 4, total = 6, payload = byteArrayOf(8, 8))) // Not a reply.
+        assertFalse(assembly.append(piece(0, 6, 1), expectedId = 7))
+        assertEquals(2, assembly.size)
+        assertTrue(assembly.append(piece(2, 6, 2), expectedId = 7))
+        assertArrayEquals(byteArrayOf(1, 1, 2, 2, 3, 3), assembly.bytes)
     }
 
     @Test
@@ -191,6 +234,10 @@ class PushedReplyTests {
             other.save(mapOf("brightness" to 77))
         }
         assertEquals(6, flaky.saves)
+        assertEquals(true, flaky.commands.last()["stream"])
+        // So does a reply that loses only its first and last pieces.
+        flaky.deliver = { it.drop(1).dropLast(1) }
+        repeat(3) { other.save(mapOf("brightness" to 77)) }
         assertEquals(true, flaky.commands.last()["stream"])
     }
 

@@ -36,6 +36,7 @@ import XCTest
         if !strays.isEmpty {return strays.removeFirst()}
         return Frame(flags:1,id:replyID,offset:offset,total:reply.count,payload:reply.dropFirst(offset).prefix(packetLimit-8)).data
     }
+    var lastPiece:Int {(reply.count-1)/(packetLimit-8)*(packetLimit-8)}
     func subscribe() async throws -> Bool {subscriptions+=1;return canSubscribe}
     func discardPushed() {queue=[]}
     var stall:TimeInterval=0,waits=0
@@ -80,8 +81,7 @@ import XCTest
             ("nothing arrives",12,{_ in []}),
             ("stops part-way",24,{Array($0.prefix(2))}),
             ("one missing",24,{var p=$0;p.remove(at:2);return p}),
-            ("out of order",12,{var p=$0;p.swapAt(1,2);return p}),
-            ("first missing",12,{Array($0.dropFirst())}),
+            ("first missing",36,{Array($0.dropFirst())}),
             ("unreadable",12,{var p=$0;p[1]=Data([9]);return p})]
         for (name,resume,deliver) in damage {
             let clock=PushingClock();let client=try await ready(clock)
@@ -96,6 +96,34 @@ import XCTest
             let settings=try await client.request("settings.get")
             XCTAssertEqual(brightness(settings),77,name);XCTAssertEqual(clock.reads,0,name)
         }
+    }
+    func testOnlyMissingPiecesAndTheLastOneAreRead() async throws {
+        let cases:[(String,[Int],([Data])->[Data])]=[
+            ("one lost",[36],{var p=$0;p.remove(at:3);return p}),
+            ("two lost",[12,60],{var p=$0;p.remove(at:5);p.remove(at:1);return p}),
+            ("lost, then the end never comes",[36],{var p=$0;p.removeLast();p.remove(at:3);return p})]
+        for (name,missing,deliver) in cases {
+            let clock=PushingClock();let client=try await ready(clock);clock.deliver=deliver
+            let settings=try await client.request("settings.get")
+            XCTAssertEqual(brightness(settings),77,name)
+            // Reading the last piece is how the clock learns the reply is finished.
+            XCTAssertEqual(clock.offsets,missing+[clock.lastPiece],name)
+            XCTAssertEqual(clock.reads,missing.count+2,name)
+        }
+    }
+    func testPiecesOutOfOrderNeedNoReads() async throws {
+        let clock=PushingClock();let client=try await ready(clock)
+        clock.deliver={var p=$0;p.swapAt(1,2);p.swapAt(4,6);return p}
+        let settings=try await client.request("settings.get")
+        XCTAssertEqual(brightness(settings),77);XCTAssertEqual(clock.reads,0);XCTAssertEqual(clock.offsets,[])
+    }
+    func testHeldPieceOfAnotherReplyIsNotUsed() throws {
+        func piece(_ offset:Int,_ total:Int,_ byte:UInt8)->Frame {Frame(flags:1,id:7,offset:offset,total:total,payload:Data([byte,byte]))}
+        var assembly=Reassembly()
+        assembly.hold(piece(2,8,9));assembly.hold(piece(4,6,3))
+        assembly.hold(Frame(flags:0,id:7,offset:4,total:6,payload:Data([8,8]))) // Not a reply.
+        XCTAssertFalse(try assembly.append(piece(0,6,1),expectedID:7));XCTAssertEqual(assembly.bytes.count,2)
+        XCTAssertTrue(try assembly.append(piece(2,6,2),expectedID:7));XCTAssertEqual(assembly.bytes,Data([1,1,2,2,3,3]))
     }
     func testPushingThatNeverWorksStopsAfterTwoReplies() async throws {
         let clock=PushingClock();let client=try await ready(clock)
@@ -114,6 +142,10 @@ import XCTest
             try await other.save(["brightness":77])
         }
         XCTAssertEqual(flaky.saves,6);XCTAssertEqual(flaky.commands.last?["stream"] as? Bool,true)
+        // So does a reply that loses only its first and last pieces.
+        flaky.deliver={Array($0.dropFirst().dropLast())}
+        for _ in 0..<3 {try await other.save(["brightness":77])}
+        XCTAssertEqual(flaky.commands.last?["stream"] as? Bool,true)
     }
     func testStallPastTheDeadlineStartsNoFurtherWork() async throws {
         let clock=PushingClock();let client=try await ready(clock)

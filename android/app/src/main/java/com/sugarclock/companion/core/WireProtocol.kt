@@ -99,12 +99,18 @@ data class Frame(
 class Reassembly {
     private val buffer = ArrayList<Byte>()
     private var total: Int? = null
+    private val held = HashMap<Int, Frame>()
 
     val bytes: ByteArray
         get() = ByteArray(buffer.size) { buffer[it] }
 
     val size: Int
         get() = buffer.size
+
+    /** Keep a piece that arrived after a missing one, so it need not be read again. */
+    fun hold(frame: Frame) {
+        if (frame.flags == 1 && frame.payload.isNotEmpty()) held[frame.offset] = frame
+    }
 
     fun append(frame: Frame, expectedId: Int): Boolean {
         if (frame.flags != 1 || frame.id != expectedId || frame.total <= 0 || frame.total > Frame.MAXIMUM ||
@@ -123,6 +129,10 @@ class Reassembly {
         } else {
             if (frame.offset != buffer.size) throw ClockError.Malformed
             for (b in frame.payload) buffer.add(b)
+        }
+        while (true) {
+            val next = held.remove(buffer.size)?.takeIf { it.total == frame.total } ?: break
+            for (b in next.payload) buffer.add(b)
         }
         return buffer.size == frame.total
     }
@@ -221,9 +231,18 @@ class ClockClient(
                     val pushed = transport.pushed(SessionPolicy.PUSHED_REPLY_TIMEOUT_MS)
                         ?.let { runCatching { Frame.parse(it) }.getOrNull() }
                     if (pushed != null && pushed.id != id) continue
+                    if (pushed != null && pushed.offset > assembly.size &&
+                        pushed.offset + pushed.payload.size < pushed.total
+                    ) {
+                        // Something is missing, but keep what follows it. The last piece is not kept:
+                        // reading it tells the clock this reply is finished, so glucose need not wait.
+                        unpushedReplies = 0
+                        assembly.hold(pushed)
+                        continue
+                    }
                     if (pushed == null || pushed.offset > assembly.size) {
-                        // A piece is late, lost or out of order. The clock still holds this reply, so
-                        // read it within the same deadline. Never send the command again.
+                        // A piece is late, lost or unreadable. The clock still holds this reply, so
+                        // read the rest within the same deadline. Never send the command again.
                         if (pushed == null && assembly.size == 0) {
                             unpushedReplies += 1
                             if (unpushedReplies >= SessionPolicy.UNPUSHED_REPLY_LIMIT) streaming = false

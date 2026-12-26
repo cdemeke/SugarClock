@@ -47,7 +47,12 @@ public struct Frame: Equatable {
 public struct Reassembly {
     public private(set) var bytes=Data()
     private var total: Int?
+    private var held:[Int:Frame]=[:]
     public init() {}
+    /// Keep a piece that arrived after a missing one, so it need not be read again.
+    public mutating func hold(_ frame: Frame) {
+        if frame.flags==1, !frame.payload.isEmpty {held[frame.offset]=frame}
+    }
     public mutating func append(_ frame: Frame, expectedID: UInt16) throws -> Bool {
         guard frame.flags==1, frame.id==expectedID, frame.total>0, frame.total<=Frame.maximum,
               !frame.payload.isEmpty, frame.offset+frame.payload.count<=frame.total else { throw ClockError.malformed }
@@ -60,6 +65,7 @@ public struct Reassembly {
             guard frame.offset==bytes.count else { throw ClockError.malformed }
             bytes.append(frame.payload)
         }
+        while let next=held.removeValue(forKey:bytes.count), next.total==frame.total {bytes.append(next.payload)}
         return bytes.count==frame.total
     }
 }
@@ -134,8 +140,13 @@ public extension ClockTransport {
             if pushing {
                 let pushed=try await transport.pushed(within:SessionPolicy.pushedReplyTimeout).flatMap {try? Frame(data:$0)}
                 if let pushed,pushed.id != id {continue}
-                // A piece is late, lost or out of order. The clock still holds this reply, so
-                // read it within the same deadline. Never send the command again.
+                if let pushed,pushed.offset>assembly.bytes.count,pushed.offset+pushed.payload.count<pushed.total {
+                    // Something is missing, but keep what follows it. The last piece is not kept:
+                    // reading it tells the clock this reply is finished, so glucose need not wait.
+                    unpushedReplies=0;assembly.hold(pushed);continue
+                }
+                // A piece is late, lost or unreadable. The clock still holds this reply, so
+                // read the rest within the same deadline. Never send the command again.
                 guard let pushed,pushed.offset<=assembly.bytes.count else {
                     if pushed==nil,assembly.bytes.isEmpty {
                         unpushedReplies+=1
