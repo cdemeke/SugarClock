@@ -308,9 +308,10 @@ def modify(connection, rollout_id, value, administrator):
             )
         if row["kind"] == "candidate" and percent != 100:
             raise ApiError("invalid_percentage", "Candidates use explicit targets")
+        percentage_increased = percent > row["percentage"]
         stage_changed_at = (
             now_epoch()
-            if percent != row["percentage"]
+            if percentage_increased
             else (row["stage_changed_at"] or row["created_at"])
         )
         connection.execute(
@@ -320,7 +321,9 @@ def modify(connection, rollout_id, value, administrator):
         row = connection.execute(
             "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
         ).fetchone()
-        expand(connection, row)
+        # Creation and each increase already commit the frozen cohort's targets.
+        if percentage_increased:
+            expand(connection, row)
         audit(
             connection, administrator, "update_rollout", {"rollout_id": rollout_id, **value}
         )
