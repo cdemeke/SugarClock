@@ -110,4 +110,20 @@ int main() {
  submit(false, 40);
  now = 1200;
  submit(true, 40);
+
+ // A pairing layer replaces the reading, so it gets only the normal repeats.
+ display_begin_frame();
+ display_draw_glucose(135, 1, false);
+ display_show();
+ display_clear();
+ display_draw_text("PAIR", 0, 0, 1);
+ display_show();
+ display_end_frame();
+ assert(FastLED.last[0].r == 'P');
+ now += 50;
+ submit(true, 40);
+ now += 50;
+ submit(true, 40);
+ now += 50;
+ submit(false, 40);
 }

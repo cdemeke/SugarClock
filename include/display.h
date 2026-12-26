@@ -9,8 +9,8 @@ void display_init();
 // Clear all pixels
 void display_clear();
 
-// Compose competing renderers into one frame. Repeat changes on the next
-// submission and once more after a short gap. Direct calls stay immediate.
+// Compose competing renderers into one frame. Repeat changes twice, with
+// one additional attempt for glucose values. Direct calls stay immediate.
 void display_begin_frame();
 void display_end_frame();
 

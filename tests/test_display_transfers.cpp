@@ -53,10 +53,13 @@ int main(int argc, char** argv) {
     cfg.color_in_range = 0x34A853;
     cfg.color_clock = 0xFFFFFF;
     cfg.default_mode = !strcmp(mode, "time");
+    const bool ordinary = !strcmp(mode, "lost-reading");
     int losses = 0;
     if (!strcmp(mode, "lost-low")) losses = 1;
     if (!strcmp(mode, "lost-low-twice")) losses = 2;
-    cfg.glucose_only_when_low = !strcmp(mode, "low") || losses > 0;
+    if (!strcmp(mode, "lost-low-thrice") || ordinary) losses = 3;
+    if (!strcmp(mode, "lost-low-four")) losses = 4;
+    cfg.glucose_only_when_low = !ordinary && (!strcmp(mode, "low") || losses > 0);
     reading.valid = true;
     reading.glucose = 120;
     reading.force_mode = -1;
@@ -79,8 +82,8 @@ int main(int argc, char** argv) {
             failures = 1;
             age_ms = 60000;
         }
-        if (i == 10000 && cfg.glucose_only_when_low) {
-            reading.glucose = 58;
+        if (i == 10000 && (cfg.glucose_only_when_low || ordinary)) {
+            reading.glucose = ordinary ? 135 : 58;
             FastLED.drops_remaining = losses;
         }
         if (i % 50 == 0 && !strcmp(mode, "changing")) reading.glucose = 120 + (i / 50) % 2;

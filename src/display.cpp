@@ -29,6 +29,7 @@ static uint8_t transition_level = 255;
 static bool composing_frame = false;
 static bool frame_pending = false;
 static bool frame_forced = false;
+static bool frame_has_glucose = false; // Cleared when a later layer replaces the reading.
 static DisplayFrame frame_buffers[2];
 static uint8_t published_index = 0;
 static bool viewer_requested = false;
@@ -97,6 +98,7 @@ void display_init() {
 }
 
 void display_clear() {
+    frame_has_glucose = false;
     matrix.fillScreen(0);
 }
 
@@ -130,7 +132,7 @@ void display_show(bool force) {
 static void update_leds(bool force) {
     static uint8_t last_brightness = 0;
     static uint32_t last_refresh_ms = 0;
-    enum class Repeat : uint8_t { None, NextFrame, Delayed };
+    enum class Repeat : uint8_t { None, NextFrame, Delayed, GlucoseRetry };
     static Repeat repeat = Repeat::None;
     constexpr uint32_t refresh_ms = 600;
     // Half a normal render interval spaces out fast pairing submissions while
@@ -139,11 +141,12 @@ static void update_leds(bool force) {
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
     const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
         transition_level + 127) / 255);
-    // The panel cannot acknowledge a transfer. Two losses can hide an entire
-    // 150 ms alert flash, so give changed output two chances to recover.
+    // Repeat changed output twice. For glucose values, use one more render
+    // before falling back to periodic refresh. Always send the newest image.
     const uint32_t elapsed = uint32_t(millis() - last_refresh_ms);
     const bool refresh = force || repeat == Repeat::NextFrame || elapsed >= refresh_ms;
-    const bool retry = repeat == Repeat::Delayed && elapsed >= retry_gap_ms;
+    const bool retry = repeat == Repeat::GlucoseRetry ||
+        (repeat == Repeat::Delayed && elapsed >= retry_gap_ms);
     bool changed = output_brightness != last_brightness;
     // Pairing can redraw every loop. At the same brightness an already corrected
     // image is unchanged by applying the floor again.
@@ -175,12 +178,13 @@ static void update_leds(bool force) {
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
 #endif
-    // The extra retry must not postpone the periodic refresh.
+    // Extra retries must not postpone the periodic refresh.
     if (refresh || changed) last_refresh_ms = millis();
     FastLED.show(output_brightness);
     last_brightness = output_brightness;
     if (changed) repeat = Repeat::NextFrame;
     else if (repeat == Repeat::NextFrame) repeat = Repeat::Delayed;
+    else if (repeat == Repeat::Delayed && frame_has_glucose && !refresh) repeat = Repeat::GlucoseRetry;
     else repeat = Repeat::None;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
@@ -315,6 +319,7 @@ bool display_scroll_text(const char* text, int y, uint16_t color, unsigned int s
 
 int display_draw_glucose(int value, uint16_t color, bool use_mmol) {
     display_clear();
+    frame_has_glucose = true;
 
     char buf[8];
     format_glucose_value(buf, sizeof(buf), value, use_mmol);
