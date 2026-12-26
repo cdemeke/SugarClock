@@ -374,7 +374,7 @@ void ble_loop() {
  if(suspended && !ota_is_busy() && !networkLease && millis()-networkReleasedAt>=1500) {ble_init();if(enabled) suspended=false;else networkReleasedAt=millis();}
  if(!enabled) return;
  // Keep pairing open continuously on unconfigured clocks until Wi-Fi or a phone bond is saved.
- if(!config_has_wifi() && NimBLEDevice::getNumBonds()==0 && !ble_is_connected() && !windowOpen()) ble_pairing_window();
+ if(!config_has_wifi() && !windowOpen() && NimBLEDevice::getNumBonds()==0 && !ble_is_connected()) ble_pairing_window();
  uint32_t now=millis();
  if(ble_is_connected() && ((!secure && now-connectedAt>45000) || now-lastActivity>60000 || now-connectedAt>600000)) disconnect();
  if(!ble_is_connected()) {
