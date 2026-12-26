@@ -81,16 +81,22 @@
 {% endblock %}
 {% block scripts %}<script>
 let deviceList = [];
+let deviceChoicesPending = false;
 const candidateCheckbox = document.querySelector('#scope-candidate');
 const candidateSection = document.querySelector('#candidate-device-section');
 const candidateDevicesEl = document.querySelector('#candidate-devices');
+const deviceSearch = document.querySelector('#device-search');
 
 function toggleCandidateDevices() {
   candidateSection.hidden = !candidateCheckbox.checked;
+  if (!candidateSection.hidden && deviceChoicesPending) {
+    renderDeviceChoices();
+    deviceChoicesPending = false;
+  }
 }
 
 function filterDeviceChoices() {
-  const query = document.querySelector('#device-search').value.trim().toLowerCase();
+  const query = deviceSearch.value.trim().toLowerCase();
   candidateDevicesEl.querySelectorAll('[data-search]').forEach(row => {
     row.hidden = !row.dataset.search.includes(query);
   });
@@ -115,7 +121,7 @@ function renderDeviceChoices() {
   if (!eligible.length) {
     candidateDevicesEl.append(fleet.element('p', I18n.message('No active clocks registered yet.'), 'hint'));
   }
-  filterDeviceChoices();
+  if (deviceSearch.value) filterDeviceChoices();
 }
 
 function renderTokens(items) {
@@ -177,11 +183,20 @@ async function loadTokens() {
 async function loadDevices() {
   const data = await fleet.request('/admin/api/devices', undefined, 'GET');
   deviceList = data.devices || [];
-  renderDeviceChoices();
+  // Existing tokens need names immediately. Build checkboxes only on first use.
+  deviceChoicesPending = true;
+  toggleCandidateDevices();
 }
 
 candidateCheckbox.addEventListener('change', toggleCandidateDevices);
-document.querySelector('#device-search').addEventListener('input', filterDeviceChoices);
+deviceSearch.addEventListener('input', filterDeviceChoices);
+document.querySelector('#token-form').addEventListener('reset', () => {
+  // The reset event fires before the browser restores the default controls.
+  queueMicrotask(() => {
+    toggleCandidateDevices();
+    filterDeviceChoices();
+  });
+});
 document.querySelector('#refresh-tokens').addEventListener('click', () => loadTokens());
 
 document.querySelector('#copy-secret').addEventListener('click', async () => {
