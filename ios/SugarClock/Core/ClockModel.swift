@@ -56,7 +56,13 @@ private struct EstablishedRoute:@unchecked Sendable {
 @MainActor final class ClockModel: ObservableObject {
     let bluetooth:BluetoothTransport
     @Published var clocks:[SavedClock]=[]
-    @Published var selected:SavedClock?
+    @Published var selected:SavedClock? {
+        didSet {
+            if oldValue?.id != selected?.id { draftSessionID = UUID() }
+        }
+    }
+    // Reject callbacks from a previous selection, even after switching back.
+    private(set) var draftSessionID = UUID()
     @Published var settings:[String:Any]=[:]
     @Published var status:[String:Any]=[:]
     @Published var hello:[String:Any]=[:]
