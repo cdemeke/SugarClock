@@ -518,6 +518,13 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
             )
 
 
+def _include_rollout_targets():
+    include = request.args.get("include_targets", "1")
+    if include not in ("0", "1"):
+        raise ApiError("invalid_include_targets", "include_targets must be 0 or 1")
+    return include == "1"
+
+
 @bp.get("/api/rollouts")
 @admin_required
 @scope_required("read")
@@ -534,9 +541,7 @@ def api_rollouts():
     kind = args.get("kind")
     if kind is not None and kind not in ("candidate", "stable"):
         raise ApiError("invalid_kind", "kind must be candidate or stable")
-    include = args.get("include_targets", "1")
-    if include not in ("0", "1"):
-        raise ApiError("invalid_include_targets", "include_targets must be 0 or 1")
+    include = _include_rollout_targets()
 
     # Keep the history window, outcome counts and filtered details on one snapshot.
     with connection:
@@ -545,7 +550,7 @@ def api_rollouts():
         return {
             "total_matching": len(matches),
             "rollouts": rollouts.serialize_many(
-                connection, matches[:limit], include_targets=include == "1",
+                connection, matches[:limit], include_targets=include,
                 target_status=args.get("target_status") or None,
             ),
         }
@@ -561,7 +566,9 @@ def api_rollout(rollout_id):
     ).fetchone()
     if not row:
         raise ApiError("rollout_not_found", "rollout not found", 404)
-    return {"rollout": rollouts.serialize(connection, row)}
+    return {
+        "rollout": rollouts.serialize(connection, row, include_targets=_include_rollout_targets())
+    }
 
 
 @bp.post("/api/rollouts")
@@ -571,7 +578,9 @@ def create_rollout():
     value = json_body()
     _require_create_rollout_permission(value)
     return {
-        "rollout": rollouts.create(get_db(), value, current_admin_actor())
+        "rollout": rollouts.create(
+            get_db(), value, current_admin_actor(), include_targets=_include_rollout_targets()
+        )
     }, 201
 
 
@@ -583,7 +592,7 @@ def update_rollout(rollout_id):
     _require_existing_rollout_permission(connection, rollout_id)
     return {
         "rollout": rollouts.modify(
-            connection, rollout_id, json_body(), current_admin_actor()
+            connection, rollout_id, json_body(), current_admin_actor(), include_targets=_include_rollout_targets()
         )
     }
 
@@ -675,7 +684,9 @@ def retry_rollout(rollout_id):
     _require_existing_rollout_permission(
         connection, rollout_id, candidate_only=candidate_only
     )
-    return rollouts.retry_failed(connection, rollout_id, current_admin_actor())
+    return rollouts.retry_failed(
+        connection, rollout_id, current_admin_actor(), include_targets=_include_rollout_targets()
+    )
 
 
 @bp.post("/api/rollouts/<int:rollout_id>/finish-candidate")
@@ -684,7 +695,9 @@ def retry_rollout(rollout_id):
 def finish_candidate_rollout(rollout_id):
     connection = get_db()
     _require_existing_rollout_permission(connection, rollout_id, candidate_only=True)
-    return rollouts.finish_candidate(connection, rollout_id, current_admin_actor())
+    return rollouts.finish_candidate(
+        connection, rollout_id, current_admin_actor(), include_targets=_include_rollout_targets()
+    )
 
 
 @bp.get("/tokens")

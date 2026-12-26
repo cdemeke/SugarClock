@@ -322,10 +322,11 @@ class FleetClient:
             params["target_status"] = target_status
         return self.request("GET", "/admin/api/rollouts", params=params)
 
-    def get_rollout(self, rollout_id: int) -> dict:
+    def get_rollout(self, rollout_id: int, *, include_targets: bool = True) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
-        return self.request("GET", f"/admin/api/rollouts/{rollout_id}")
+        params = {"include_targets": "0"} if not include_targets else None
+        return self.request("GET", f"/admin/api/rollouts/{rollout_id}", params=params)
 
     def sync_releases(self) -> dict:
         return self.request("POST", "/admin/api/releases/sync", body={})
@@ -337,13 +338,15 @@ class FleetClient:
         kind: str,
         installation_ids: list[str] | None = None,
         percentage: int | None = None,
+        include_targets: bool = True,
     ) -> dict:
         payload: dict = {"release_id": release_id, "kind": kind}
         if installation_ids is not None:
             payload["installation_ids"] = installation_ids
         if percentage is not None:
             payload["percentage"] = percentage
-        return self.request("POST", "/admin/api/rollouts", body=payload)
+        params = {"include_targets": "0"} if not include_targets else None
+        return self.request("POST", "/admin/api/rollouts", params=params, body=payload)
 
     def update_rollout(
         self,
@@ -351,6 +354,7 @@ class FleetClient:
         *,
         percentage: int | None = None,
         paused: bool | None = None,
+        include_targets: bool = True,
     ) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
@@ -361,17 +365,22 @@ class FleetClient:
             payload["paused"] = paused
         if not payload:
             raise FleetClientError("Provide percentage and/or paused to update a rollout")
-        return self.request("PATCH", f"/admin/api/rollouts/{rollout_id}", body=payload)
+        params = {"include_targets": "0"} if not include_targets else None
+        return self.request("PATCH", f"/admin/api/rollouts/{rollout_id}", params=params, body=payload)
 
-    def retry_rollout(self, rollout_id: int, *, candidate_only: bool = False) -> dict:
+    def retry_rollout(
+        self, rollout_id: int, *, candidate_only: bool = False, include_targets: bool = True
+    ) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
         payload = {"candidate_only": True} if candidate_only else {}
-        return self.request("POST", f"/admin/api/rollouts/{rollout_id}/retry", body=payload)
+        params = {"include_targets": "0"} if not include_targets else None
+        return self.request("POST", f"/admin/api/rollouts/{rollout_id}/retry", params=params, body=payload)
 
-    def finish_candidate(self, rollout_id: int) -> dict:
+    def finish_candidate(self, rollout_id: int, *, include_targets: bool = True) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
             raise FleetClientError("rollout_id must be a positive integer")
+        params = {"include_targets": "0"} if not include_targets else None
         return self.request(
-            "POST", f"/admin/api/rollouts/{rollout_id}/finish-candidate", body={}
+            "POST", f"/admin/api/rollouts/{rollout_id}/finish-candidate", params=params, body={}
         )

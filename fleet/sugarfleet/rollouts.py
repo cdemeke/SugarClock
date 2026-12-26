@@ -67,7 +67,9 @@ def _serialize_one(row, release, cohort_count, targets, *, counts=None):
     return value
 
 
-def serialize(connection, row):
+def serialize(connection, row, *, include_targets=True):
+    if not include_targets:
+        return serialize_many(connection, [row], include_targets=False)[0]
     release = connection.execute(
         "SELECT * FROM releases WHERE id=?", (row["release_id"],)
     ).fetchone()
@@ -172,7 +174,7 @@ def expand(connection, row):
         )
 
 
-def create(connection, value, administrator):
+def create(connection, value, administrator, *, include_targets=True):
     release_id = value.get("release_id")
     kind = value.get("kind")
     if type(release_id) is not int or kind not in {"candidate", "stable"}:
@@ -296,7 +298,17 @@ def create(connection, value, administrator):
     except Exception:
         connection.rollback()
         raise
-    return serialize(connection, row)
+    result = serialize(connection, row, include_targets=include_targets)
+    if kind == "candidate" and not include_targets:
+        # Confirm the actual assignment in the same order as the full response.
+        result["target_installation_ids"] = [
+            target["installation_id"]
+            for target in connection.execute(
+                "SELECT installation_id FROM rollout_targets WHERE rollout_id=? ORDER BY updated_at DESC",
+                (rollout_id,),
+            )
+        ]
+    return result
 
 
 def audit(connection, administrator, action, summary, target_device_id=None):
@@ -306,7 +318,7 @@ def audit(connection, administrator, action, summary, target_device_id=None):
     )
 
 
-def modify(connection, rollout_id, value, administrator):
+def modify(connection, rollout_id, value, administrator, *, include_targets=True):
     if not value or set(value) - {"percentage", "paused"}:
         raise ApiError("invalid_rollout_patch", "Only percentage and paused may change")
     connection.execute("BEGIN IMMEDIATE")
@@ -353,7 +365,7 @@ def modify(connection, rollout_id, value, administrator):
     except Exception:
         connection.rollback()
         raise
-    return serialize(connection, row)
+    return serialize(connection, row, include_targets=include_targets)
 
 
 def selected_target(connection, device):
@@ -514,7 +526,7 @@ def result(connection, device, target_id, value):
     return {"status": "recorded"}
 
 
-def retry_failed(connection, rollout_id, administrator):
+def retry_failed(connection, rollout_id, administrator, *, include_targets=True):
     """A manual retry creates a fresh attempt identity; delayed old results cannot win."""
     connection.execute("BEGIN IMMEDIATE")
     try:
@@ -547,10 +559,10 @@ def retry_failed(connection, rollout_id, administrator):
     except Exception:
         connection.rollback()
         raise
-    return {"retried": len(targets), "rollout": serialize(connection, row)}
+    return {"retried": len(targets), "rollout": serialize(connection, row, include_targets=include_targets)}
 
 
-def finish_candidate(connection, rollout_id, administrator):
+def finish_candidate(connection, rollout_id, administrator, *, include_targets=True):
     """Return selected test installations to stable without forcing a downgrade."""
     connection.execute("BEGIN IMMEDIATE")
     try:
@@ -575,4 +587,4 @@ def finish_candidate(connection, rollout_id, administrator):
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
-    return {"rollout": serialize(connection, row)}
+    return {"rollout": serialize(connection, row, include_targets=include_targets)}
