@@ -38,9 +38,13 @@ void sim_log(const char* event, const char* detail = "");
 
 struct WiFiStub {
     bool home_up = true, connected = false, auto_reconnect = true, first_failure = true;
+    bool portal = false, found = false, waiting_for_ip = false;
+    bool left = false, late_result = false;
     int current_mode = WIFI_MODE_NULL, stations = 0;
+    int join_fault = 0;                                     // reason the router refuses with; -1: no DHCP
     uint64_t join_ms = 2500, fail_ms = 2500, scan_ms = 1300;
     uint64_t join_at = 0, scan_at = 0;
+    int scan_result = WIFI_SCAN_FAILED;
     std::string ssid;
     void (*callback)(WiFiEvent_t, WiFiEventInfo_t) = nullptr;
 
@@ -50,29 +54,45 @@ struct WiFiStub {
         callback(event, info);
     }
     bool in_range() const { return ssid == "HomeNet" ? home_up : ssid == "NewNet"; }
-    void associate() { join_at = sim_now + (in_range() ? join_ms : fail_ms); }
+    // Joining retunes the shared radio: it ends a scan and throws a phone off
+    // the setup network.
+    void associate() {
+        waiting_for_ip = false;
+        found = in_range();                                 // on the air as the driver's scan starts
+        join_at = sim_now + (found ? join_ms : fail_ms);
+        if (scan_result == WIFI_SCAN_RUNNING) {
+            scan_result = WIFI_SCAN_FAILED;
+            sim_log("scan_cancelled");
+        }
+        if (portal && stations) sim_log("phone_kicked");
+    }
 
     void onEvent(void (*cb)(WiFiEvent_t, WiFiEventInfo_t)) { callback = cb; }
     void persistent(bool) {}
     void setAutoReconnect(bool on) { auto_reconnect = on; }
     void mode(int m) { current_mode = m; }
     int getMode() { return current_mode; }
-    void softAP(const char*) { sim_log("portal_up"); }
+    void softAP(const char*) { portal = true; sim_log("portal_up"); }
     IPAddress softAPIP() { return IPAddress(0x0104a8c0); }
-    void softAPdisconnect(bool) { sim_log("portal_down"); }
+    void softAPdisconnect(bool) { portal = false; sim_log("portal_down"); }
     int softAPgetStationNum() { return stations; }
     int status() { return connected ? WL_CONNECTED : WL_DISCONNECTED; }
     IPAddress localIP() { return IPAddress(connected ? 0x0201a8c0 : 0); }
     void begin(const char* name, const char* = nullptr) {
         ssid = name;
+        if (late_result) {                                  // the attempt before reports only now
+            late_result = false;
+            emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_NO_AP_FOUND);
+        }
         sim_log("attempt", name);
         associate();
     }
     void disconnect(bool) {
         bool active = connected || join_at;
-        connected = false;
+        if (join_at || waiting_for_ip) sim_log("join_stopped");
+        connected = waiting_for_ip = false;
         join_at = 0;
-        if (active) emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_ASSOC_LEAVE);
+        left |= active;                                     // reported from the driver's own task
     }
     void fail(uint8_t reason) {
         connected = false;
@@ -87,14 +107,28 @@ struct WiFiStub {
         }
     }
     void tick() {
+        if (left) {
+            left = false;
+            emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_ASSOC_LEAVE);
+        }
         if (connected && !in_range()) {
             sim_log("lost");
             fail(WIFI_REASON_BEACON_TIMEOUT);
         }
         if (join_at && sim_now >= join_at) {
             join_at = 0;
-            if (!in_range()) {
+            if (portal && stations) sim_log("phone_kicked");
+            if (!found || !in_range()) {
                 fail(WIFI_REASON_NO_AP_FOUND);
+                return;
+            }
+            if (join_fault > 0) {
+                fail((uint8_t)join_fault);
+                return;
+            }
+            if (join_fault < 0) {
+                waiting_for_ip = true;
+                emit(ARDUINO_EVENT_WIFI_STA_CONNECTED);
                 return;
             }
             connected = true;
@@ -105,10 +139,14 @@ struct WiFiStub {
     }
 
     int scanNetworks(bool, bool, bool, uint32_t) {
+        if (join_at) return WIFI_SCAN_FAILED;               // the driver refuses while joining
         scan_at = sim_now + scan_ms;
-        return WIFI_SCAN_RUNNING;
+        return scan_result = WIFI_SCAN_RUNNING;
     }
-    int scanComplete() { return sim_now >= scan_at ? 1 : WIFI_SCAN_RUNNING; }
+    int scanComplete() {
+        if (scan_result == WIFI_SCAN_RUNNING && sim_now >= scan_at) scan_result = 1;
+        return scan_result;
+    }
     void scanDelete() {}
     String SSID(int) { return "HomeNet"; }
     int RSSI(int = 0) { return -50; }

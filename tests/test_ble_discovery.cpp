@@ -1,5 +1,6 @@
 #include "ble_discovery.h"
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <string>
 // Model legacy advertisement budgets and NimBLE's name destination selection.
@@ -31,10 +32,12 @@ int main() {
  assert(a.primary==21 && a.response==19 && a.advertisedName==first);
  Advertisement b;b.failService=true;assert(!scble::configure_advertisement(b,"service",first));
  Advertisement c;c.failName=true;assert(!scble::configure_advertisement(c,"service",first));
- ble_pairing_window();assert(windowUntil==121000);
+ assert(!ble_pairing_open()); // before ble_init() nothing has opened it
+ ble_pairing_window();assert(windowUntil==121000 && ble_pairing_open());
+ now=120999;assert(ble_pairing_open());now=121000;assert(!ble_pairing_open());
  // A physical gesture during a network pause must survive radio reinitialization.
  enabled=false;suspended=true;now=2000;ble_pairing_window();
- assert(windowUntil==122000);
+ assert(windowUntil==122000 && ble_pairing_open());
  suspended=false;now=3000;ble_pairing_window();
  assert(windowUntil==122000);
 }

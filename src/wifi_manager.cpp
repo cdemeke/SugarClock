@@ -3,6 +3,7 @@
 #include "config_manager.h"
 #include "captive_portal.h"
 #include "net_check.h"
+#include "ble_manager.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <Arduino.h>
@@ -39,6 +40,9 @@
 // 4-way handshake and is materially slower than PSK; 15s produced false failures.
 #define WIFI_CONNECT_TIMEOUT_MS   25000
 #define WIFI_RETRY_INTERVAL_MS    30000
+// How soon to look again when the router is not on the air. The driver only
+// scans for a few seconds and gives up, so no access point is being hammered.
+#define WIFI_LOOK_AGAIN_MS        15000
 // How long the STA may keep failing before the setup portal comes up. The STA
 // keeps retrying underneath — the portal is additive, never a replacement.
 #define WIFI_SETUP_AP_AFTER_MS    120000
@@ -59,6 +63,9 @@ static unsigned long attempt_start_ms = 0;
 static unsigned long retry_wait_start_ms = 0;
 static unsigned long connected_since_ms = 0;
 static bool attempt_is_extra = false;
+static bool attempt_is_look = false;   // an extra attempt because the router was missing
+static bool phone_recent = false;      // a phone is, or just was, on Bluetooth or being paired
+static unsigned long phone_seen_ms = 0;
 static unsigned long first_failure_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
@@ -68,6 +75,8 @@ static bool boot_connect_pending = false;
 static volatile int last_disconnect_reason = 0;
 static volatile uint32_t disconnect_count = 0;
 static volatile bool assoc_done = false;
+// The latest attempt ended without finding the router, and nothing is still trying
+static volatile bool router_missing = false;
 static std::atomic<uint32_t> connection_generation{0};
 uint32_t wifi_connection_generation() { return connection_generation.load(); }
 
@@ -130,13 +139,28 @@ static WifiTrialState classify_reason(int reason) {
 }
 
 static void on_wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
+    // Looking for a router takes longer than this, so a sooner "not found" is
+    // the late result of the attempt before and says nothing about this one.
+    static const unsigned long shortest_look_ms = 500;
+    // The Arduino core retries by itself after the first failure since boot
+    static bool core_retry_spent = false;
+    bool core_retrying = false;
     switch (event) {
         case ARDUINO_EVENT_WIFI_STA_CONNECTED:
             assoc_done = true;
+            router_missing = false;
             break;
         case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
             ++connection_generation;
             last_disconnect_reason = info.wifi_sta_disconnected.reason;
+            if (!core_retry_spent && last_disconnect_reason != WIFI_REASON_ASSOC_LEAVE) {
+                core_retry_spent = core_retrying = true;
+            }
+            // Leaving is our own doing and says nothing about the router
+            if (last_disconnect_reason != WIFI_REASON_ASSOC_LEAVE) {
+                router_missing = last_disconnect_reason == WIFI_REASON_NO_AP_FOUND && !core_retrying &&
+                                 millis() - attempt_start_ms >= shortest_look_ms;
+            }
             disconnect_count++;
             assoc_done = false;
             // The main loop may be occupied by network work for the entire
@@ -198,12 +222,15 @@ static void enterprise_apply(const WifiTrialParams& p) {
 }
 
 // Start one association attempt with the given credentials. An "extra" attempt
-// runs inside the normal retry wait and must not push the next retry back.
+// runs between the normal retries and must not move the next one.
 static void start_attempt(const WifiTrialParams& p, bool extra = false) {
     attempt_is_extra = extra;
+    attempt_is_look = false;
+    attempt_start_ms = millis();    // first: on_wifi_event() may run at any point below
     disconnect_count = 0;
     last_disconnect_reason = 0;
     assoc_done = false;
+    router_missing = false;
 
     WiFi.disconnect(false);
 
@@ -216,7 +243,6 @@ static void start_attempt(const WifiTrialParams& p, bool extra = false) {
         WiFi.begin(p.ssid, p.password[0] ? p.password : NULL);
     }
 
-    attempt_start_ms = millis();
     state = WIFI_ST_CONNECTING;
     status_str = "CONNECTING";
 }
@@ -645,6 +671,52 @@ void wifi_loop() {
         return;
     }
 
+    // A phone whose link has just dropped gets time to reconnect before a look
+    bool phone_near = ble_is_connected() || ble_pairing_open();
+    if (phone_near) {
+        phone_recent = true;
+        phone_seen_ms = millis();
+    } else if (phone_recent && millis() - phone_seen_ms > WIFI_LOOK_AGAIN_MS) {
+        phone_recent = false;
+    }
+
+    // Looks share the radio with the portal, scans, and a phone using Bluetooth
+    // or being paired. All of those come first: they end a look that is still
+    // running and has not joined, but never a normal attempt.
+    bool radio_needed = portal_up || scan_running || phone_recent;
+    bool no_result = !router_missing && !assoc_done &&
+        (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE ||
+         last_disconnect_reason == WIFI_REASON_NO_AP_FOUND);    // late, from the attempt before
+    if (radio_needed && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
+        WiFi.disconnect(false);
+        router_missing = true;
+    }
+
+    // An extra attempt that found no router leaves everything as if it had never
+    // run. Signed: the normal attempt before it may still be inside its timeout.
+    if (state == WIFI_ST_CONNECTING && attempt_is_extra && router_missing &&
+        (long)(millis() - retry_wait_start_ms) >= 0) {
+        state = WIFI_ST_RETRY_WAIT;
+        status_str = portal_up ? "SETUP AP" : "RECONNECTING";
+    }
+
+    bool retry_due = state != WIFI_ST_CONNECTING &&
+        (retry_now || millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS);
+
+    // Router not on the air: look again soon, between the normal retries.
+    if (router_missing && !retry_due && !radio_needed && millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
+        // Keep the retry time that the normal attempt's timeout would have set
+        if (state == WIFI_ST_CONNECTING && !attempt_is_extra) {
+            retry_wait_start_ms = attempt_start_ms + WIFI_CONNECT_TIMEOUT_MS;
+        }
+        WifiTrialParams p;
+        params_from_config(p);
+        Serial.println("[WIFI] Router not found, looking again");
+        start_attempt(p, true);
+        attempt_is_look = true;
+        return;
+    }
+
     if (state == WIFI_ST_CONNECTING) {
         if (millis() - attempt_start_ms > WIFI_CONNECT_TIMEOUT_MS) {
             Serial.printf("[WIFI] Connection timeout (last reason %d)\n", last_disconnect_reason);
@@ -662,8 +734,7 @@ void wifi_loop() {
         return;
     }
 
-    if (state != WIFI_ST_CONNECTING &&
-        (retry_now || millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS)) {
+    if (retry_due) {
         WifiTrialParams p;
         params_from_config(p);
         Serial.printf("[WIFI] Retrying connection to '%s'...\n", p.ssid);

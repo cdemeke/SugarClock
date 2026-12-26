@@ -8,6 +8,8 @@ class BLEHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/ble_manager.cpp').read_text()
             implementation=source[source.index('void ble_pairing_window()'):source.index('bool ble_is_connected()')]
+            implementation+=source[source.index('bool windowOpen()'):source.index('bool peerAuthorized(')]
+            implementation+=source[source.index('bool ble_pairing_open()'):source.index('void ble_identify()')]
             (pathlib.Path(tmp)/'ble_admission.inc').write_text(implementation)
             exe=str(pathlib.Path(tmp)/'ble-discovery')
             subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-Iinclude','-I'+tmp,
