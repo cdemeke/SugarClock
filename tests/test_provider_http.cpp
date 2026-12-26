@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <climits>
+#include <cstring>
 #include <string>
 #include <vector>
 #define log_d(...)
@@ -122,7 +124,15 @@ int main() {
     check(-1, {{0,"{}"}}, 0, "");
     check(-1, {{0,"{}"}}, 200, "", false, 200);
     check(-1, {{0,"{}"}}, 200, "{}", false, 200, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY);
+    // A clean TLS shutdown cannot complete a declared or chunked body.
+    check(4, {{0,"{}"}}, 200, "", false, 200, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY);
+    check(-1, {{0,"4\r\n{}"}}, 200, "", true, 200, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY);
     check(-1, {}, 1000, "", true);
+    check(-1, {{0,"2"}}, 1000, "", true);
+    check(-1, {{0,"2\r\n{}\r\n1"}}, 1000, "", true);
+    // Reading the new chunk header renews the idle budget.
+    check(-1, {{0,"1\r\n"},{8000,"a\r\n1\r\n"},{16000,"b\r\n1\r\n"},
+               {24000,"c\r\n0\r\n\r\n"}}, 24000, "abc", true);
     check(-1, {{0,"4\r\n{}"}}, 0, "", true);
     check(-1, {{0,"2\r\n{}\r\n"}}, 1000, "", true);
     check(-1, {{0,"2\r\n{}\r\n0"}}, 1000, "", true);
@@ -130,5 +140,11 @@ int main() {
     check(-1, {{20,"2\r\n{}\r\ninvalid\r\n\r\n"}}, 20, "", true);
     check(-1, {{20,"2x\r\n{}\r\n0\r\n\r\n"}}, 20, "", true);
     check(-1, {{20,"2\r\n{}XX0\r\n\r\n"}}, 20, "", true);
+    check(-1, {{20,"2\r\n{}\r\n7fffffff\r\n"}}, 20, "", true);
+    check(-1, {{20,"2\r\n{}\r\n100000000\r\n"}}, 20, "", true);
+    check(-1, {{20,"2\r\n{}\r\n+0\r\n\r\n"}}, 20, "", true);
+    // Bytes following a zero chunk must be trailer fields or the empty line.
+    check(-1, {{20,"2\r\n{}\r\n0\r\n2\r\n[]\r\n0\r\n\r\n"}}, 20, "", true);
+    check(-1, {{20,"2\r\n{}\r\n0\r\n: bad\r\n\r\n"}}, 20, "", true);
     check(-1, {{20,"1 ;ext=a\r\n{\r\n1\r\n}\r\n00\r\nX-Test: ok\r\n\r\n"}}, 20, "{}", true);
 }

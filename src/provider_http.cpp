@@ -1,5 +1,7 @@
 #include "provider_http.h"
 #include <StreamString.h>
+#include <climits>
+#include <cstring>
 #include <mbedtls/ssl.h>
 
 namespace {
@@ -16,26 +18,34 @@ class BodyStream final : public WiFiClient {
     // writeToStream reads chunk-size lines with readStringUntil, everything
     // else with readBytes. strtol treats garbage and a partial "0" as EOF.
     struct ChunkLine {
-        bool digit = false, nonzero = false, cr = false;
+        unsigned size = 0;
+        bool digit = false, cr = false;
         bool space = false, extension = false;
     } line;
-    bool malformed = false;
+    unsigned declared = 0;
     bool terminal = false;
 
     // The SDK stops at the zero size and disconnects. Require the blank
     // line after any trailers before it does so. Keep Stream's framing
     // timeout and discard trailer fields without buffering them.
     bool finishTrailers() {
-        bool empty = true;
+        enum { Start, Name, Value } state = Start;
         uint8_t c;
         while (source.readBytes(&c, 1) == 1) {
             if (c == '\r') {
                 if (source.readBytes(&c, 1) != 1 || c != '\n') return false;
-                if (empty) return true;
-                empty = true;
+                if (state == Start) return true;
+                // A second chunk after the zero size isn't a trailer.
+                if (state != Value) return false;
+                state = Start;
+            } else if (state == Value) {
+                if ((c < ' ' && c != '\t') || c == 127) return false;
+            } else if (c == ':' && state == Name) {
+                state = Value;
+            } else if (isalnum(c) || (c && strchr("!#$%&'*+-.^_`|~", c))) {
+                state = Name;
             } else {
-                if (c == '\n') return false;
-                empty = false;
+                return false;
             }
         }
         return false;
@@ -46,7 +56,9 @@ public:
 
     int available() override {
         if (ended) return 0;
-        if (uint32_t(millis() - lastRead) >= idleMs) {
+        // A poll during an unfinished size line means readStringUntil
+        // timed out but strtol still found a positive prefix.
+        if (line.digit || uint32_t(millis() - lastRead) >= idleMs) {
             stop();
             return 0;
         }
@@ -66,8 +78,6 @@ public:
     void flush() override { source.flush(); }
 
     size_t readBytes(uint8_t* buf, size_t len) override {
-        // A size line that timed out partway through can still parse.
-        if (line.digit) malformed = true;
         const size_t n = source.readBytes(buf, len);
         if (n) lastRead = millis();
         return n;
@@ -78,11 +88,12 @@ public:
         if (c < 0) return c;
         lastRead = millis();
         if (c == '\n') {
-            if (!line.cr || !line.digit) malformed = true;
-            if (!malformed && !line.nonzero) terminal = finishTrailers();
+            if (!line.cr || !line.digit) return rejectLine();
+            declared += line.size;
+            if (!line.size) terminal = finishTrailers();
             line = {};
         } else if (line.cr) {
-            malformed = true;
+            return rejectLine();
         } else if (c == '\r') {
             line.cr = true;
         } else if (c == ';') {
@@ -90,15 +101,25 @@ public:
         } else if (c == ' ' || c == '\t') {
             line.space = true;  // Optional whitespace before extensions.
         } else if (!line.extension) {
-            if (line.space || !isxdigit(c)) malformed = true;
+            if (line.space || !isxdigit(c)) return rejectLine();
+            const unsigned digit = isdigit(c) ? c - '0' : tolower(c) - 'a' + 10;
+            // The SDK adds each parsed size to a signed int before it
+            // reads any payload. Don't pass a digit that would overflow it.
+            if (line.size > INT_MAX / 16 || line.size * 16 + digit > INT_MAX - declared)
+                return rejectLine();
+            line.size = line.size * 16 + digit;
             line.digit = true;
-            if (c != '0') line.nonzero = true;
         }
         return c;
     }
 
+    int rejectLine() {
+        stop();
+        return '\n';  // End readStringUntil without passing the offending byte.
+    }
+
     bool complete(bool chunked, int length, int written) const {
-        if (chunked) return terminal && !malformed;
+        if (chunked) return terminal && declared == unsigned(written);
         return length < 0 ? cleanClose : written == length;
     }
 };
