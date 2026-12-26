@@ -307,8 +307,20 @@ class FleetClient:
     def list_releases(self) -> dict:
         return self.request("GET", "/admin/api/releases")
 
-    def list_rollouts(self) -> dict:
-        return self.request("GET", "/admin/api/rollouts")
+    def list_rollouts(
+        self, *, view_limit: int | None = None, kind: str | None = None,
+        include_targets: bool = True, target_status: str | None = None,
+    ) -> dict:
+        params = {}
+        if view_limit is not None:
+            params["view_limit"] = str(view_limit)
+        if kind:
+            params["kind"] = kind
+        if not include_targets:
+            params["include_targets"] = "0"
+        elif target_status:
+            params["target_status"] = target_status
+        return self.request("GET", "/admin/api/rollouts", params=params)
 
     def get_rollout(self, rollout_id: int) -> dict:
         if type(rollout_id) is not int or rollout_id <= 0:
