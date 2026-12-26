@@ -191,6 +191,7 @@ public enum LocalClockSchema {
     private var nextID = 1
     private var lastConfig: [String: Any]?
     private var expectedIdentity: String?
+    private var identityRejected = false
     static let capabilities = ["settings.patch", "schema", "wifi.trial", "ota.signed_wifi", "identify", "alarm.test"]
 
     public init(host: String, http: LocalHTTP, expecting identity: String? = nil) {
@@ -304,9 +305,35 @@ public enum LocalClockSchema {
         }
         return greeting
     }
-    private func settings() async throws -> (values: [String: Any], saved: Bool, durabilityReported: Bool) {
+    typealias SettingsRead = (values: [String: Any], saved: Bool, durabilityReported: Bool)
+
+    // The greeting has already pinned the host. Keep config private until the
+    // very next read verifies it (in-band MAC, or debug on legacy firmware).
+    // Derive both outputs from this response, never a previous lastConfig.
+    func reconnect(firmware: String, onSettings: (SettingsRead) throws -> Void) async throws
+        -> (status: [String: Any], fields: [[String: Any]]) {
+        guard expectedIdentity != nil, !identityRejected else { throw ClockError.disconnected }
+        let (code, config) = try await send("GET", "/api/config")
+        guard code == 200 else { throw ClockError.disconnected }
+        let fields = LocalClockSchema.fields(supportedBy: config)
+        guard !fields.isEmpty else { throw ClockError.malformed }
+        let current = try await status(expectedFirmware: firmware) {
+            try Task.checkCancellation()
+            try onSettings(settings(from: config))
+        }
+        try Task.checkCancellation()
+        // Legacy diagnostics tolerate missing endpoints, never a different MAC.
+        guard !identityRejected else { throw ClockError.disconnected }
+        return (current, fields)
+    }
+
+    private func settings() async throws -> SettingsRead {
         let config = try await get("/api/config")
         lastConfig = config
+        return settings(from: config)
+    }
+
+    private func settings(from config: [String: Any]) -> SettingsRead {
         let durabilityReported = config.keys.contains("configuration_saved")
         return (LocalClockSchema.settings(fromHTTP: config), Self.reportedBool(config["configuration_saved"]) == true, durabilityReported)
     }
@@ -317,16 +344,23 @@ public enum LocalClockSchema {
         return number.boolValue
     }
     /// The Bluetooth status shape the diagnostics and firmware screens read.
-    private func status() async throws -> [String: Any] {
+    private func status(expectedFirmware: String? = nil, verified: () throws -> Void = {}) async throws -> [String: Any] {
         let (code, clock) = try await send("GET", "/api/status", companionStatus: true)
         guard code == 200 else { throw ClockError.disconnected }
+        if let expectedFirmware, let version = clock["firmware_version"] as? String, version != expectedFirmware {
+            throw ClockError.disconnected
+        }
         if let snapshot = clock["companion"] {
-            return try companionStatus(snapshot, clock: clock)
+            let current = try companionStatus(snapshot, clock: clock)
+            try verified()
+            return current
         }
         // Old firmware ignored the header. Finish the ordinary verified GET
         // without repeating it, then retain every legacy readback check.
         _ = try await verifyIdentity()
         guard let version = clock["firmware_version"] as? String, !version.isEmpty else { throw ClockError.malformed }
+        // Release verified settings before waiting on optional legacy diagnostics.
+        try verified()
         let wifi = (try? await get("/api/wifi/status")) ?? [:]
         // The web API reports durability in /api/config. Read it afresh:
         // cached evidence could outlive a later failed write or Wi-Fi trial.
@@ -446,6 +480,7 @@ public enum LocalClockSchema {
         guard let mac, let identity = LocalClockIdentity.identity(fromMAC: mac),
               expectedIdentity == nil || expectedIdentity == identity else {
             lastConfig = nil
+            identityRejected = true
             throw ClockError.disconnected
         }
         expectedIdentity = identity

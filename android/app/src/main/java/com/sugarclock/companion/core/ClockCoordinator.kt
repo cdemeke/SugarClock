@@ -1120,9 +1120,16 @@ class ClockCoordinator(
         client = next
         _state.update { it.copy(hello = greeting, activeLink = link, connectionState = "Loading settings…") }
 
-        refreshSettings()
-        if (needsStatus) refreshStatus()
-        loadSchema(greeting, next)
+        val firmware = greeting["firmware"] as? String
+        if (curBefore.reconnecting && pendingSave == null && curBefore.clocks.singleOrNull()?.peripheral == peripheralId &&
+            next is LocalNetworkClockClient && firmware != null
+        ) {
+            reconnectWiFi(next, identity, firmware)
+        } else {
+            refreshSettings()
+            if (needsStatus) refreshStatus()
+            loadSchema(greeting, next)
+        }
         coroutineContext.ensureActive()
 
         val curAfter = _state.value
@@ -1278,6 +1285,27 @@ class ClockCoordinator(
         schemaIdentity = identity
         _state.update { it.copy(fields = loaded) }
         if (identity != null) cache.store(loaded, identity)
+    }
+
+    private suspend fun reconnectWiFi(wifi: LocalNetworkClockClient, clock: String, firmware: String) {
+        _state.update { it.copy(refreshingSettings = true) }
+        try {
+            val read = wifi.reconnect(firmware) { settings ->
+                if (client !== wifi || _state.value.selected?.id != clock) throw ClockError.Disconnected
+                settingsDurable = settings.saved
+                settingsDurabilityReported = settings.durabilityReported
+                _state.update { it.copy(settings = settings.values, lastSettingsRefreshMs = nowMs()) }
+            }
+            coroutineContext.ensureActive()
+            if (client !== wifi || _state.value.selected?.id != clock) throw ClockError.Disconnected
+            // Wi-Fi has no boot ID. Discard even partially loaded Bluetooth pages.
+            schemaIdentity = null
+            schemaProgressIdentity = null
+            schemaProgress = SchemaProgress()
+            _state.update { it.copy(fields = read.fields, status = read.status, lastStatusRefreshMs = nowMs()) }
+        } finally {
+            _state.update { it.copy(refreshingSettings = false) }
+        }
     }
 
     private suspend fun refreshSettings() {

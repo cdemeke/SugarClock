@@ -5,19 +5,23 @@ private actor StatusHTTP: LocalHTTP {
     private(set) var paths: [String] = []
     let replies: [Data]
     let error: URLError.Code?
-    let slow: Bool
+    let slowAt: Int?
+    let greetings: Set<Int>
+    let partialAt: Int?
 
-    init(_ replies: [String], error: URLError.Code? = nil, slow: Bool = false) {
+    init(_ replies: [String], error: URLError.Code? = nil, greetings: Set<Int> = [], slowAt: Int? = nil, partialAt: Int? = nil) {
         self.replies = replies.map { Data($0.utf8) }
         self.error = error
-        self.slow = slow
+        self.partialAt = partialAt
+        self.slowAt = slowAt
+        self.greetings = greetings
     }
 
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         let url = try XCTUnwrap(request.url)
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertNil(url.query)
-        if url.path == "/api/status" {
+        if url.path == "/api/status" && !greetings.contains(paths.count) {
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-SugarClock-Status"), "1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
         } else {
@@ -26,8 +30,8 @@ private actor StatusHTTP: LocalHTTP {
         let index = paths.count
         paths.append(url.path)
         if let error { throw URLError(error) }
-        if slow { try? await Task.sleep(nanoseconds: 2_000_000_000) } // Even a late success must be discarded.
-        return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), 200)
+        if index == slowAt { try? await Task.sleep(nanoseconds: 2_000_000_000) } // Even a late success must be discarded.
+        return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), index == partialAt ? 206 : 200)
     }
 }
 
@@ -48,6 +52,136 @@ private actor StatusHTTP: LocalHTTP {
     private func expect(_ error: ClockError, _ client: LocalNetworkClockClient) async throws {
         do { _ = try await client.request("status.get"); XCTFail("Expected \(error)") }
         catch let actual as ClockError { XCTAssertEqual(actual, error) }
+    }
+
+    private var debug: String { #"{"mac":"\#(mac)"}"# }
+    private let hello = #"{"firmware_version":"0.3.6","hardware":"test","device_name":"Desk","glucose":90}"#
+    private let config = #"{"brightness":42,"configuration_saved":true}"#
+
+    private func savedModel(_ http: StatusHTTP) -> ClockModel {
+        let model = ClockModel(enableBluetooth: false, loadSaved: false,
+                               preferences: UserDefaults(suiteName: "Reconnect." + UUID().uuidString)!,
+                               localNetwork: LocalClockNetwork(http: http, probeHTTP: http, hosts: { [] }))
+        let clock = SavedClock(id: "ABCDEF123456", peripheral: UUID(), nickname: "Desk", host: "192.0.2.1")
+        model.clocks = [clock]
+        model.selected = clock
+        return model
+    }
+
+    func testReconnectUsesPostConfigReadingAndRebuildsFieldsOnEverySession() async throws {
+        let body = try fixture
+        let changed = body.replacingOccurrences(of: "112", with: "133")
+        let http = StatusHTTP([debug, hello, debug, config, body,
+                               debug, hello, debug, #"{"use_mmol":true}"#, changed],
+                              greetings: [1, 6])
+        let model = savedModel(http)
+        defer { model.suspend() }
+        let route = ["/api/debug", "/api/status", "/api/debug", "/api/config", "/api/status"]
+        for (key, glucose) in [("brightness", 112), ("use_mmol", 133)] {
+            await model.connect(model.clocks[0].peripheral)
+            XCTAssertTrue(model.sessionReady)
+            XCTAssertEqual(model.status["glucose"] as? Int, glucose)
+            XCTAssertEqual(model.status["configuration_saved"] as? Bool, false)
+            XCTAssertEqual(model.hello["hardware"] as? String, "test")
+            XCTAssertEqual(model.fields.compactMap { $0["key"] as? String }, [key])
+            XCTAssertEqual(Array(model.settings.keys), [key])
+            model.stopReconnecting()
+        }
+        let calls = await http.paths
+        XCTAssertEqual(calls, route + route)
+    }
+
+    func testLateReconnectCannotPublishAfterBackgroundOrSelection() async throws {
+        for switchClock in [false, true] {
+            let body = try fixture
+            let second = debug.replacingOccurrences(of: mac, with: other)
+            let http = StatusHTTP([debug, hello, debug, config, body,
+                                   second, hello, second, #"{"use_mmol":true}"#, second,
+                                   body.replacingOccurrences(of: mac, with: other), second],
+                                  greetings: [1, 6], slowAt: 4)
+            let model = savedModel(http)
+            let task = Task { await model.connect(model.clocks[0].peripheral) }
+            for _ in 0..<500 {
+                if await http.paths.count == 5 { break }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            let waiting = await http.paths.count
+            XCTAssertEqual(waiting, 5)
+            XCTAssertNil(model.lastSettingsRefresh)
+            XCTAssertFalse(model.sessionReady)
+            if switchClock {
+                let next = SavedClock(id: "010000000000", peripheral: UUID(), nickname: "Other", host: "192.0.2.2")
+                model.clocks.append(next)
+                await model.connect(next.peripheral)
+                XCTAssertEqual(model.selected?.id, next.id)
+                XCTAssertEqual(model.settings["use_mmol"] as? Bool, true)
+                XCTAssertTrue(model.sessionReady)
+            } else {
+                model.suspend()
+                XCTAssertNil(model.lastStatusRefresh)
+            }
+            await task.value
+            XCTAssertNil(model.settings["brightness"])
+            model.suspend()
+        }
+    }
+
+    func testReconnectRejectsChangedIdentityVersionAndPartialTransfers() async throws {
+        let body = try fixture
+        for index in [0, 1] {
+            let http = StatusHTTP([config, body], partialAt: index)
+            do { _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Published invalid settings") }; XCTFail("Accepted HTTP 206") }
+            catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
+            let calls = await http.paths.count
+            XCTAssertEqual(calls, index + 1)
+        }
+        for (replies, expected) in [
+            ([config, body.replacingOccurrences(of: mac, with: other)], ClockError.disconnected),
+            ([config, body.replacingOccurrences(of: "0.3.6", with: "0.3.7")], .disconnected),
+            ([config, String(body.prefix(60))], .malformed),
+            ([config, #"{"companion":null}"#], .malformed),
+            ([String(config.dropLast())], .malformed), (["{}"], .malformed)
+        ] {
+            let http = StatusHTTP(replies)
+            do { _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Published invalid settings") }; XCTFail("Accepted invalid reconnect") }
+            catch let error as ClockError { XCTAssertEqual(error, expected) }
+            let count = await http.paths.count
+            XCTAssertEqual(count, replies.count)
+        }
+    }
+
+    func testReconnectWithoutCompanionKeepsLegacyChecksAndRejectsTransientSwap() async throws {
+        let replies = [config, hello, debug, "{}", debug, #"{"configuration_saved":false}"#, debug,
+                       "{}", debug, "{}", debug, debug]
+        let http = StatusHTTP(replies)
+        var saved: Bool?
+        let read = try await client(http).reconnect(firmware: "0.3.6") { saved = $0.saved }
+        XCTAssertEqual(saved, true)
+        XCTAssertEqual(read.status["configuration_saved"] as? Bool, false)
+        let calls = await http.paths
+        XCTAssertEqual(calls, ["/api/config", "/api/status", "/api/debug", "/api/wifi/status", "/api/debug",
+                               "/api/config", "/api/debug", "/api/ota/status", "/api/debug",
+                               "/api/test/glucose/result", "/api/debug", "/api/debug"])
+        var old = replies
+        old[0] = #"{"brightness":35}"#
+        old[1] = #"{"firmware_version":"0.2.18"}"#
+        old[5] = old[0]
+        let legacy = try await client(StatusHTTP(old)).reconnect(firmware: "0.2.18") {
+            XCTAssertFalse($0.durabilityReported)
+            XCTAssertFalse($0.saved)
+        }
+        XCTAssertEqual(legacy.status["configuration_saved"] as? Bool, false)
+        for index in [2, 4, 11] {
+            var swapped = replies
+            swapped[index] = debug.replacingOccurrences(of: mac, with: other)
+            do {
+                _ = try await client(StatusHTTP(swapped)).reconnect(firmware: "0.3.6") { _ in
+                    XCTAssertNotEqual(index, 2, "Published before the first legacy MAC check")
+                }
+                XCTFail("Accepted a swap")
+            }
+            catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
+        }
     }
 
     func testSameStatusAsAllElevenLegacyReads() async throws {
@@ -132,7 +266,7 @@ private actor StatusHTTP: LocalHTTP {
             let calls = await http.paths
             XCTAssertEqual(calls.count, 1)
         }
-        let http = StatusHTTP([try fixture], slow: true)
+        let http = StatusHTTP([try fixture], slowAt: 0)
         let task = Task { _ = try await client(http).request("status.get") }
         while await http.paths.isEmpty { await Task.yield() }
         task.cancel()

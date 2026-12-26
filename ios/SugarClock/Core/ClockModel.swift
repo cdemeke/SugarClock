@@ -715,12 +715,15 @@ private struct EstablishedRoute:@unchecked Sendable {
         if draftClockID != identity,let selected {restoreLocalSettings(for:selected)}
         client=next;hello=greeting;activeLink=link
         connectionState="Loading settings…"
-        try await refreshSettings()
-        // Reconnection needs current configuration and bounds, not a second
-        // status snapshot. Keep the last timestamped status until the health
-        // check (or an explicit refresh), leaving more of each BLE window usable.
-        if needsStatus {try await refreshStatus()}
-        try await loadSchema(greeting,client:next)
+        if reconnecting,pendingSave==nil,clocks.count==1,clocks.first?.peripheral==id,
+           let wifi=next as? LocalNetworkClockClient,let firmware=greeting["firmware"] as? String {
+            try await reconnectWiFi(wifi,clock:identity,firmware:firmware)
+        } else {
+            try await refreshSettings()
+            // Preserve timestamped status on a reconnect within the same BLE boot.
+            if needsStatus {try await refreshStatus()}
+            try await loadSchema(greeting,client:next)
+        }
         try Task.checkCancellation()
         // Hello proves identity, not a completed addition. Keep an incomplete
         // clock out of the durable library so retry or app relaunch cannot turn
@@ -837,14 +840,30 @@ private struct EstablishedRoute:@unchecked Sendable {
         fields=loaded;schemaIdentity=identity
         if let identity {cache.store(loaded,identity:identity)}
     }
+    private func reconnectWiFi(_ wifi:LocalNetworkClockClient,clock:String,firmware:String) async throws {
+        refreshingSettings=true;defer {refreshingSettings=false}
+        let read=try await wifi.reconnect(firmware:firmware) { settings in
+            guard client === wifi,selected?.id==clock else {throw ClockError.disconnected}
+            applySettings(settings.values,saved:settings.saved,reported:settings.durabilityReported)
+        }
+        try Task.checkCancellation()
+        guard client === wifi,selected?.id==clock else {throw ClockError.disconnected}
+        // Wi-Fi has no boot ID. Discard even partially loaded Bluetooth pages.
+        schemaIdentity=nil;schemaProgressIdentity=nil;schemaProgress=SchemaProgress()
+        fields=read.fields
+        status=read.status;lastStatusRefresh=Date()
+    }
     private func refreshSettings() async throws {
         guard let client else {throw ClockError.disconnected}
         refreshingSettings=true;defer {refreshingSettings=false}
         let response=try await client.request("settings.get")
         guard let loaded=response["settings"] as? [String:Any] else {throw ClockError.malformed}
         try Task.checkCancellation()
-        settings=loaded;lastSettingsRefresh=Date();settingsDurable=response["saved"] as? Bool == true
-        settingsDurabilityReported=response["durability_reported"] as? Bool ?? true
+        applySettings(loaded,saved:response["saved"] as? Bool == true,reported:response["durability_reported"] as? Bool ?? true)
+    }
+    private func applySettings(_ loaded:[String:Any],saved:Bool,reported:Bool) {
+        settings=loaded;lastSettingsRefresh=Date();settingsDurable=saved
+        settingsDurabilityReported=reported
         verifyPendingSave(loaded,durable:settingsDurable,durabilityReported:settingsDurabilityReported)
         if !reconnecting {
             refreshLocalDraft()
