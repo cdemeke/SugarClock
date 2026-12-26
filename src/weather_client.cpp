@@ -217,6 +217,8 @@ void weather_loop() {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         publish_weather(worker_result);force_inflight=false;
     }
+    // Even a newly shortened interval cannot make a regular poll due before five minutes.
+    if(last_poll_ms!=0 && millis()-last_poll_ms<5UL*60UL*1000UL && !force_requested) return;
     if (weather_paused) return;
     const AppConfig cfg=config_snapshot();
     bool forced=force_requested;
