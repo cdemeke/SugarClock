@@ -24,6 +24,12 @@
 // A run waits this long for a gap between glucose requests before it probes anyway.
 #define GLUCOSE_FIRST_MS   60000
 #define TASK_RETRY_MS      60000
+#define TLS_TASK_STACK     12288
+#define LOOKUP_TASK_STACK  4096
+// Checked with Bluetooth already paused. The total matches the floor for a healthy
+// boot; the block must fit the task stack and the 16.7 KB TLS receive buffer.
+#define TLS_MIN_HEAP       55000
+#define TLS_MIN_BLOCK      30000
 // Delay after a fresh connection before probing, so DHCP and the DNS server
 // handed out by the network have settled.
 #define SETTLE_MS          4000
@@ -86,7 +92,7 @@ static struct {
 } probe;
 static uint32_t current_run = 0;
 static uint32_t task_failed_ms = 0;
-static bool task_backoff = false;
+static uint32_t task_backoff_ms = 0;
 
 // A worker cannot be cancelled. Its result is ignored once the run has moved on.
 static void abandon_run() {
@@ -187,33 +193,43 @@ static void probe_worker(void*) {
 // Start the worker for this step, or collect its result. NC_UNKNOWN means it
 // is still waiting: call again on a later pass.
 static NetCheckResult run_probe(Step wanted, const char* host) {
-    if (probe_state == PROBE_RUNNING) return NC_UNKNOWN;
+    // An event during this pass makes the run obsolete before the next pass resets it.
+    if (configuration_changed || probe_state == PROBE_RUNNING) return NC_UNKNOWN;
     if (probe_state == PROBE_DONE) {
         probe_state = PROBE_IDLE;
         if (probe.run == current_run && probe.step == wanted) return probe.ok ? NC_OK : NC_FAIL;
     }
-    if (task_backoff && uint32_t(millis()) - task_failed_ms < TASK_RETRY_MS) return NC_UNKNOWN;
-    task_backoff = false;
+    const bool data = wanted == STEP_DATA;
+    // A small lookup after a reconnect need not serve out a long TLS back-off.
+    if (task_backoff_ms && uint32_t(millis()) - task_failed_ms < (data ? task_backoff_ms : TASK_RETRY_MS)) {
+        return NC_UNKNOWN;
+    }
 
-    if (wanted == STEP_DATA) {
+    if (data) {
         // The clock cannot hold two TLS sessions, so a glucose request due soon goes first.
         if (uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS && http_fetch_due_within(TLS_PROBE_MAX_MS)) {
             return NC_UNKNOWN;
         }
         if (!ble_acquire_network()) return NC_UNKNOWN;
     }
+    // Too little memory would fail the handshake and look like a blocked provider.
+    const bool room = !data || (ESP.getFreeHeap() >= TLS_MIN_HEAP && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK);
     probe.step = wanted;
     probe.run = current_run;
     snprintf(probe.host, sizeof(probe.host), "%s", host);
     probe_state = PROBE_RUNNING;
-    if (xTaskCreate(probe_worker, "netcheck", wanted == STEP_DATA ? 12288 : 4096,
-                    nullptr, 1, nullptr) != pdPASS) {
-        if (wanted == STEP_DATA) ble_release_network();
-        probe_state = PROBE_IDLE;
-        task_backoff = true;
-        task_failed_ms = millis();
-        Serial.println("[NETCHK] Task creation failed");
+    if (room && xTaskCreate(probe_worker, "netcheck", data ? TLS_TASK_STACK : LOOKUP_TASK_STACK,
+                            nullptr, 1, nullptr) == pdPASS) {
+        task_backoff_ms = 0;
+        return NC_UNKNOWN;
     }
+    if (data) ble_release_network();
+    probe_state = PROBE_IDLE;
+    // Each TLS attempt pauses Bluetooth, so retry less often while memory stays low.
+    task_backoff_ms = task_backoff_ms ? task_backoff_ms * 2 : TASK_RETRY_MS;
+    if (task_backoff_ms > RERUN_INTERVAL_MS) task_backoff_ms = RERUN_INTERVAL_MS;
+    task_failed_ms = millis();
+    Serial.printf("[NETCHK] Not enough memory for a probe; retry in %us\n", unsigned(task_backoff_ms / 1000));
     return NC_UNKNOWN;
 }
 

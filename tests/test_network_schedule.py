@@ -12,8 +12,6 @@ class NetworkScheduleTests(unittest.TestCase):
             source = (ROOT / "src/http_client.cpp").read_text()
             (pathlib.Path(tmp) / "http_loop.inc").write_text(
                 source[source.index("void http_loop()"):source.index("GlucoseReading http_get_reading()")])
-            (pathlib.Path(tmp) / "http_due.inc").write_text(
-                source[source.index("bool http_fetch_due_within("):source.index("// Delta tracking")])
             source = (ROOT / "src/fleet_manager.cpp").read_text()
             (pathlib.Path(tmp) / "fleet_loop.inc").write_text(source[source.index("void fleet_loop()"):source.index("const char* fleet_installation_id(")])
             exe = str(pathlib.Path(tmp) / "network-loops")

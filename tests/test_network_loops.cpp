@@ -57,7 +57,6 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
 struct {template<class... T> void printf(const char*,T...) {} void println(const char*) {}} Serial;
 #include "http_loop.inc"
 #include "fleet_loop.inc"
-#include "http_due.inc"
 int main() {
  dexcom_schedule.complete(now,2000000000,2000000000,true,60);
  now+=60000;http_loop();assert(glucoseTasks==0); // Ignore fixed 60s on Dexcom.
@@ -126,26 +125,4 @@ int main() {
  config.glucose_enabled=true;config.data_source=1;configuration_changed=true;
  http_loop();assert(glucoseTasks==tasksBefore+1 && fetch_running);
 
- // The reachability probe holds the network lease only when no request is near.
- constexpr uint32_t probe=22000;
- assert(!http_fetch_due_within(probe)); // Already running; nothing to wait for.
- fetch_running=false;lease=false;now=UINT32_MAX-30000; // Deadlines span the rollover.
- dexcom_schedule.complete(now,0,0,false,60);
- assert(!http_fetch_due_within(probe));
- now+=60000-probe-1;assert(!http_fetch_due_within(probe));
- ++now;assert(http_fetch_due_within(probe));
- now+=probe+5000;assert(http_fetch_due_within(probe)); // Overdue still counts.
- dexcom_schedule={};assert(http_fetch_due_within(probe)); // First request is due at once.
- for(int source:{0,3}) {
-  config.data_source=source;last_poll_ms=0;assert(http_fetch_due_within(probe));
-  last_poll_ms=now;assert(!http_fetch_due_within(probe));
-  now+=60000-probe-1;assert(!http_fetch_due_within(probe));
-  ++now;assert(http_fetch_due_within(probe));
- }
- last_poll_ms=now;force_requested=true;assert(http_fetch_due_within(probe));
- // Requests that cannot start must not hold the diagnosis back.
- server=false;assert(!http_fetch_due_within(probe));server=true;
- http_paused=true;assert(!http_fetch_due_within(probe));http_paused=false;
- config.glucose_enabled=false;assert(!http_fetch_due_within(probe));config.glucose_enabled=true;
- config.data_source=2;assert(!http_fetch_due_within(probe));
 }

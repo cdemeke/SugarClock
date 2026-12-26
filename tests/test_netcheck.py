@@ -21,3 +21,14 @@ class NetcheckTests(unittest.TestCase):
                             "-Iinclude", "tests/test_netcheck.cpp", "-o", exe],
                            cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
+
+    def test_glucose_request_due_before_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = (ROOT / "src/http_client.cpp").read_text()
+            (pathlib.Path(tmp) / "http_due.inc").write_text(
+                source[source.index("bool http_fetch_due_within("):source.index("// Delta tracking")])
+            exe = str(pathlib.Path(tmp) / "fetch-due")
+            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-Iinclude", "-I" + tmp, "tests/test_fetch_due.cpp", "-o", exe],
+                           cwd=ROOT, check=True)
+            subprocess.run([exe], check=True)

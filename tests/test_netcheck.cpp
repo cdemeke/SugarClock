@@ -12,7 +12,12 @@ uint32_t now=10000;
 unsigned long generation=0;
 unsigned long millis() {return now;}
 void delay(unsigned long) = delete;
-unsigned long http_fetch_generation() {return generation;}
+bool eventDuringPass=false;
+unsigned long http_fetch_generation() {
+ // netcheck_loop() reads this after its own check for events.
+ if(eventDuringPass) {eventDuringPass=false;netcheck_configuration_changed();}
+ return generation;
+}
 int responseCode=0;
 int http_get_last_response_code() {return responseCode;}
 std::atomic<uint32_t> connection_generation{0};
@@ -48,7 +53,12 @@ int xTaskCreate(void (*task)(void*),const char*,uint32_t stack,void*,int,void*) 
 }
 void vTaskDelete(void*) {assert(inWorker);}
 unsigned uxTaskGetStackHighWaterMark(void*) {return 0;}
-struct {unsigned getFreeHeap() {return 0;} unsigned getMinFreeHeap() {return 0;}} ESP;
+struct {
+ unsigned free=90000,block=51188; // Documented idle readings with Bluetooth paused.
+ unsigned getFreeHeap() {return free;}
+ unsigned getMaxAllocHeap() {return block;}
+ unsigned getMinFreeHeap() {return free;}
+} ESP;
 void finish_worker() {
  assert(worker);
  auto run=worker;worker=nullptr;inWorker=true;run(nullptr);inWorker=false;
@@ -662,7 +672,8 @@ void test_task_creation_failure() {
             netcheck_loop();
             assert(leases == releases);
         }
-        assert(taskAttempts == before + 3 && leases == leasesBefore + (tls ? 3 : 0));
+        // TLS waits longer each time because every attempt pauses Bluetooth.
+        assert(taskAttempts == before + (tls ? 2 : 3) && leases == leasesBefore + (tls ? 2 : 0));
         assert(!netcheck_has_problem()); // Low memory is not a network failure.
         netcheck_request(); // A restarted run does not shorten the wait.
         taskFails = false;
@@ -672,6 +683,86 @@ void test_task_creation_failure() {
         for (int i = 0; i < 4; ++i) run_pass();
         assert(!netcheck_running() && netcheck_dns() == NC_OK && netcheck_data() == NC_OK);
     }
+}
+
+void test_low_memory() {
+    // A handshake that cannot get its buffers must not be reported as a blocked provider.
+    for (bool fragmented : {false, true}) {
+        start_lookup();
+        finish_worker();
+        netcheck_loop();
+        const auto healthy = ESP;
+        if (fragmented) ESP.block = 29999; else ESP.free = 54999;
+        const unsigned before = taskAttempts, leasesBefore = leases;
+        const uint32_t began = now;
+        for (; now - began < 3600000; now += 100) {
+            netcheck_loop();
+            assert(leases == releases && !worker);
+        }
+        // At 0, 1, 3, 7, 15, 30 and 45 minutes, rather than 60 Bluetooth pauses an hour.
+        assert(taskAttempts == before && leases == leasesBefore + 7);
+        assert(netcheck_data() == NC_UNKNOWN && !netcheck_has_problem());
+
+        // Reconnecting still gets a prompt lookup. Once memory returns, so does TLS.
+        connected = false;
+        netcheck_loop();
+        connected = true;
+        netcheck_loop();
+        now += SETTLE_MS;
+        netcheck_loop();
+        now += 60000;
+        netcheck_loop();
+        assert(worker && taskStack == 4096);
+        ESP = healthy;
+        finish_worker();
+        netcheck_loop();
+        run_pass();
+        run_pass();
+        assert(!netcheck_running() && netcheck_data() == NC_OK && leases == releases);
+    }
+}
+
+void test_event_during_the_pass() {
+    // Wi-Fi and settings events come from other tasks, so one can land after the
+    // pass has checked for them. The old answer must not be published, nor a new
+    // probe started for the old network.
+    for (bool tls : {false, true}) {
+        if (tls) start_tls(); else start_lookup();
+        dnsOk = dataOk = false;
+        finish_worker();
+        eventDuringPass = true;
+        const unsigned before = taskAttempts;
+        netcheck_loop();
+        assert(!eventDuringPass && taskAttempts == before && leases == releases);
+        assert(!netcheck_has_problem() && !netcheck_last_run_ms());
+        netcheck_loop();
+        assert(step == STEP_WAIT_SETTLE && !netcheck_has_problem());
+        dnsOk = dataOk = true;
+        finish_probes();
+        assert(!netcheck_running() && netcheck_data() == NC_OK && !netcheck_has_problem());
+    }
+}
+
+void test_repeated_reconnects() {
+    // A link that flaps while the old TLS probe is stuck: one worker, one lease, no backlog.
+    start_tls();
+    const unsigned before = tasks, leasesBefore = leases;
+    for (int i = 0; i < 20; ++i, now += 1000) {
+        on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {});
+        connected = false;
+        netcheck_while_busy(); // The held lease keeps main.cpp on this path.
+        on_wifi_event(ARDUINO_EVENT_WIFI_STA_GOT_IP, {});
+        connected = true;
+        netcheck_while_busy();
+    }
+    assert(tasks == before && leases == leasesBefore && leases == releases + 1);
+    dataOk = false;
+    finish_worker();
+    netcheck_loop();
+    assert(leases == releases && netcheck_data() == NC_UNKNOWN && !netcheck_has_problem());
+    dataOk = true;
+    finish_probes();
+    assert(!netcheck_running() && netcheck_data() == NC_OK && tasks == before + 3);
 }
 
 void test_glucose_goes_first() {
@@ -726,6 +817,9 @@ int main() {
     test_loop_keeps_running();
     test_stale_results();
     test_task_creation_failure();
+    test_low_memory();
+    test_event_during_the_pass();
+    test_repeated_reconnects();
     test_glucose_goes_first();
     test_demo_mode_leaves_bluetooth_alone();
 }
