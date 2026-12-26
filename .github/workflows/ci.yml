@@ -71,6 +71,8 @@ jobs:
         run: python -m unittest discover -s tests -p "test_pr_review_regressions.py" -v
       - name: Fleet server and production firmware config contract
         run: python -m unittest discover -s tests -p "test_fleet_service.py" -v
+      - name: Dropped firmware downloads against the real Fleet service
+        run: python -m unittest discover -s tests -p "test_ota_retry.py" -v
       - name: TLS encryption, large transfers, and certificate rejection
         run: python -m unittest discover -s tests -p "test_tls.py" -v
       - name: Verify partitions, versions, rollback, and size limits

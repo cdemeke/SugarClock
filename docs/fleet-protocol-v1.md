@@ -137,7 +137,13 @@ an interrupted authorized attempt fails unless boot state establishes validation
 or rollback. Known transient transport/resource errors before authorization are deferred,
 including TLS/connect/read failures and HTTP 408/425/429/5xx responses. Invalid
 manifest formats, signatures, hash bindings, and permanent HTTP errors remain
-failed rather than retrying indefinitely. Deferred attempts can be offered again. Failed attempts require an
+failed rather than retrying indefinitely. After authorization, only a lost
+firmware transfer (connection failure, stall, early close, or HTTP
+408/425/429/5xx) defers, with reason `download_interrupted`. The clock starts
+over from a new offer and authorization after 15, 30, 60, then 120 minutes, and
+the fifth drop of one target reports `failed`. The count survives restarts.
+Certificate, size, hash, image, flash, boot, and rollback failures stay final.
+Deferred attempts can be offered again. Failed attempts require an
 administrator retry, which creates a fresh target UUID. No prior release or
 candidate authorization grants access to later releases.
 

@@ -65,8 +65,9 @@ self-registration system can prove that every reporting client is physical hardw
    ends a candidate assignment without downgrading installed firmware.
 
 Temporary manifest connection/read errors before authorization defer automatically
-until the next heartbeat; invalid signatures or permanent manifest errors remain
-failures. In local clock settings, “Install assigned release now” permits one
+until the next heartbeat. A dropped firmware download is retried up to four times,
+at least 15 minutes to 2 hours apart, inside the nightly window. Invalid signatures
+or permanent manifest errors remain failures. In local clock settings, “Install assigned release now” permits one
 manual attempt with automatic updates off or outside the nightly window. It still
 requires the current fleet assignment, fresh authorization, and local safety checks.
 

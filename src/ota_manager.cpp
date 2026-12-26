@@ -2,6 +2,7 @@
 #include "ble_manager.h"
 #include "ota_boot_validation.h"
 #include "fleet_manager.h"
+#include "fleet_policy.h"
 #include <esp_heap_caps.h>
 
 #include "buzzer.h"
@@ -29,7 +30,9 @@
 #include <esp_app_format.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <mbedtls/net_sockets.h>
 #include <mbedtls/sha256.h>
+#include <mbedtls/ssl.h>
 #include <memory>
 #include <new>
 #include <time.h>
@@ -99,7 +102,7 @@ static void set_state(OtaState state, const char* error = nullptr,
         bool deferred = fleet_record_update_outcome(state == OTA_DEFERRED, error);
         if (deferred && state == OTA_ERROR) {
             state = OTA_DEFERRED;
-            safety = "transient_update_error";
+            safety = fleet_download_error_is_retryable(error) ? "download_interrupted" : "transient_update_error";
             error = nullptr;
         }
     }
@@ -251,6 +254,15 @@ static bool download_manifest_from_url(const char* manifest_url, OtaManifest& ma
 
 
 
+// HTTPClient reports a rejected certificate and a lost connection alike. Only
+// the latter may be retried, so name it separately; trust failures stay final.
+static bool connection_was_lost(WiFiClientSecure& client) {
+    const int tls = client.lastError(nullptr, 0);
+    return tls >= -1 || tls == MBEDTLS_ERR_SSL_CONN_EOF || tls == MBEDTLS_ERR_SSL_TIMEOUT ||
+           tls == MBEDTLS_ERR_NET_RECV_FAILED || tls == MBEDTLS_ERR_NET_SEND_FAILED ||
+           tls == MBEDTLS_ERR_NET_CONN_RESET;
+}
+
 static bool constant_time_equal(const uint8_t* a, const uint8_t* b, size_t length) {
     uint8_t difference = 0;
     for (size_t i = 0; i < length; ++i) difference |= a[i] ^ b[i];
@@ -309,6 +321,8 @@ static bool install_firmware(const OtaManifest& manifest, char* error, size_t er
     int code = open_https_with_redirects(http, client, url, error, error_size);
     if (code != HTTP_CODE_OK) {
         if (code >= 0) snprintf(error, error_size, "firmware_http_%d", code);
+        else if (!error[0] && connection_was_lost(client))
+            copy_text(error, error_size, "firmware_transport_failed");
         http.end();
         return false;
     }
