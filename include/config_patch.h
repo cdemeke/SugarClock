@@ -9,5 +9,7 @@ const char* config_patch(AppConfig& candidate, JsonObjectConst patch, bool web=f
                          const LibrePatientSnapshot* people=nullptr);
 void config_public(JsonObject output, const AppConfig& config);
 void config_schema(JsonArray output);
+// Skip visible fields, append up to limit, and report whether another field follows.
+bool config_schema_slice(JsonArray output, size_t skip, size_t limit);
 
 bool config_source_changed(const AppConfig& before, const AppConfig& after);
