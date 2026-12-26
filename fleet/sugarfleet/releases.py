@@ -109,6 +109,15 @@ def validate_signed_manifest(manifest, manifest_url, public_keys_dir):
 
 def import_manifest(connection, manifest, manifest_url, administrator, public_keys_dir):
     validate_signed_manifest(manifest, manifest_url, public_keys_dir)
+    connection.execute("BEGIN IMMEDIATE")
+    return _store_manifest(connection, manifest, manifest_url, administrator)
+
+
+def _store_manifest(connection, manifest, manifest_url, administrator):
+    """Store a manifest that already passed validate_signed_manifest.
+
+    Call this inside BEGIN IMMEDIATE so the immutable check sees current rows.
+    """
     existing = connection.execute(
         "SELECT * FROM releases WHERE version=? AND channel=?",
         (manifest["version"], manifest["channel"]),
@@ -201,6 +210,9 @@ def synchronize(
     imported = 0
     unchanged = 0
     errors = []
+    # Download and verify everything before opening a transaction. Holding the
+    # write lock across GitHub requests makes clock check-ins time out.
+    fetched = []
     for release in releases:
         for asset in release.get("assets", []):
             name = asset.get("name", "")
@@ -209,17 +221,28 @@ def synchronize(
             url = asset.get("browser_download_url", "")
             try:
                 manifest = _read_json(url, github_token, maximum=8192)
-                _release_id, created = import_manifest(
-                    connection, manifest, url, administrator, public_keys_dir
-                )
-                imported += int(created)
-                unchanged += int(not created)
+                validate_signed_manifest(manifest, url, public_keys_dir)
+                fetched.append((name, url, manifest, None))
             except (ApiError, OSError) as error:
-                errors.append(
-                    {
-                        "asset": name[:128],
-                        "code": getattr(error, "code", "github_unavailable"),
-                    }
-                )
-    connection.commit()
+                code = getattr(error, "code", "github_unavailable")
+                fetched.append((name, url, None, code))
+    try:
+        if any(manifest for _name, _url, manifest, _code in fetched):
+            connection.execute("BEGIN IMMEDIATE")
+        for name, url, manifest, code in fetched:
+            if manifest:
+                try:
+                    _release_id, created = _store_manifest(
+                        connection, manifest, url, administrator
+                    )
+                    imported += int(created)
+                    unchanged += int(not created)
+                except ApiError as error:
+                    code = error.code
+            if code is not None:
+                errors.append({"asset": name[:128], "code": code})
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     return {"imported": imported, "unchanged": unchanged, "errors": errors}
