@@ -168,25 +168,11 @@ final class FirmwareManager {
         let result=await ProcessRunner.run(command:esptool,arguments:["--chip","esp32","--port",port,"--baud","115200","read_flash","0x0","0x400000",backup.path]) {text in onOutput?(text)}
         guard result.exitCode==0 else {throw FirmwareError.flashFailed("Could not back up the clock. No firmware was written.")}
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:backup.path)
-        let bytes=[UInt8](try Data(contentsOf:backup))
-        guard bytes.count==0x400000 else {throw FirmwareError.flashFailed("Incomplete backup. No firmware was written.")}
-        func word(_ i:Int)->Int {Int(bytes[i]) | Int(bytes[i+1])<<8 | Int(bytes[i+2])<<16 | Int(bytes[i+3])<<24}
-        var nvsValid=false
-        var filesystem:(Int,Int)?
-        for pos in stride(from:0x8000,to:0x9000,by:32) {
-            if bytes[pos]==0xff || bytes[pos]==0xeb {break}
-            guard bytes[pos]==0xaa,bytes[pos+1]==0x50 else {throw FirmwareError.flashFailed("Unknown partition table. No firmware was written.")}
-            let offset=word(pos+4),size=word(pos+8)
-            guard offset>=0,size>0,offset+size<=bytes.count else {throw FirmwareError.flashFailed("Invalid partition bounds.")}
-            if bytes[pos+2]==1 && bytes[pos+3]==2 {nvsValid=offset==0x9000 && size==0x5000}
-            if bytes[pos+2]==1 && bytes[pos+3]==0x82 {filesystem=(offset,size)}
-        }
-        guard nvsValid,let (offset,size)=filesystem else {throw FirmwareError.flashFailed("This layout cannot be upgraded while preserving settings. No firmware was written.")}
         let temp=fm.temporaryDirectory.appendingPathComponent("sugarclock-migration-\(UUID().uuidString)")
         try fm.createDirectory(at:temp,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         defer {try? fm.removeItem(at:temp)}
         let old=temp.appendingPathComponent("old.bin"),tree=temp.appendingPathComponent("files")
-        try Data(bytes[offset..<offset+size]).write(to:old)
+        let size = try extractFilesystem(from: backup, to: old)
         try fm.createDirectory(at:tree,withIntermediateDirectories:true)
         let extracted=await ProcessRunner.run(command:tool,arguments:["-u",tree.path,"-s",String(size),"-b","4096","-p","256",old.path])
         guard extracted.exitCode==0 else {throw FirmwareError.buildFailed("Could not preserve the existing filesystem and certificates. No firmware was written. Backup: \(backup.path)")}
@@ -201,6 +187,78 @@ final class FirmwareManager {
         try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:output.path)
         onOutput?("Settings and certificates preserved. Private recovery backup: \(backup.path)\n")
         return output.path
+    }
+
+    private static let backupSize = 0x400000
+    private static let incompleteBackup = FirmwareError.flashFailed("Incomplete backup. No firmware was written.")
+
+    /// The caller removes the private staging directory on success or failure.
+    static func extractFilesystem(from backup: URL, to image: URL) throws -> Int {
+        let source = try FileHandle(forReadingFrom: backup)
+        guard try source.seekToEnd() == backupSize else { throw incompleteBackup }
+        try source.seek(toOffset: 0)
+        let size = try streamFilesystem(to: image, read: source.read(upToCount:))
+        guard try source.seekToEnd() == backupSize else { throw incompleteBackup }
+        try source.close()
+        return size
+    }
+
+    /// Read the entire backup, even when the filesystem ends before the last byte.
+    static func streamFilesystem(to image: URL, read: (Int) throws -> Data?) throws -> Int {
+        guard let header = try read(0x9000), header.count == 0x9000 else {
+            throw incompleteBackup
+        }
+        let filesystem = try filesystemRange(in: header)
+
+        let fd = Darwin.open(image.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var cursor = 0
+        while cursor < backupSize {
+            // Drain Foundation's temporary buffers before reading the next chunk.
+            try autoreleasepool {
+                let count = min(128 * 1024, backupSize - cursor)
+                guard let chunk = cursor == 0 ? header : try read(count),
+                      !chunk.isEmpty else { throw incompleteBackup }
+                let overlap = filesystem.clamped(to: cursor..<(cursor + chunk.count))
+                if !overlap.isEmpty {
+                    let start = chunk.startIndex + (overlap.lowerBound - cursor)
+                    try output.write(contentsOf: chunk[start..<(start + overlap.count)])
+                }
+                cursor += chunk.count
+            }
+        }
+        try output.close()
+        return filesystem.count
+    }
+
+    private static func filesystemRange(in header: Data) throws -> Range<Int> {
+        func word(_ index: Int) -> Int {
+            Int(header[index]) | Int(header[index + 1]) << 8 |
+                Int(header[index + 2]) << 16 | Int(header[index + 3]) << 24
+        }
+        var nvsValid = false
+        var filesystem: Range<Int>?
+        for pos in stride(from: 0x8000, to: 0x9000, by: 32) {
+            if header[pos] == 0xff || header[pos] == 0xeb { break }
+            guard header[pos] == 0xaa, header[pos + 1] == 0x50 else {
+                throw FirmwareError.flashFailed("Unknown partition table. No firmware was written.")
+            }
+            let offset = word(pos + 4), size = word(pos + 8)
+            guard size > 0, offset + size <= backupSize else {
+                throw FirmwareError.flashFailed("Invalid partition bounds.")
+            }
+            if header[pos + 2] == 1 && header[pos + 3] == 2 {
+                nvsValid = offset == 0x9000 && size == 0x5000
+            }
+            if header[pos + 2] == 1 && header[pos + 3] == 0x82 {
+                filesystem = offset..<(offset + size)
+            }
+        }
+        guard nvsValid, let filesystem else {
+            throw FirmwareError.flashFailed("This layout cannot be upgraded while preserving settings. No firmware was written.")
+        }
+        return filesystem
     }
 
     // MARK: - Cleanup
