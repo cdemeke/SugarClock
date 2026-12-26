@@ -53,19 +53,44 @@ class LiveDisplayPoller(
 
     private var readingJob: Job? = null
     private var pollJob: Job? = null
+    private var frameExpiry: Job? = null
     private var activeHost: String? = null
     private var activeIdentity: String? = null
     private var consecutiveFailures = 0
     private var etag: String? = null
+
+    internal fun updateDashboard(state: ClockState, host: String, identity: String) {
+        when {
+            !state.foreground || !state.sessionReady || state.activeLink?.host != host ||
+                state.selected?.id != identity -> stop(clearFrame = true)
+            state.settingsUpdatePhase != SettingsUpdatePhase.IDLE || state.updateMonitorActive ||
+                state.updatingClock || state.reconnecting || (state.busy && !state.checkingConnection) -> stop()
+            state.checkingConnection -> pauseForHeartbeat()
+            else -> start(host, identity)
+        }
+    }
+
+    // Give status traffic priority. Only a verified reply after the check can
+    // extend the live indicator beyond one normal polling interval.
+    private fun pauseForHeartbeat() {
+        if (pollJob == null) return
+        cancelRequests()
+        if (_state.value.live && frameExpiry == null) {
+            frameExpiry = scope.launch {
+                delay(FRAME_INTERVAL_MS)
+                _state.value = _state.value.copy(live = false)
+            }
+        }
+    }
 
     fun start(host: String?, expectedIdentity: String?) {
         if (host.isNullOrEmpty() || expectedIdentity.isNullOrEmpty()) {
             stop(clearFrame = true)
             return
         }
-        if (activeHost == host && activeIdentity == expectedIdentity && pollJob?.isActive == true) return
-        val changedTarget = activeHost != host || activeIdentity != expectedIdentity
-        stop(clearFrame = changedTarget)
+        if (activeHost != host || activeIdentity != expectedIdentity) {
+            stop(clearFrame = true)
+        } else if (pollJob?.isActive == true) return
         activeHost = host
         activeIdentity = expectedIdentity
         pollJob = scope.launch {
@@ -76,11 +101,17 @@ class LiveDisplayPoller(
         }
     }
 
-    fun stop(clearFrame: Boolean = false) {
+    private fun cancelRequests() {
         readingJob?.cancel()
         readingJob = null
         pollJob?.cancel()
         pollJob = null
+    }
+
+    fun stop(clearFrame: Boolean = false) {
+        cancelRequests()
+        frameExpiry?.cancel()
+        frameExpiry = null
         activeHost = null
         activeIdentity = null
         consecutiveFailures = 0
@@ -122,7 +153,7 @@ class LiveDisplayPoller(
     suspend fun step(direction: String, coordinator: ClockCoordinator) {
         val host = activeHost ?: return
         val expected = activeIdentity ?: return
-        val polling = pollJob
+        val polling = pollJob ?: return
         if (_state.value.switching) return
         _state.value = _state.value.copy(switching = true)
         try {
@@ -165,6 +196,8 @@ class LiveDisplayPoller(
     }
 
     internal suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
+        // A poll can wake on the same tick as the check, before its collector runs.
+        if (dashboard?.state?.value?.checkingConnection == true) return FRAME_INTERVAL_MS
         val polling = pollJob
         val owner = dashboard?.dashboardSession(host, expectedIdentity)
         val headers = buildMap {
@@ -204,6 +237,10 @@ class LiveDisplayPoller(
         }
         val modeHeader = resp.headers["x-display-mode"]
         val nextMode = if (!modeHeader.isNullOrEmpty()) friendlyMode(modeHeader) else _state.value.modeName
+        if (resp.statusCode != 204) {
+            frameExpiry?.cancel()
+            frameExpiry = null
+        }
         return when (resp.statusCode) {
             204 -> {
                 consecutiveFailures = 0
@@ -213,7 +250,7 @@ class LiveDisplayPoller(
             304 -> {
                 consecutiveFailures = 0
                 _state.value = _state.value.copy(modeName = nextMode, live = true)
-                350L
+                FRAME_INTERVAL_MS
             }
             else -> {
                 consecutiveFailures = 0
@@ -224,7 +261,7 @@ class LiveDisplayPoller(
                     hasFrame = true,
                     live = true,
                 )
-                350L
+                FRAME_INTERVAL_MS
             }
         }
     }
@@ -240,6 +277,7 @@ class LiveDisplayPoller(
     }
 
     companion object {
+        private const val FRAME_INTERVAL_MS = 350L
         const val COLUMNS = 32
         const val ROWS = 8
         const val BYTE_COUNT = COLUMNS * ROWS * 3

@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,6 @@ import com.sugarclock.companion.core.CompanionSpec
 import com.sugarclock.companion.core.FriendlyLabels
 import com.sugarclock.companion.core.LiveDisplayPoller
 import com.sugarclock.companion.core.PixelPetArtwork
-import com.sugarclock.companion.core.SettingsUpdatePhase
 import com.sugarclock.companion.core.asDoubleOrNull
 import com.sugarclock.companion.core.asIntOrNull
 import kotlinx.coroutines.delay
@@ -328,18 +328,26 @@ fun LiveClockDisplayCard(
 ) {
     val palette = SugarTheme.colors
     val scope = rememberCoroutineScope()
-    val poller = remember(coordinator) { LiveDisplayPoller(scope, dashboard = coordinator) }
-    val liveState by poller.state.collectAsState()
     val clockHost = if (state.sessionReady) state.activeLink?.host else null
-    val canPoll = state.sessionReady && !state.busy && state.settingsUpdatePhase == SettingsUpdatePhase.IDLE
+    val identity = state.selected?.id
+    val poller = remember(coordinator, clockHost, identity, previewMode) {
+        LiveDisplayPoller(scope, dashboard = coordinator)
+    }
+    val liveState by key(poller) { poller.state.collectAsState() }
 
-    LifecycleStartEffect(poller, clockHost, state.selected?.id, canPoll, previewMode) {
-        when {
-            previewMode -> poller.loadSamplePreviewFrame()
-            canPoll -> poller.start(clockHost, state.selected?.id)
-            else -> poller.stop(clearFrame = !state.sessionReady)
+    LifecycleStartEffect(poller) {
+        // Observe both edges of a short check without waiting for recomposition.
+        val observation = scope.launch {
+            if (previewMode) {
+                poller.loadSamplePreviewFrame()
+            } else if (clockHost != null && identity != null) {
+                coordinator.state.collect { poller.updateDashboard(it, clockHost, identity) }
+            }
         }
-        onStopOrDispose { poller.stop() }
+        onStopOrDispose {
+            observation.cancel()
+            poller.stop()
+        }
     }
 
     Column(

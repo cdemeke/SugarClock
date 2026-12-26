@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -416,6 +417,118 @@ class LocalNetworkAndCoordinatorTests {
             poller.stop()
             model.suspend()
         }
+    }
+
+    @Test fun heartbeatRevalidatesCachedFrameImmediatelyAndReadsNewRevision() = runTest {
+        val host = "192.0.2.1"
+        val identity = "88572117790C"
+        val fixture = generateSequence(java.io.File(".").absoluteFile) { it.parentFile }
+            .map { java.io.File(it, "protocol/fixtures/companion-status.json") }.first { it.isFile }.readText()
+            .replace("56:34:12:EF:CD:AB", "0c:79:17:21:57:88")
+        var fullFrames = 0
+        val http = StubLocalHTTP { req ->
+            // The heartbeat snapshots the old reading at 20s. Pixels stay identical.
+            val changed = testScheduler.currentTime >= 20_010
+            val revision = if (changed) "00000002" else "00000001"
+            val path = java.net.URL(req.url).path
+            if (testScheduler.currentTime > 0 || path == "/api/display/frame") delay(20)
+            val body = when (path) {
+                "/api/display/frame" -> {
+                    val headers = mapOf("x-device-id" to identity, "etag" to "v1", "x-r" to revision)
+                    if (req.headers["If-None-Match"] == "v1") {
+                        return@StubLocalHTTP LocalHttpResponse(304, byteArrayOf(), headers)
+                    }
+                    fullFrames++
+                    return@StubLocalHTTP LocalHttpResponse(200, ByteArray(768), headers)
+                }
+                "/api/debug" -> """{"mac":"0c:79:17:21:57:88"}"""
+                "/api/config" -> """{"brightness":77,"configuration_saved":true}"""
+                "/api/status" -> fixture.replace("\"v\": 1", "\"v\": 1, \"reading_revision\": \"$revision\"")
+                    .replace("112", if (changed) "145" else "112")
+                else -> "{}"
+            }
+            LocalHttpResponse(200, body.toByteArray())
+        }
+        val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf(host) })
+        val model = ClockCoordinator(StubConnectionTransport(), localNetwork = network,
+            scope = backgroundScope, nowMs = { testScheduler.currentTime })
+        model.addLocalClock(network.probe(host)!!)
+        model.resume()
+        val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime }, model)
+        backgroundScope.launch { model.state.collect { poller.updateDashboard(it, host, identity) } }
+        testScheduler.advanceTimeBy(20_010)
+        assertFalse(model.state.value.needsSetup)
+        assertTrue(model.state.value.checkingConnection)
+        assertTrue(poller.state.value.live)
+        testScheduler.advanceTimeBy(51)
+        assertEquals(145, model.state.value.status["glucose"])
+        testScheduler.advanceTimeBy(500)
+        assertTrue(poller.state.value.live)
+        assertEquals(1, fullFrames)
+        model.suspend()
+        testScheduler.runCurrent()
+        assertFalse(poller.state.value.hasFrame)
+    }
+
+    @Test fun heartbeatRetentionIsBoundedAndRequiresTheSameVerifiedClock() = runTest {
+        val host = "192.0.2.1"
+        val identity = "88572117790C"
+        val ready = ClockState(sessionReady = true, activeLink = ClockLink.LocalNetwork(host),
+            selected = SavedClock(identity, "device", "Office"))
+        val checking = ready.copy(busy = true, checkingConnection = true)
+        var mac = "0c:79:17:21:57:88"
+        val http = StubLocalHTTP { req ->
+            when {
+                req.url.endsWith("/api/debug") -> LocalHttpResponse(200, """{"mac":"$mac"}""".toByteArray())
+                req.headers["If-None-Match"] == "v1" -> LocalHttpResponse(304, byteArrayOf())
+                else -> LocalHttpResponse(200, ByteArray(768), mapOf("etag" to "v1"))
+            }
+        }
+        val poller = LiveDisplayPoller(backgroundScope, http)
+        fun update(state: ClockState) {
+            poller.updateDashboard(state, host, identity)
+            testScheduler.runCurrent()
+        }
+        update(ready)
+        update(checking)
+        testScheduler.advanceTimeBy(349)
+        assertTrue(poller.state.value.live)
+        update(checking)
+        testScheduler.advanceTimeBy(2)
+        assertFalse(poller.state.value.live)
+        assertEquals(2, http.requests.size)
+        mac = "00:00:00:00:00:01"
+        update(ready)
+        assertEquals("v1", http.requests[2].headers["If-None-Match"])
+        assertFalse(poller.state.value.hasFrame)
+
+        mac = "0c:79:17:21:57:88"
+        val blockedStates = listOf(
+            ready.copy(busy = true),
+            checking.copy(settingsUpdatePhase = SettingsUpdatePhase.WAITING),
+            checking.copy(updateMonitorActive = true),
+            checking.copy(foreground = false),
+            checking.copy(sessionReady = false),
+            checking.copy(activeLink = ClockLink.Bluetooth),
+            checking.copy(activeLink = ClockLink.LocalNetwork("192.0.2.2")),
+            checking.copy(selected = SavedClock("ABCDEF123456", "other", "Kitchen")),
+        )
+        for (blocked in blockedStates) {
+            poller.stop()
+            update(ready)
+            update(checking)
+            assertTrue(poller.state.value.live)
+            update(blocked)
+            assertFalse(poller.state.value.live)
+            if (!blocked.foreground || !blocked.sessionReady || blocked.activeLink != ready.activeLink ||
+                blocked.selected != ready.selected) assertFalse(poller.state.value.hasFrame)
+            val count = http.requests.size
+            testScheduler.advanceTimeBy(500)
+            assertEquals(count, http.requests.size)
+            update(ready)
+            assertNull(http.requests[count].headers["If-None-Match"])
+        }
+        poller.stop()
     }
 
     @Test
