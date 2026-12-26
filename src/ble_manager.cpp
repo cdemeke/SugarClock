@@ -363,6 +363,7 @@ void ble_release_network() {
  networkReleasedAt=millis();networkLease=false;
 }
 void ble_cancel_network_wait() {networkWaitingSince=0;}
+bool ble_network_is_waiting() {return networkWaitingSince;}
 bool ble_network_is_busy() {return networkLease;}
 bool ble_network_batch_window() {
  return suspended && !enabled && !networkLease && millis()-networkReleasedAt<1500;

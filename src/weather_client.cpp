@@ -28,6 +28,7 @@ static std::atomic<unsigned> refresh_wanted{0},city_version{0}; // 0: no refresh
 static std::atomic<unsigned long> settings_changed_ms{0};
 static unsigned refresh_done=0,worker_city=0;
 static unsigned long last_refresh_ms=0,held_poll_ms=0;
+static bool others_waiting=false;
 
 WeatherSnapshot weather_snapshot() {
     portENTER_CRITICAL(&weather_mux);auto snapshot=published;portEXIT_CRITICAL(&weather_mux);
@@ -255,10 +256,11 @@ void weather_loop() {
     const unsigned refresh=refresh_wanted,city=city_version;
     // A refresh makes the regular poll due for this pass only. If it cannot start,
     // as when a phone has just connected, the next pass restores the schedule and
-    // checks everything again.
-    if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;ble_cancel_network_wait();}
+    // checks everything again. A wait that was already running must keep its start
+    // time, or repeated refusals could hold that request off forever.
+    if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;if(!others_waiting) ble_cancel_network_wait();}
     const bool refresh_due=refresh && refresh!=refresh_done && refresh_may_start();
-    if(refresh_due) {held_poll_ms=last_poll_ms;last_poll_ms=0;}
+    if(refresh_due) {held_poll_ms=last_poll_ms;last_poll_ms=0;others_waiting=ble_network_is_waiting();}
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         // Repeat a web test whose city changed while it ran.

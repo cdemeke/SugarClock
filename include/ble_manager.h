@@ -14,6 +14,8 @@ void ble_release_network();
 // Main-loop only: a caller refused the network is not going to keep asking, so
 // its wait must not count towards overriding a busy phone later.
 void ble_cancel_network_wait();
+// Main-loop only: some caller has asked for the network and not had it yet.
+bool ble_network_is_waiting();
 bool ble_network_is_busy();
 // Main-loop only: reuse an existing pause before Bluetooth resumes.
 bool ble_network_batch_window();

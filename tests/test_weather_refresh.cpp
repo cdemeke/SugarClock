@@ -85,6 +85,7 @@ bool ble_acquire_network() {
 void ble_release_network() {phone::ble_release_network();}
 bool ble_network_is_busy() {return phone::ble_network_is_busy();}
 void ble_cancel_network_wait() {phone::ble_cancel_network_wait();}
+bool ble_network_is_waiting() {return phone::ble_network_is_waiting();}
 
 // One background request runs at a time; it finishes after its service replies.
 void (*task)(void*)=nullptr;
@@ -379,6 +380,34 @@ void test_refused_try_leaves_bluetooth_alone() {
     run(36);assert(phone::drops==1 && glucose::latest<=45050);
     phone::responsePending=false;phone::mutex=nullptr;
 }
+// A phone stays busy, but drops and returns every 20 s just as a refresh starts.
+// Seconds until `started` despite that, or 100 if the refusals hold it off.
+template<class Started> double through_refusals(Started started) {
+    phone::mutex=&phone::connected;phone::responsePending=true;
+    const unsigned long asked=now;
+    unsigned refusals=0;
+    for(int i=1;!started() && now-asked<100000;++i) {
+        if(i%400==0) {phone::connected=false;connectOnAcquire=true;weather_loop();refusals+=!connectOnAcquire;}
+        step();
+    }
+    phone::responsePending=false;phone::mutex=nullptr;
+    assert(refusals>=2);
+    return (now-asked)/1000.0;
+}
+void test_refused_tries_keep_an_earlier_wait() {
+    // An overdue regular poll still gets its turn after 45 seconds.
+    begin(15,1,false);phone::appOpen=true;run(15);assert(phone::connected);
+    city("Paris,FR");run(3);
+    last_poll_ms=now-15*60000UL;
+    const double weather=through_refusals([] {return fetch_running.load();});
+    // So does a glucose test.
+    begin(180);phone::appOpen=true;run(15);assert(phone::connected);
+    city("Paris,FR");run(3);
+    glucose::force_requested=true;
+    const double sugar=through_refusals([] {return glucose::fetch_running.load();});
+    printf("Busy phone, repeated refusals: weather %.2f s, glucose %.2f s\n",weather,sugar);
+    assert(weather>=44.9 && weather<=45.2 && sugar>=44.9 && sugar<=45.2);
+}
 void test_libre_without_network_time() {
     // Libre cannot use its turn yet, so weather must not wait for it.
     begin(180,3);glucose::networkTime=false;glucose::last_poll_ms=0;
@@ -421,7 +450,7 @@ void test_glucose_goes_first() {
 int main() {
     test_city_change();test_other_changes();test_units();test_change_during_a_request();
     test_many_changes();test_failure_and_rejected_save();test_offline_paused_and_restart();
-    test_refused_try_leaves_bluetooth_alone();
+    test_refused_try_leaves_bluetooth_alone();test_refused_tries_keep_an_earlier_wait();
     test_short_dexcom_fallback();test_libre_without_network_time();test_phone_reconnects_during_acquisition();
     test_phone_keeps_its_connection();test_glucose_goes_first();
 }

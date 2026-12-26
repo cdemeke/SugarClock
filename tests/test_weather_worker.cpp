@@ -9,6 +9,7 @@
 bool ble_is_connected() {return false;}
 bool ble_network_is_busy() {return false;}
 void ble_cancel_network_wait() {}
+bool ble_network_is_waiting() {return false;}
 bool http_request_due_within(uint32_t) {return false;}
 using std::max;
 using portMUX_TYPE=int;
