@@ -50,8 +50,7 @@ static String color_to_hex(uint32_t c) {
     return String(buf);
 }
 
-// GET /api/status
-static void handle_status(AsyncWebServerRequest* request) {
+static void handle_public_status(AsyncWebServerRequest* request) {
     JsonDocument doc;
 
     const GlucoseReading& r = http_get_reading();
@@ -142,6 +141,31 @@ static void handle_status(AsyncWebServerRequest* request) {
     String output;
     serializeJson(doc, output);
     request->send(200, "application/json", output);
+}
+
+// GET /api/status
+static void handle_status(AsyncWebServerRequest* request) {
+    const auto* view = request->getParam("view");
+    if (!view || view->value() != "settings") {
+        handle_public_status(request);
+        return;
+    }
+
+    // The settings poll only needs these three live values. State names
+    // are fixed engine identifiers, never user-supplied text.
+    char body[80];
+    const int length = snprintf(body, sizeof(body),
+        R"({"state":"%s","locked":%s,"weather":%s})",
+        engine_state_name(engine_get_state()),
+        engine_low_glucose_lock_active() ? "true" : "false",
+        weather_has_data() ? "true" : "false");
+    if (length < 0 || size_t(length) >= sizeof(body)) {
+        request->send(503, "application/json", "{}");
+        return;
+    }
+    auto* response = request->beginResponse(200, "application/json", body);
+    response->addHeader("Cache-Control", "no-store");
+    request->send(response);
 }
 
 static void add_libre_people(JsonDocument& doc) {

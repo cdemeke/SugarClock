@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const page = fs.readFileSync(__dirname + '/../data/www/index.html', 'utf8');
+const statusUrl = '/api/status?view=settings';
 const controls = page.slice(page.indexOf('// Display prev/next controls'), page.indexOf('// Mock weather animation trigger'));
 const reply = (data, ok = true) => ({ ok, json: async () => data });
 const flush = () => new Promise(setImmediate);
@@ -25,7 +26,7 @@ function boot(status, { tab = 'display', hidden = false, legacy = false } = {}) 
     clearTimeout(fn) { timers.delete(fn); },
     fetch(url, options = {}) {
       calls.push({ url, ...options });
-      return url === '/api/status' ? status(options.signal) : ctx.navigation;
+      return url === statusUrl ? status(options.signal) : ctx.navigation;
     },
   });
   vm.runInContext(controls, ctx);
@@ -67,13 +68,35 @@ test('initial read is forced, then only visible Display and Weather poll', async
   assert.equal(timers.size, 0);
 });
 
+test('switching tabs accepts compact and older full status in one read each', async () => {
+  const responses = [
+    { state: 'GLUCOSE', locked: true, weather: false },
+    { state: 'AMBIENT_CREATURE', locked: false, weather: true },
+    { state: 'GLUCOSE', glucose_display_locked: true, weather_temp: 0 },
+    { state: 'TIME', glucose_display_locked: false },
+  ];
+  const { ctx, calls, nodes, weather, advance } = boot(() => reply(responses.shift()));
+  for (const [i, mode] of ['Blood sugar (locked)', 'Pixel Companion', 'Blood sugar (locked)', 'TIME'].entries()) {
+    if (i) {
+      ctx.activeTab = i % 2 ? 'weather' : 'display';
+      await ctx.updateCurrentMode();
+    }
+    await advance(100);
+    assert.equal(calls.length, i + 1);
+    assert.equal(calls[i].url, statusUrl);
+    assert.equal(nodes['current-mode'].textContent, mode);
+    for (const button of ['prev', 'next']) assert.equal(nodes['display-' + button + '-btn'].disabled, i % 2 === 0);
+  }
+  assert.deepEqual(weather, [false, true, true, false]);
+});
+
 test('a slow initial read covers tab entry and the first tick without queuing another read', async () => {
   let finish;
   const { ctx, calls, advance, nodes, timers } = boot(() => new Promise(resolve => { finish = resolve; }));
   ctx.updateCurrentMode();
   await advance(4000);
   assert.equal(calls.length, 1);
-  finish(reply({ state: 'TIME' }));
+  finish(reply({ state: 'TIME', locked: false, weather: true }));
   await advance(1999);
   assert.equal(nodes['current-mode'].textContent, 'TIME');
   assert.equal(timers.size, 0);
@@ -107,18 +130,21 @@ for (const body of [false, true]) {
 
 test('failed reads keep the lock and weather until a valid response', async () => {
   const responses = [
-    reply({ state: 'GLUCOSE', glucose_display_locked: true }),
+    reply({ state: 'GLUCOSE', locked: true, weather: false }),
     () => Promise.reject(Error('dropped')),
     reply({ state: 'TIME' }, false),
     { ok: true, json: async () => { throw SyntaxError(); } },
     reply({}),
+    reply({ state: 'TIME', locked: false }),
+    reply({ state: 'TIME', locked: 'false', weather: true }),
+    reply({ state: 'TIME', weather: true }),
     reply({ state: 'TIME', glucose_display_locked: false, weather_temp: 1 }),
   ];
   const { nodes, weather, advance, timers } = boot(() => {
     const next = responses.shift();
     return typeof next === 'function' ? next() : next;
   });
-  await advance(12000);
+  await advance(21000);
   assert.equal(nodes['display-prev-btn'].disabled, true);
   assert.deepEqual(weather, [false]);
   await advance(3000);
@@ -133,13 +159,13 @@ test('slow status cannot undo navigation or a lock response, even without abort 
     const { ctx, nodes, calls, weather, advance } = boot(() => new Promise(resolve => { finish = resolve; }), { legacy });
     for (const direction of ['next', 'prev']) {
       await advance(legacy ? 60000 : 3000);
-      assert.equal(calls.filter(c => c.url === '/api/status').length, weather.length + 1);
+      assert.equal(calls.filter(c => c.url === statusUrl).length, weather.length + 1);
       const locked = direction === 'prev';
       ctx.navigation = reply({ mode: 'TIME', locked, error: 'Locked' }, !locked);
       await ctx.displayControl(direction);
       assert.equal(calls.at(-1).url, '/api/display/' + direction);
       assert.equal(calls.at(-1).method, 'POST');
-      finish(reply({ state: 'STALE', glucose_display_locked: !locked }));
+      finish(reply({ state: 'STALE', locked: !locked, weather: false }));
       await flush();
       assert.equal(nodes['current-mode'].textContent, locked ? 'Blood sugar (locked)' : 'TIME');
       assert.equal(nodes['display-next-btn'].disabled, locked);

@@ -9,6 +9,18 @@
 using String=std::string;
 struct AsyncWebServerRequest {
     int code=0;String body;
+    String view, cache;
+    const AsyncWebServerRequest* getParam(const char* name) const {
+        assert(!strcmp(name, "view"));
+        return view.empty() ? nullptr : this;
+    }
+    const String& value() const {return view;}
+    AsyncWebServerRequest* beginResponse(int status, const char* type, const char* output) {
+        assert(!strcmp(type, "application/json"));
+        code=status;body=output;return this;
+    }
+    void addHeader(const String& name, const String& value) {assert(name=="Cache-Control");cache=value;}
+    void send(AsyncWebServerRequest* response) {assert(response==this);}
     void send(int status,const char*,const String& output) {code=status;body=output;}
 };
 AppConfig config{};
@@ -30,8 +42,48 @@ void ota_get_status(OtaStatusSnapshot& snapshot) {
     if(completeDuringSnapshot) pending=false;
 }
 const char* ota_state_name(OtaState) {return "idle";}
+const char* mode = "GLUCOSE";
+bool locked = false, haveWeather = false;
+int engine_get_state() {return 0;}
+const char* engine_state_name(int) {return mode;}
+bool engine_low_glucose_lock_active() {return locked;}
+bool weather_has_data() {return haveWeather;}
+void handle_public_status(AsyncWebServerRequest* request) {request->send(200,"application/json","public");}
 #include "http_evidence.inc"
+
+static void test_settings_status() {
+    AsyncWebServerRequest request;
+    for (auto view : {"", "Settings", "settings-v2", "1"}) {
+        request.view = view;
+        handle_status(&request);
+        assert(request.body == "public");
+    }
+    request.view = "settings";
+    for (auto state : {"GLUCOSE", "TIME", "WEATHER", "AMBIENT_CREATURE", "CONNECTION_INFO"}) {
+        mode = state;
+        for (bool low : {false, true}) {
+            for (bool available : {false, true}) {
+                locked = low;
+                haveWeather = available;
+                handle_status(&request);
+                assert(request.code == 200 && request.cache == "no-store");
+                JsonDocument doc;
+                assert(!deserializeJson(doc, request.body));
+                assert(doc.size() == 3 && doc["state"] == state);
+                assert(doc["locked"].is<bool>() && doc["locked"] == low);
+                assert(doc["weather"].is<bool>() && doc["weather"] == available);
+            }
+        }
+    }
+    const String oversized(80, 'X');
+    mode = oversized.c_str();
+    handle_status(&request);
+    assert(request.code == 503 && request.body == "{}");
+    mode = "GLUCOSE";
+}
+
 int main() {
+    test_settings_status();
     config.brightness=120;
     for(bool saved:{false,true}) {
         durable=saved;AsyncWebServerRequest request;handle_get_config(&request);

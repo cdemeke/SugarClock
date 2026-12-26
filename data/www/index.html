@@ -1941,11 +1941,14 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const timeout = controller && setTimeout(() => controller.abort(), 5000);
             modeRequest = { displayChanged: false };
             try {
-                const r = await fetch('/api/status', controller ? { signal: controller.signal } : {});
+                const r = await fetch('/api/status?view=settings', controller ? { signal: controller.signal } : {});
                 const d = await r.json();
                 if (!r.ok || (controller && controller.signal.aborted) || typeof d.state !== 'string') return;
-                if (!modeRequest.displayChanged) updateDisplayControls(d.state, d.glucose_display_locked);
-                weatherHasData = d.weather_temp !== undefined;
+                // Older firmware ignores the query and returns full status in the same read.
+                const compact = !('glucose_display_locked' in d) && ('locked' in d || 'weather' in d);
+                if (compact && (typeof d.locked !== 'boolean' || typeof d.weather !== 'boolean')) return;
+                if (!modeRequest.displayChanged) updateDisplayControls(d.state, compact ? d.locked : d.glucose_display_locked);
+                weatherHasData = compact ? d.weather : d.weather_temp !== undefined;
                 updateWeatherKeyState();
             } catch (e) {
                 // Keep the last good state until the next visible poll.
