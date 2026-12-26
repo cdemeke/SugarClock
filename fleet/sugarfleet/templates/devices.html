@@ -24,20 +24,35 @@
 <p class="hint"><span data-i18n="Counts represent installations, not unique people. An erased clock can acquire a new installation ID.">Counts represent installations, not unique people. An erased clock can acquire a new installation ID.</span></p>
 {% endblock %}
 {% block scripts %}<script>
-const deviceSearch=document.querySelector('#device-search');
-function filterDevices(){const query=deviceSearch.value.trim().toLowerCase();document.querySelectorAll('[data-search]').forEach(row=>row.hidden=!row.dataset.search.includes(query));}
-deviceSearch.addEventListener('input',filterDevices);
-// The overview links here with ?q= for free-text search (e.g. firmware version)
-// or ?location= for exact location matching.
-const params=new URLSearchParams(location.search);
-const initialLocation=params.get('location');
-const initialQuery=params.get('q');
-if(initialLocation){
-  deviceSearch.value=initialLocation;
-  const target=initialLocation.trim().toLowerCase();
-  document.querySelectorAll('[data-location]').forEach(row=>row.hidden=(row.dataset.location||'').toLowerCase()!==target);
-} else if(initialQuery){
-  deviceSearch.value=initialQuery;
-  filterDevices();
+const deviceSearch = document.getElementById('device-search');
+// The server renders a fixed set of rows. Only this filter changes their visibility.
+const devices = [];
+const deviceBody = document.getElementById('devices-table').tBodies[0];
+for (let row = deviceBody.firstElementChild; row; row = row.nextElementSibling) {
+  const search = row.getAttribute('data-search');
+  if (search !== null) devices.push({row, search, hidden: row.hidden});
+}
+
+function filterDevices(exactLocation = null) {
+  const query = (exactLocation || deviceSearch.value).trim().toLowerCase();
+  for (const device of devices) {
+    const hidden = exactLocation
+      ? device.row.dataset.location.toLowerCase() !== query
+      : !device.search.includes(query);
+    if (device.hidden !== hidden) {
+      device.row.hidden = hidden;
+      device.hidden = hidden;
+    }
+  }
+}
+deviceSearch.addEventListener('input', () => filterDevices());
+
+// Only the initial overview location link is exact. Edits always use free text.
+const params = new URLSearchParams(location.search);
+const initialLocation = params.get('location');
+const initialQuery = initialLocation || params.get('q');
+if (initialQuery) {
+  deviceSearch.value = initialQuery;
+  filterDevices(initialLocation);
 }
 </script>{% endblock %}
