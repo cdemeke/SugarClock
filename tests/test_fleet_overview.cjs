@@ -12,9 +12,11 @@ class Element {
     this.attributes = {};
     this.style = {};
     this.listeners = {};
+    this.focusCalls = 0;
     const classes = new Set();
     this.classList = {add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name)};
   }
+  focus() { this.focusCalls++; }
   append(...children) { this.children.push(...children); }
   removeChild(child) {
     const index = this.children.indexOf(child);
@@ -214,7 +216,10 @@ test('UTC rollover, refresh and range changes replace the window used for select
   const [oldSvg] = history.all('svg');
   now += 1000;
   oldSvg.listeners.keydown({key: 'ArrowRight', preventDefault() {}});
-  assert.notEqual(history.all('svg')[0], oldSvg);
+  const [replacement] = history.all('svg');
+  assert.notEqual(replacement, oldSvg);
+  assert.equal(replacement.focusCalls, 1);
+  assert.equal(oldSvg.focusCalls, 0);
   assert.match(panel.textContent, /Today.*No snapshot/);
   assert.equal(byClass(history, 'circle', 'selected').length, 0);
   app.respond(payload({daily: [{day: '2026-12-31', active_30d: 6}, {day: '2027-01-01', active_30d: 9}]}));
