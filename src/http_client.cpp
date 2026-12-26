@@ -52,8 +52,13 @@ static std::atomic<unsigned long> fetch_generation{0};
 unsigned long http_fetch_generation() {return fetch_generation;}
 bool http_is_fetching() {return fetch_running;}
 bool http_dexcom_due_within(uint32_t milliseconds) {
- if(!config_snapshot().glucose_enabled || fetch_running || http_paused || polling_source!=1 || !dexcom_schedule.scheduled) return false;
- return dexcom_schedule.ready(millis()) || dexcom_schedule.deadline-millis()<=milliseconds;
+ if(fetch_running || http_paused || polling_source!=1 || !dexcom_schedule.scheduled) return false;
+ {
+  ConfigGuard guard;
+  if(!config_get().glucose_enabled) return false;
+ }
+ const uint32_t now=millis();
+ return dexcom_schedule.ready(now) || dexcom_schedule.deadline-now<=milliseconds;
 }
 
 
