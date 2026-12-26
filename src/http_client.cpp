@@ -24,6 +24,7 @@
 #define DEXCOM_GLUCOSE_PATH "/Publisher/ReadPublisherLatestGlucoseValues"
 #define DEXCOM_NULL_SESSION "00000000-0000-0000-0000-000000000000"
 #define DEXCOM_SESSION_LIFETIME_MS (3600000UL) // re-auth every hour
+#define DEXCOM_LOGIN_RETRY_MS (900000UL) // after a failed re-auth, while the old session works
 
 static GlucoseReading current_reading;
 static int failure_count = 0;
@@ -208,11 +209,20 @@ static bool dexcom_fetch_glucose() {
     AppConfig cfg = config_snapshot();
 
     // Check if session needs refresh
+    bool old_session = false;
     if (strlen(dexcom_session_id) == 0 ||
         (millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS)) {
         if (!dexcom_login()) {
-            failure_count++;
-            return false;
+            // The hourly login is a precaution: the session we have may still work.
+            // After a settings change it belongs to the previous account. Without a
+            // connection, reads fail too: they use the same host.
+            old_session = dexcom_session_id[0] != '\0' && !configuration_changed &&
+                          last_response_code != HTTPC_ERROR_CONNECTION_REFUSED;
+            if (!old_session) {
+                failure_count++;
+                return false;
+            }
+            Serial.println("[DEXCOM] Trying the previous session");
         }
     }
 
@@ -294,6 +304,9 @@ static bool dexcom_fetch_glucose() {
             failure_count = 0;
             ever_received = true;
             last_success_ms = current_reading.received_at_ms;
+            // Only a good reading postpones the next login.
+            if (old_session)
+                dexcom_session_time_ms = millis() - DEXCOM_SESSION_LIFETIME_MS + DEXCOM_LOGIN_RETRY_MS;
             Serial.printf("[DEXCOM] Glucose: %d, Trend: %s\n",
                           current_reading.glucose,
                           TREND_NAMES[current_reading.trend]);
@@ -305,8 +318,9 @@ static bool dexcom_fetch_glucose() {
         return current_reading.valid;
     }
 
-    // Session expired? Try re-login
-    if (httpCode == 500) {
+    // Session expired? Try re-login. An old session gets no second chance, so a
+    // full outage costs one extra request, not one per poll.
+    if (httpCode == 500 || old_session) {
         Serial.println("[DEXCOM] Session expired, re-authenticating");
         dexcom_session_id[0] = '\0';
     }
