@@ -43,7 +43,8 @@ class OfferedUpdateTests(unittest.TestCase):
         subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-Wno-unused-variable", "-Wno-unused-but-set-variable",
                         # GCC cannot see that the check-in's existing "HH:MM" text always fits.
-                        "-Wno-format-truncation", "-Iinclude", "-I" + str(tmp),
+                        # Older Clang does not know that flag, and would fail on it.
+                        "-Wno-format-truncation", "-Wno-unknown-warning-option", "-Iinclude", "-I" + str(tmp),
                         "-I" + str(library), "tests/test_offered_update.cpp", "src/fleet_policy.cpp",
                         "src/semver.cpp", "-o", cls.exe], cwd=ROOT, check=True)
 
