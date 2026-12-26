@@ -147,6 +147,33 @@ def expand(connection, row):
         )
 
 
+def _candidate_devices(connection, ids):
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or len(ids) > 10000
+        or any(not isinstance(i, str) for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ApiError("invalid_targets", "select unique installation IDs")
+
+    # Stay below the 999-variable limit on older SQLite builds.
+    batch_size = 900
+    for start in range(0, len(ids), batch_size):
+        batch = ids[start : start + batch_size]
+        placeholders = ",".join("?" for _ in batch)
+        try:
+            yield from connection.execute(
+                "SELECT installation_id, retired_at, blocked_at, capabilities_json, "
+                "hardware, firmware_version FROM devices "
+                f"WHERE installation_id IN ({placeholders})",
+                batch,
+            )
+        except UnicodeEncodeError:
+            # An unpaired JSON surrogate cannot match SQLite text. Treat it as missing.
+            return
+
+
 def create(connection, value, administrator):
     release_id = value.get("release_id")
     kind = value.get("kind")
@@ -192,23 +219,19 @@ def create(connection, value, administrator):
                 "SELECT * FROM rollouts WHERE id=?", (fallback["previous_stable_id"],)
             ).fetchone()
         now = now_epoch()
+        if kind == "candidate":
+            ids = value.get("installation_ids")
+            devices = _candidate_devices(connection, ids)
+        else:
+            devices = connection.execute("SELECT * FROM devices")
         eligible = [
             d
-            for d in connection.execute("SELECT * FROM devices")
+            for d in devices
             if compatible(d)
             and d["hardware"] == release["hardware"]
             and version(d["firmware_version"]) >= version(release["minimum_ota_version"])
         ]
         if kind == "candidate":
-            ids = value.get("installation_ids")
-            if (
-                not isinstance(ids, list)
-                or not ids
-                or len(ids) > 10000
-                or any(not isinstance(i, str) for i in ids)
-                or len(set(ids)) != len(ids)
-            ):
-                raise ApiError("invalid_targets", "select unique installation IDs")
             by_id = {d["installation_id"]: d for d in eligible}
             if any(i not in by_id for i in ids):
                 raise ApiError(
