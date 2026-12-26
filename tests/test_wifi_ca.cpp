@@ -69,11 +69,12 @@ bool config_save() { ++saves; return true; }
 
 std::string pem = "first";
 bool short_read = false, no_memory = true;
-int allocations = 0, sets = 0, clears = 0, enables = 0;
+int allocations = 0, reads = 0, sets = 0, clears = 0, enables = 0;
 const uint8_t* retained = nullptr;
 bool config_ca_exists() { return !pem.empty(); }
 size_t config_ca_size() { return pem.size(); }
 size_t config_ca_read(char* out, size_t capacity) {
+    ++reads;
     assert(capacity > pem.size());
     memcpy(out, pem.c_str(), pem.size() + 1);
     return pem.size() - short_read;
@@ -108,7 +109,11 @@ static void test_retry_deadline(bool boot) {
     cfg.wifi_security = 1;
     cfg.wifi_validate_ca = true;
     pem.clear();
+    WiFi.scan = -1;
     wifi_init();
+    assert(!allocations);  // No usable file at reservation time.
+    WiFi.scan = 0;
+    wifi_loop();
     // The first missing-router event can trigger a driver retry.
     now += 1000;
     on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {{WIFI_REASON_NO_AP_FOUND}});
@@ -186,9 +191,26 @@ int main(int argc, char** argv) {
     }
 
     if (scenario != "portal") strcpy(cfg.wifi_ssid, "Saved");
-    if (scenario == "boot" || scenario == "restore") {
+    const bool async_boot = scenario == "fragmented" || scenario == "early-miss";
+    if (scenario == "boot" || scenario == "restore" || async_boot) {
         cfg.wifi_security = 1;
         cfg.wifi_validate_ca = true;
+    }
+    if (async_boot) {
+        // The largest free block can change between wifi_init and the first
+        // loop pass. Only read the file after the scan, even if it changed.
+        WiFi.scan = -1;
+        no_memory = scenario == "early-miss";
+        wifi_init();
+        assert(allocations == 1 && !reads && !enables && !WiFi.joins);
+        pem.assign(4095, 'Z');
+        no_memory = !no_memory;
+        WiFi.scan = scenario == "fragmented" ? 0 : WIFI_SCAN_FAILED;
+        wifi_loop();
+        assert(allocations == (scenario == "fragmented" ? 1 : 2));
+        assert(reads == 1 && sets == 1 && !clears && !saves);
+        assert(WiFi.joins == 1 && WiFi.last == "Saved");
+        return 0;
     }
     if (scenario == "boot") {
         wifi_init();
@@ -232,6 +254,7 @@ int main(int argc, char** argv) {
 
     WiFi.scan = -1;  // trial interrupts an asynchronous scan
     wifi_init();
+    assert(allocations == (scenario == "restore" ? 1 : 0));
     p.security = 1;
     p.validate_ca = true;
     assert(wifi_trial_start(p));
@@ -242,8 +265,8 @@ int main(int argc, char** argv) {
     if (scenario == "trial") {
         assert(WiFi.joins == 1 && WiFi.last == "Saved");
     } else if (scenario == "restore") {
-        // Both the trial and the immediate restore lack memory.
-        assert(allocations == 2 && !WiFi.joins && state == WIFI_ST_RETRY_WAIT);
+        // Reservation, trial and immediate restore all lack memory.
+        assert(allocations == 3 && !WiFi.joins && state == WIFI_ST_RETRY_WAIT);
         no_memory = false;
         now += 30001;
         wifi_loop();

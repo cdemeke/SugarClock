@@ -108,6 +108,14 @@ static bool auth_mode_is_enterprise(uint8_t mode) {
     return false;
 }
 
+// The supplicant retains the pointer. Only startup and the Wi-Fi loop call
+// this, and every attempt reloads the current file into the same buffer.
+static char* enterprise_ca_buffer() {
+    static char* pem = nullptr;
+    if (!pem) pem = static_cast<char*>(malloc(MAX_CA_PEM));
+    return pem;
+}
+
 // Map an esp-idf disconnect reason onto something a user can act on. The point
 // of the split is that "no such network" and "wrong password" have completely
 // different fixes, and a single "failed" tells the user neither.
@@ -169,13 +177,11 @@ static bool enterprise_apply(const WifiTrialParams& p) {
 
     bool ca_loaded = false;
     if (p.validate_ca && config_ca_exists()) {
-        // The supplicant retains the pointer. Allocate once on the Wi-Fi loop
-        // and reload the current file into the same buffer on every attempt.
-        static char* ca_pem = nullptr;
         size_t stored = config_ca_size();
+        char* ca_pem = nullptr;
         size_t n = 0;
         if (stored > 0 && stored < MAX_CA_PEM) {
-            if (!ca_pem) ca_pem = static_cast<char*>(malloc(MAX_CA_PEM));
+            ca_pem = enterprise_ca_buffer();
             if (!ca_pem) return false;
             n = config_ca_read(ca_pem, MAX_CA_PEM);
         }
@@ -338,6 +344,14 @@ void wifi_init() {
         params_from_config(p);
         boot_connect_pending = false;
         start_attempt(p);
+    } else {
+        // The scan completes after web and BLE startup. Reserve before those
+        // allocations fragment the heap. A miss is retried at association.
+        const AppConfig& cfg = config_get();
+        if (cfg.wifi_security == 1 && cfg.wifi_validate_ca && config_ca_exists()) {
+            size_t stored = config_ca_size();
+            if (stored > 0 && stored < MAX_CA_PEM) enterprise_ca_buffer();
+        }
     }
 }
 
