@@ -30,7 +30,11 @@ let candidateRows, stableSelection;
 function checkedIds(){
  return new Set((candidateRows||[]).filter(row=>row.checkbox.checked).map(row=>row.device.installation_id));
 }
-function updateCount(){I18n.text(selectedCount, I18n.message("{0} clocks selected", [candidateList.querySelectorAll('input:checked').length]));}
+function updateCount(){
+ let count=0;
+ for(const row of candidateRows||[])if(row.checkbox.checked)count++;
+ I18n.text(selectedCount, I18n.message("{0} clocks selected", [count]));
+}
 function compareVersions(a,b){const left=a.split('.').map(Number),right=b.split('.').map(Number);for(let i=0;i<3;i++){if(left[i]!==right[i])return left[i]-right[i];}return 0;}
 function eligibleFor(device,release){
  return device.rollout_capable&&!device.blocked_at&&device.connectivity!=='retired'
@@ -58,8 +62,9 @@ function fillCandidates(){
    for(const {device,checkbox} of candidateRows){
     if(checkbox.checked&&!stableSelection.has(device.installation_id))checkbox.checked=false;
    }
-   updateCount();
   }
+  // Reused inputs may have changed without firing a change event.
+  updateCount();
   return;
  }
  const selected=stableSelection||checkedIds();

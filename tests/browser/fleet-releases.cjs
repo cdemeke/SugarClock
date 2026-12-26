@@ -140,6 +140,30 @@ test('unchanged rows survive release changes, search, synchronization and both d
   assert.equal(first.labels[0].querySelector('span').firstChild.textContent, 'Clock 3');
 });
 
+test('count reads live checks, including hidden rows, without querying the list on each click', async t => {
+  const {api, change, get, list, boxes, sync, submit} = await boot(t, [clock(1), clock(2), clock(3)]);
+  change('release-id', '1');
+  change('candidate-search', 'Clock 2');
+  const [first, second, third] = boxes();
+  const query = t.mock.method(list, 'querySelectorAll');
+  first.checked = true;
+  second.click();
+  assert.equal(get('selected-count').textContent, '2 clocks selected');
+  first.checked = false;
+  second.click();
+  assert.equal(get('selected-count').textContent, '0 clocks selected');
+  assert.equal(query.mock.callCount(), 0);
+  query.mock.restore();
+
+  third.checked = true;
+  await sync();
+  assert.equal(boxes()[2], third);
+  assert.equal(get('selected-count').textContent, '1 clocks selected');
+  first.checked = true;
+  await submit();
+  assert.deepEqual(api.posts[0].body.installation_ids, [first.value, third.value]);
+});
+
 test('intermediate exclusions never resurrect selections, even when the final rows match', async t => {
   const devices = [clock(1), clock(2, {firmware_version: '0.3.8'}), clock(3, {firmware_version: '0.3.1'}),
     clock(4), clock(5), clock(6), clock(7), clock(8)];
@@ -181,6 +205,7 @@ test('changed data refreshes labels, search, eligibility, order, empty state and
   assert.equal(list.firstChild.textContent, '<New>00000003 · v0.3.3 · offline');
   assert.equal(list.querySelector('new'), null);
   assert.deepEqual(checked(), [clock(3).installation_id, clock(2).installation_id]);
+  assert.equal(get('selected-count').textContent, '2 clocks selected');
   change('candidate-search', clock(2).installation_id);
   assert.deepEqual([...list.children].map(row => row.hidden), [true, false, true]);
   api.failPost = true;
@@ -217,6 +242,7 @@ test('stale startup responses and failed refreshes cannot overwrite a newer devi
   assert.equal(get('sync').disabled, false);
   assert.equal(get('release-id').options.length, releases.length + 1);
   assert.deepEqual(checked(), [clock(2).installation_id]);
+  assert.equal(get('selected-count').textContent, '1 clocks selected');
 });
 
 test('candidate release changes drop excluded IDs and retain eligible checks across same-size updates', async t => {
