@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -210,6 +211,75 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         )
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.get_json()["error"]["code"], "csrf_failed")
+
+    def test_picker_inventories_require_read_scope(self):
+        _, reader = self._mint(["read"])
+        _, writer = self._mint(["releases:sync"])
+        for kind in ("release", "token"):
+            url = f"/admin/api/devices?choices={kind}"
+            self.assertEqual(self.client.get(url).status_code, 401)
+            self.assertEqual(self.client.get(url, headers=self._bearer(writer)).status_code, 403)
+            self.assertEqual(self.client.get(url, headers=self._bearer(reader)).status_code, 200)
+
+        self._login_session()
+        for kind in ("release", "token"):
+            page = self.client.get(f"/admin/{kind}s")
+            self.assertIn(f"/admin/api/devices?choices={kind}", page.text)
+
+    def test_picker_inventories_match_full_rows_in_order(self):
+        self._login_session()
+        url = "/admin/api/devices"
+        now = 1_800_000_000
+        common = ("installation_id", "friendly_name", "firmware_version", "blocked_at", "connectivity")
+        release = common + ("id", "hardware", "rollout_capable")
+        with self.app.app_context(), patch("time.time", return_value=now):
+            db = get_db()
+            db.execute(
+                "UPDATE devices SET friendly_name=?, capabilities_json=? WHERE id=1",
+                ('Café 🐬 "<>&\n', '[ "fleet_rollout_v1", "fleet_rollout_v1" ]'),
+            )
+            db.execute(
+                "UPDATE devices SET channel='preview', capabilities_json=? WHERE id=2",
+                ('["other_fleet_rollout_v1"]',),
+            )
+            # Include ties, a change of order, retirement at epoch zero and blocked precedence.
+            for age, retired, blocked in (
+                (10, None, None), (600, None, None), (1800, None, None),
+                (2592000, None, None), (0, 0, 0), (0, now, now),
+            ):
+                db.execute(
+                    "UPDATE devices SET last_seen=?, retired_at=?, blocked_at=? WHERE id=1",
+                    (now - age, retired, blocked),
+                )
+                full = self.client.get(url).json["devices"]
+                self.assertEqual(self.client.get(url + "?choices=unknown").json["devices"], full)
+                for kind, fields in (("release", release), ("token", common)):
+                    response = self.client.get(url + "?choices=" + kind)
+                    expected = [{key: row[key] for key in fields} for row in full]
+                    self.assertEqual(response.json, {"devices": expected})
+                    if kind == "release":
+                        for row in response.json["devices"]:
+                            self.assertIsInstance(row["rollout_capable"], bool)
+
+            filtered = self.client.get(url + "?choices=token&channel=stable&state=blocked")
+            self.assertEqual(filtered.json["devices"], [{key: full[0][key] for key in common}])
+            db.execute("DELETE FROM devices")
+            self.assertEqual(self.client.get(url + "?choices=release").json, {"devices": []})
+
+    def test_picker_fallback_only_for_missing_sqlite_json(self):
+        self._login_session()
+        helper = "fleet.sugarfleet.admin._device_choices"
+        for kind, message in (
+            ("token", "no such function: json_object"),
+            ("release", "no such table: json_each"),
+        ):
+            url = "/admin/api/devices?choices=" + kind
+            expected = self.client.get(url).json
+            with patch(helper, side_effect=sqlite3.OperationalError(message)):
+                self.assertEqual(self.client.get(url).json, expected)
+        with patch(helper, side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                self.client.get(url)
 
     def test_read_scope_and_device_release_history(self):
         _rec, secret = self._mint(["read"], label="reader")

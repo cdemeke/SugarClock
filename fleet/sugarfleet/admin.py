@@ -1,6 +1,7 @@
 """Private administrator UI and JSON API."""
 
 import json
+import sqlite3
 import uuid
 
 from flask import (
@@ -183,12 +184,58 @@ def releases_page():
     return render_template("releases.html", releases=releases)
 
 
+def _device_choices(kind):
+    """Build picker rows in inventory order without materializing full device records."""
+    connection = get_db()
+    connection.create_function("connectivity_state", 3, connectivity_state)
+    # Token choices need neither rollout eligibility nor the device detail link.
+    columns = extra = ""
+    if kind == "release":
+        columns = ", id, hardware, capabilities_json"
+        extra = """
+            , 'id', id, 'hardware', hardware,
+            'rollout_capable', json(CASE WHEN EXISTS (
+                SELECT 1 FROM json_each(capabilities_json) WHERE value = :capability
+            ) THEN 'true' ELSE 'false' END)
+        """
+    # Only fixed SQL fragments above are interpolated. Keep the sort inside the
+    # subquery so json_group_array receives the same ordering as the full list.
+    result = connection.execute(
+        f"""
+        SELECT json_object('devices', json_group_array(json_object(
+            'installation_id', installation_id, 'friendly_name', friendly_name,
+            'firmware_version', firmware_version, 'blocked_at', blocked_at,
+            'connectivity', CASE WHEN blocked_at THEN 'blocked'
+                ELSE connectivity_state(last_seen, retired_at, :now) END
+            {extra}
+        )))
+        FROM (
+            SELECT installation_id, friendly_name, firmware_version, blocked_at,
+                   last_seen, retired_at {columns}
+            FROM devices ORDER BY last_seen DESC
+        )
+        """,
+        {"now": now_epoch(), "capability": rollouts.CAPABILITY},
+    ).fetchone()[0]
+    return current_app.response_class(result, mimetype="application/json")
+
+
 @bp.get("/api/devices")
 @admin_required
 @scope_required("read")
 def api_devices():
     state = request.args.get("state")
     channel = request.args.get("channel")
+    choices = request.args.get("choices")
+    compact = choices in ("release", "token")
+    if compact and not state and not channel:
+        try:
+            return _device_choices(choices)
+        except sqlite3.OperationalError as error:
+            # SQLite can be built without JSON support. Keep other errors visible.
+            if not str(error).startswith(("no such function: json", "no such table: json_each")):
+                raise
+
     devices = [
         _device_json(row)
         for row in get_db().execute("SELECT * FROM devices ORDER BY last_seen DESC")
@@ -197,6 +244,11 @@ def api_devices():
         devices = [device for device in devices if device["connectivity"] == state]
     if channel:
         devices = [device for device in devices if device["channel"] == channel]
+    if compact:
+        fields = ("installation_id", "friendly_name", "firmware_version", "blocked_at", "connectivity")
+        if choices == "release":
+            fields += ("id", "hardware", "rollout_capable")
+        devices = [{key: device[key] for key in fields} for device in devices]
     return {"devices": devices}
 
 
