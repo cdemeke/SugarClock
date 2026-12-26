@@ -1337,11 +1337,12 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTFail("Session did not settle")
     }
     private func fixture(server:FakeClockServer,hosts:[String]=["192.168.1.10","192.168.1.81","192.168.1.99"],
-                         clock:SavedClock?=nil,includeNetwork:Bool=true)->(ClockModel,SessionTransport,UserDefaults,UUID) {
+                         clock:SavedClock?=nil,includeNetwork:Bool=true,probeHTTP:LocalHTTP?=nil,
+                         minimumSweepInterval:TimeInterval=0)->(ClockModel,SessionTransport,UserDefaults,UUID) {
         let radio=SessionTransport(),id=clock?.peripheral ?? UUID()
         radio.identity=clock?.id ?? office
         let defaults=UserDefaults(suiteName:"SugarClockTests."+UUID().uuidString)!
-        let network=LocalClockNetwork(http:server,probeHTTP:server,hosts:{hosts},minimumSweepInterval:0)
+        let network=LocalClockNetwork(http:server,probeHTTP:probeHTTP ?? server,hosts:{hosts},minimumSweepInterval:minimumSweepInterval)
         let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:0,
                              localSettingsStore:MemoryLocalSettingsStore(),localNetwork:includeNetwork ? network:nil)
         model.localWatchInterval=5_000_000
@@ -1626,6 +1627,135 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertFalse(model.updateMessage.contains("timed out"))
         XCTAssertFalse(model.sessionReady);XCTAssertFalse(model.reconnecting)
         XCTAssertTrue(model.canChooseAnotherClock)
+    }
+    @MainActor private final class HeldProbe:LocalHTTP {
+        let server:FakeClockServer
+        let host:String
+        var waiting:CheckedContinuation<Void,Never>?
+        init(_ server:FakeClockServer,host:String) {self.server=server;self.host=host}
+        func send(_ request:URLRequest) async throws -> (Data,Int) {
+            if request.url?.host==host {
+                // Return an already received identity even if cancelled meanwhile.
+                let reply=try? await server.send(request)
+                if reply==nil || request.url?.path=="/api/debug" {
+                    await withCheckedContinuation {waiting=$0}
+                }
+                guard let reply else {throw URLError(.timedOut)}
+                return reply
+            }
+            return try await server.send(request)
+        }
+        func release() {waiting?.resume();waiting=nil}
+    }
+    func testDualRecoveryIsReadyBeforeSweepFinishesAndReconnectsDirectly() async throws {
+        let server=officeServer(),slow=HeldProbe(server,host:"192.168.1.99")
+        let saved=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.168.1.50")
+        server.place(.init(mac:"88:57:21:17:79:0C"),at:saved.host!)
+        let (model,radio,defaults,id)=fixture(server:server,clock:saved,probeHTTP:slow,minimumSweepInterval:30)
+        model.localWatchInterval=60_000_000_000
+        radio.holdConnection=true
+        let opening=Task {await model.connect(id)}
+        await settle {slow.waiting != nil && model.sessionReady}
+        XCTAssertTrue(model.localNetwork?.searching==true)
+        XCTAssertEqual(model.activeLink,.localNetwork("192.168.1.81"))
+        XCTAssertEqual(model.settings["brightness"] as? Int,40)
+        XCTAssertEqual(model.status["glucose"] as? Int,112)
+        XCTAssertNil(radio.waiting)
+        slow.release()
+        await settle {model.localNetwork?.searched==true}
+        model.suspend();await opening.value
+        let stored=try JSONDecoder().decode([SavedClock].self,from:XCTUnwrap(defaults.data(forKey:"clocks.v1")))
+        XCTAssertEqual(stored.first?.host,"192.168.1.81")
+        let attempts=radio.attempts
+        model.resume()
+        await settle {model.sessionReady}
+        XCTAssertEqual(radio.attempts,attempts)
+        model.suspend()
+    }
+    func testDualRecoveryRejectsReassignedProbeAndRetriesDroppedGreetingWithoutRescanning() async {
+        let probes=officeServer(),server=officeServer()
+        let saved=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.168.1.50")
+        let (model,radio,defaults,id)=fixture(server:server,clock:saved,probeHTTP:probes,minimumSweepInterval:30)
+        radio.holdConnection=true
+        server.place(.init(mac:"88:57:21:17:79:0C"),at:"192.168.1.81")
+        let opening=Task {await model.connect(id)}
+        let debug="GET 192.168.1.81/api/debug"
+        await settle {server.requests.contains(debug) && model.localNetwork?.searched==true}
+        XCTAssertFalse(server.requests.contains("GET 192.168.1.81/api/config"))
+        server.offline=true
+        let before=server.requests.count
+        await settle {server.requests.dropFirst(before).contains(debug)}
+        XCTAssertEqual(model.clocks.first?.host,saved.host)
+        XCTAssertEqual(model.selected?.host,saved.host)
+        XCTAssertNil(defaults.data(forKey:"clocks.v1"))
+        XCTAssertFalse(model.sessionReady)
+        server.place(.init(mac:FakeClockServer.officeMAC),at:"192.168.1.81")
+        server.offline=false
+        await settle {model.sessionReady}
+        XCTAssertEqual(model.clocks.first?.host,"192.168.1.81")
+        XCTAssertEqual(probes.requests.filter {$0==debug}.count,1)
+        XCTAssertFalse(server.requests.contains {$0.hasPrefix("POST")})
+        model.suspend();await opening.value
+    }
+    func testDualRecoveryDoesNotCommitAnAddressAfterOnlyHello() async {
+        let server=officeServer()
+        server.mutateClock(at:"192.168.1.81") {$0.failConfigRead=true}
+        let (model,radio,defaults,id)=fixture(server:server,minimumSweepInterval:30)
+        radio.holdConnection=true
+        let opening=Task {await model.connect(id)}
+        await settle {server.requests.filter {$0=="GET 192.168.1.81/api/config"}.count>=2}
+        XCTAssertNil(model.clocks.first?.host)
+        XCTAssertNil(defaults.data(forKey:"clocks.v1"))
+        XCTAssertFalse(model.sessionReady)
+        server.mutateClock(at:"192.168.1.81") {$0.failConfigRead=false}
+        await settle {model.sessionReady}
+        XCTAssertEqual(model.clocks.first?.host,"192.168.1.81")
+        model.suspend();await opening.value
+    }
+    func testDualRecoveryIgnoresLateIdentityAfterSuspendOrSwitch() async {
+        for switching in [false,true] {
+            let server=officeServer(),held=HeldProbe(server,host:"192.168.1.81")
+            let (model,radio,_,id)=fixture(server:server,probeHTTP:held,minimumSweepInterval:30)
+            radio.holdConnection=true
+            let opening=Task {await model.connect(id)}
+            await settle {held.waiting != nil && radio.waiting != nil}
+            if switching {
+                let second=SavedClock(id:"kitchen",peripheral:UUID(),nickname:"Kitchen")
+                model.clocks.append(second)
+                radio.holdConnection=false;radio.identity=second.id
+                await model.connect(second.peripheral)
+            } else {model.suspend()}
+            held.release();await opening.value
+            await settle {model.localNetwork?.searching==false}
+            XCTAssertNil(model.clocks.first?.host)
+            XCTAssertEqual(model.selected?.id,switching ? "kitchen":office)
+            XCTAssertEqual(model.activeLink,switching ? .bluetooth:nil)
+            XCTAssertEqual(model.sessionReady,switching)
+            XCTAssertEqual(server.requests.filter {$0=="GET 192.168.1.81/api/debug"}.count,1)
+            model.suspend()
+        }
+    }
+    func testDualRecoveryBluetoothWinsAndLateMatchOnlyUpgradesAnIdleSession() async {
+        for busy in [false,true] {
+            let server=officeServer(),held=HeldProbe(server,host:"192.168.1.81")
+            let (model,_,_,id)=fixture(server:server,probeHTTP:held,minimumSweepInterval:30)
+            await model.connect(id)
+            await settle {held.waiting != nil}
+            XCTAssertEqual(model.activeLink,.bluetooth)
+            if busy {
+                await model.perform {
+                    held.release()
+                    await self.settle {server.requests.filter {$0=="GET 192.168.1.81/api/debug"}.count>=3}
+                    XCTAssertTrue(model.sessionReady)
+                    XCTAssertEqual(model.activeLink,.bluetooth)
+                    XCTAssertNil(model.clocks.first?.host)
+                }
+            } else {
+                held.release()
+                await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
+            }
+            model.suspend()
+        }
     }
     func testClockThatMovedAddressIsFoundAgainByIdentity() async {
         let server=officeServer()

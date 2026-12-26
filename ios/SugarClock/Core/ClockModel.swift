@@ -187,7 +187,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var availability:[String:ClockAvailability]=[:]
     private var lastAvailabilitySweep:Date?
     var availabilitySweepInterval:TimeInterval=120
-    /// Clocks found on Wi-Fi that are being added, keyed by synthetic peripheral ID.
+    /// Provisional Wi-Fi addresses for additions and recovery, keyed by peripheral ID.
     private var pendingLocalClocks:[UUID:LocalClockCandidate]=[:]
     /// How often a saved Wi-Fi address is rechecked while Bluetooth is pending.
     var localWatchInterval:UInt64=4_000_000_000
@@ -209,6 +209,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var updateWatchID:UUID?
     private var reconnectTask:Task<Void,Never>?
     private var hostSearch:Task<Void,Never>?
+    private enum LocalCheck { case discovered, poll }
+    private var localChecks:AsyncStream<LocalCheck>.Continuation?
     private var upgradeCheck:Task<Void,Never>?
     private var lastUpgrade:Date?
     private var selectionRequest=UUID()
@@ -551,6 +553,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard !busy else {return}
         automaticReconnect=true
         if selected?.peripheral != id {
+            upgradeCheck?.cancel();upgradeCheck=nil
             finishPendingAsUnconfirmed();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil
             sessionReady=false;unconfirmedChange=false;settingsDurable=false;settingsDurabilityReported=true
             selected=clocks.first(where:{$0.peripheral==id})
@@ -589,6 +592,11 @@ private struct EstablishedRoute:@unchecked Sendable {
         // is not advertising, so search Wi-Fi alongside it rather than before it.
         // The search outlives this attempt: if Bluetooth answers first, a clock
         // found on Wi-Fi afterwards still moves to the better link.
+        // Serialize fresh greetings from discovery and the periodic retry. A
+        // failed greeting leaves the address in memory for the next poll.
+        let (checks,wake)=AsyncStream<LocalCheck>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        localChecks=wake
+        defer {localChecks=nil;wake.finish()}
         searchForLocalHost(id,network:localNetwork)
         let interval=localWatchInterval
         let route=try await withThrowingTaskGroup(of:EstablishedRoute?.self) {group in
@@ -613,13 +621,20 @@ private struct EstablishedRoute:@unchecked Sendable {
             group.addTask {
                 while true {
                     try await Task.sleep(nanoseconds:interval)
+                    wake.yield(.poll)
+                }
+            }
+            group.addTask {
+                for await check in checks {
+                    try Task.checkCancellation()
                     if let (client,greeting)=try await self.connectToKnownLocalHost(id,quiet:true) {
                         return EstablishedRoute(client:client,greeting:greeting,link:.localNetwork(client.host))
                     }
                     // Still no address: search again (rate-limited) in case the
                     // clock joined Wi-Fi after this attempt began.
-                    await self.searchForLocalHost(id,network:localNetwork)
+                    if check == .poll {await self.searchForLocalHost(id,network:localNetwork)}
                 }
+                return nil
             }
             defer {group.cancelAll()}
             while let result=try await group.next() {
@@ -650,7 +665,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let localNetwork else {return nil}
         let saved=clocks.first(where:{$0.peripheral==id}),pending=pendingLocalClocks[id]
         var tried:Set<String>=[]
-        for host in [saved?.host,pending?.host].compactMap({$0}) where tried.insert(host).inserted {
+        for host in [pending?.host,saved?.host].compactMap({$0}) where tried.insert(host).inserted {
             try Task.checkCancellation()
             if !quiet {connectionState="Connecting over Wi-Fi…"}
             if let found=await localNetwork.connect(host:host,expecting:saved?.id ?? pending?.identity) {return found}
@@ -658,27 +673,51 @@ private struct EstablishedRoute:@unchecked Sendable {
         return nil
     }
     private func searchForLocalHost(_ id:UUID,network:LocalClockNetwork) {
-        guard hostSearch==nil,network.shouldSweep(),
+        guard !Task.isCancelled,hostSearch==nil,network.shouldSweep(),
               let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity else {return}
         hostSearch=Task { [weak self] in
-            let found=await network.discover()
+            // A sweep can span retries and clock switches. Notify the current
+            // selection and keep its address provisional until adopt succeeds.
+            var offered:Set<String>=[]
+            let found=await network.discover { candidate in
+                guard let self, self.selected?.id==candidate.identity else {return}
+                offered.insert(candidate.identity)
+                self.offerLocalHost(candidate)
+            }
             guard let self,!Task.isCancelled else {return}
             self.hostSearch=nil
-            self.rememberLocalHosts(found)
-            if found.contains(where:{$0.identity==expected}) {self.preferLocalNetwork()}
+            // The new selection may have answered before the switch.
+            if let match=found.first(where:{$0.identity==self.selected?.id && !offered.contains($0.identity)}) {
+                offered.insert(match.identity)
+                self.offerLocalHost(match)
+            }
+            self.rememberLocalHosts(found.filter {$0.identity != expected && !offered.contains($0.identity)})
         }
+    }
+    private func offerLocalHost(_ candidate:LocalClockCandidate) {
+        guard foreground,let clock=selected,clock.id==candidate.identity,
+              !sessionReady || activeLink == .bluetooth else {return}
+        pendingLocalClocks[clock.peripheral]=candidate
+        localChecks?.yield(.discovered)
+        if sessionReady {preferLocalNetwork()}
+    }
+    private func preferredHost(for clock:SavedClock)->String? {
+        pendingLocalClocks[clock.peripheral]?.host ?? clock.host
     }
     /// Move an idle Bluetooth session to Wi-Fi once the clock's address is known
     /// and answering: a quiet reconnect, never during a save, command or update.
     private func preferLocalNetwork() {
-        guard let localNetwork,upgradeCheck==nil,activeLink == .bluetooth,let clock=selected,let host=clock.host,
+        guard let localNetwork,upgradeCheck==nil,activeLink == .bluetooth,let clock=selected,let host=preferredHost(for:clock),
               lastUpgrade.map({Date().timeIntervalSince($0)>=60}) ?? true else {return}
         upgradeCheck=Task { [weak self] in
             let reachable=await localNetwork.connect(host:host,expecting:clock.id) != nil
             guard let self,!Task.isCancelled else {return}
             self.upgradeCheck=nil
-            guard reachable,self.selected?.id==clock.id,self.activeLink == .bluetooth,self.sessionReady,!self.busy,
-                  self.pendingSave==nil,self.settingsUpdateTask==nil,self.updateMonitor==nil else {return}
+            guard let selected=self.selected,selected.id==clock.id,self.activeLink == .bluetooth,
+                  self.sessionReady,!self.busy,self.pendingSave==nil,self.settingsUpdateTask==nil,self.updateMonitor==nil else {return}
+            // Discovery may have superseded a slow check of the old address.
+            guard self.preferredHost(for:selected)==host else {self.preferLocalNetwork();return}
+            guard reachable else {return}
             // At most once a minute, so a flapping Wi-Fi cannot bounce the session.
             self.lastUpgrade=Date()
             self.sessionReady=false;self.client=nil;self.closeLink()
@@ -739,7 +778,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         selected=confirmed
         if let index=clocks.firstIndex(where:{$0.id==identity}) {clocks[index]=confirmed}
         else {clocks.append(confirmed)}
-        pendingLocalClocks[id]=nil
+        if link.host != nil {pendingLocalClocks[id]=nil}
         remember()
         refreshLocalDraft()
     }
@@ -748,6 +787,8 @@ private struct EstablishedRoute:@unchecked Sendable {
         var changed=false
         for candidate in found {
             guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}) else {continue}
+            // An explicit discovery can supersede a failed recovery hint.
+            pendingLocalClocks[clocks[index].peripheral]=nil
             if clocks[index].host != candidate.host {
                 clocks[index].host=candidate.host;changed=true
                 if selected?.id==candidate.identity {selected?.host=candidate.host}
@@ -1229,6 +1270,7 @@ private struct EstablishedRoute:@unchecked Sendable {
             return
         }
         if selected?.id==clock.id {disconnect()}
+        pendingLocalClocks[clock.peripheral]=nil
         clocks.removeAll(where:{$0.id==clock.id});saveReceipts.removeValue(forKey:clock.id)
         SchemaCache(preferences:preferences).remove(clock.id);remember()
     }
