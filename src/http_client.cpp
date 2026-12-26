@@ -32,6 +32,8 @@ static bool ever_received = false;
 static unsigned long last_poll_ms = 0;
 static scnet::DexcomSchedule dexcom_schedule;
 static uint32_t dexcom_fallback_seconds=60;
+// Set where a fetch fails: last_response_code can be left over from an earlier step.
+static scnet::DexcomFailure dexcom_failure=scnet::DexcomFailure::Other;
 static int polling_source=0;
 static unsigned long last_success_ms = 0;
 static uint32_t fetch_wifi_generation = 0;
@@ -157,6 +159,7 @@ static bool dexcom_login() {
 
     if (authCode != HTTP_CODE_OK) {
         Serial.printf("[DEXCOM] Auth failed: HTTP %d\n", authCode);
+        if (authCode == HTTPC_ERROR_CONNECTION_REFUSED) dexcom_failure = scnet::DexcomFailure::Unreachable;
         return false;
     }
 
@@ -206,6 +209,7 @@ static bool dexcom_login() {
 // Dexcom Share: fetch latest glucose reading
 static bool dexcom_fetch_glucose() {
     AppConfig cfg = config_snapshot();
+    dexcom_failure = scnet::DexcomFailure::Other;
 
     // Check if session needs refresh
     if (strlen(dexcom_session_id) == 0 ||
@@ -257,6 +261,8 @@ static bool dexcom_fetch_glucose() {
         JsonArray arr = doc.as<JsonArray>();
         if (arr.size() == 0) {
             Serial.println("[DEXCOM] Empty glucose array");
+            // An error object also has no elements, but is not "no recent reading".
+            if (doc.is<JsonArray>()) dexcom_failure = scnet::DexcomFailure::NoReading;
             failure_count++;
             http.end();
             return false;
@@ -311,6 +317,7 @@ static bool dexcom_fetch_glucose() {
         dexcom_session_id[0] = '\0';
     }
 
+    if (httpCode == HTTPC_ERROR_CONNECTION_REFUSED) dexcom_failure = scnet::DexcomFailure::Unreachable;
     Serial.printf("[DEXCOM] Fetch failed: HTTP %d\n", httpCode);
     failure_count++;
     http.end();
@@ -482,9 +489,13 @@ static void fetch_worker(void* parameter) {
  int source=int(reinterpret_cast<intptr_t>(parameter));
  Serial.printf("[GLUCOSE MEM] start free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
  if(source==1) {
+  const uint32_t started=millis();
+  const int previous_failures=failure_count;
   bool ok=dexcom_fetch_glucose();
-  uint32_t seconds=dexcom_schedule.complete(millis(),uint32_t(time(nullptr)),
-      current_reading.timestamp,ok,dexcom_fallback_seconds);
+  const uint32_t now=millis();
+  uint32_t seconds=dexcom_schedule.complete(now,uint32_t(time(nullptr)),
+      current_reading.timestamp,ok,dexcom_fallback_seconds,dexcom_failure,now-started);
+  if(!dexcom_schedule.counted) failure_count=previous_failures;
   Serial.printf("[NET SCHEDULE] Dexcom next=%us result=%s\n",unsigned(seconds),ok ? "reading":"retry");
  } else if(source==3) libre_fetch_glucose();
  else generic_fetch();

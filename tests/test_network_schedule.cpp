@@ -39,6 +39,70 @@ int main() {
  assert(!s.ready(1000));assert(s.ready(313999));
  s={};assert(s.ready(0));
 
+ // No connection: every minute, while the counted failures keep the old pace.
+ constexpr auto unreachable=DexcomFailure::Unreachable,noReading=DexcomFailure::NoReading;
+ for(uint32_t start:{0U,UINT32_MAX-200000}) {
+  s={};unsigned counted=0;
+  for(uint32_t t=0;t<=780;t+=60) {
+   assert(s.complete(start+t*1000,epoch+t,0,false,60,unreachable)==60);
+   assert(!s.ready(start+t*1000+59999) && s.ready(start+t*1000+60000));
+   assert(s.counted==(t==0 || t==60 || t==180 || t==480 || t==780));counted+=s.counted;
+  }
+  assert(counted==5);
+ }
+ // A backoff left from before a very long Wi-Fi outage does not stop counting.
+ s={};s.complete(0,epoch,0,false,60,unreachable);
+ s.complete(3000000000U,epoch,0,false,60,unreachable);assert(s.counted && s.failures==2);
+ // Any other failure is always counted and waits as before.
+ s={};s.complete(0,epoch,0,false,60,unreachable);
+ assert(s.complete(1000,epoch,0,false,60)==120 && s.counted);
+ assert(s.complete(121000,epoch,0,false,60)==300 && s.counted);
+ assert(s.complete(421000,epoch,0,false,60,unreachable)==60 && s.counted);
+ assert(s.complete(481000,epoch,0,false,60)==300 && s.counted);
+ // Empty list: 45 s after an expected sample, 15 to 314 s away, at any age.
+ for(uint32_t age=1;age<=7200;++age) {
+  s={};s.complete(0,epoch,epoch,true,60);
+  uint32_t wait=s.complete(age*1000,epoch+age,epoch,false,60,noReading);
+  assert(wait>=15 && wait<315 && (age+wait)%300==45 && s.counted);
+ }
+ // No known sample, or a clock that is unset, behind it or out of range.
+ for(uint32_t clock:{0U,epoch-1,epoch,4102444800U}) {
+  s={};s.complete(0,epoch,epoch,true,60);
+  assert(s.complete(0,clock,epoch,false,60,noReading)==60);
+  assert(s.complete(0,clock,epoch,false,60,noReading)==120);
+  assert(s.complete(0,clock,epoch,false,60,noReading)==300);
+ }
+ s={};assert(s.complete(0,epoch,0,false,60,noReading)==60);
+ // Attempts that take time still never reach a count sooner than the backoff,
+ // which starts its next attempt only after waiting in full.
+ for(uint32_t held:{1U,5U,15U,20U,30U}) {
+  s={};DexcomSchedule old;uint32_t t=0,oldTime=0;unsigned counted=0;
+  for(unsigned n=1;n<=10;++n) {
+   oldTime+=held;const uint32_t wait=old.complete(oldTime*1000,epoch,0,false,60);
+   do {t+=held;s.complete(t*1000,epoch,0,false,60,unreachable,held*1000);t+=60;counted+=s.counted;} while(counted<n);
+   assert(t-60>=oldTime);oldTime+=wait;
+  }
+ }
+ // A stalled attempt is not repeated every minute.
+ s={};assert(s.complete(0,epoch,0,false,60,unreachable,30000)==60);
+ assert(s.complete(60000,epoch,0,false,60,unreachable,30001)==120);
+ // Learn slow publishing from the next sample in sequence, and forget it again.
+ s={};s.complete(0,epoch,epoch,true,60);
+ s.complete(0,epoch+315,epoch,true,60);s.complete(0,epoch+345,epoch,true,60);
+ s.complete(0,epoch+407,epoch+300,true,60);assert(s.sampleDelay==107);
+ for(uint32_t age=1;age<=7200;++age) {
+  DexcomSchedule gap=s;uint32_t wait=gap.complete(0,epoch+300+age,epoch,false,60,noReading);
+  assert(wait>=15 && wait<315 && (age+wait)%300==107);
+ }
+ s.complete(0,epoch+615,epoch+600,true,60);assert(s.sampleDelay==45);
+ // A sample found after a missing one says nothing about publishing.
+ s.complete(0,epoch+915,epoch+600,true,60);
+ s.complete(0,epoch+1300,epoch+1200,true,60);assert(s.sampleDelay==45);
+ // A replacement sensor on another rhythm moves the alignment.
+ s={};s.complete(0,epoch,epoch,true,60);s.complete(0,epoch+1000,epoch,false,60,noReading);
+ assert(s.complete(0,epoch+1150,epoch+1130,true,60)==295);
+ assert((1800+s.complete(0,epoch+1800,epoch,false,60,noReading)-1130)%300==45);
+
  assert(management_interval(120)==300);
  assert(management_interval(450)==450);
  assert(management_interval(UINT32_MAX)==600);

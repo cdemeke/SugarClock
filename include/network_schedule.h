@@ -27,17 +27,40 @@ inline uint32_t dexcom_timestamp(const char* text) {
  return uint32_t(value/1000);
 }
 
+// Unreachable: no connection, so nothing was sent to Dexcom. NoReading: Dexcom
+// answered with an empty list. Other covers every HTTP error, including login
+// failures and rate limiting.
+enum class DexcomFailure {Other,Unreachable,NoReading};
+
 struct DexcomSchedule {
- uint32_t deadline=0, lastTimestamp=0;
+ uint32_t deadline=0, lastTimestamp=0, backoffUntil=0;
+ uint32_t sampleDelay=45; // Seconds from a sample to a poll likely to find it.
  unsigned late=0, failures=0;
  bool scheduled=false;
+ // False for a retry made before the ordinary backoff ended. Callers must not
+ // add it to the failure count that marks glucose stale and silences alarms.
+ bool counted=true;
  bool ready(uint32_t now) const {return !scheduled || due(now,deadline);}
  uint32_t complete(uint32_t now, uint32_t epoch, uint32_t timestamp,
-                   bool success, uint32_t fallbackSeconds) {
+                   bool success, uint32_t fallbackSeconds,
+                   DexcomFailure why=DexcomFailure::Other, uint32_t heldMs=0) {
   uint32_t seconds;
+  // A server that connects but never finishes TLS holds the network, with
+  // Bluetooth paused, for up to two minutes. Do not repeat that every minute.
+  if(why==DexcomFailure::Unreachable && heldMs>30000) why=DexcomFailure::Other;
+  counted=true;
   if(!success) {
-   if(failures<3) ++failures;
+   const uint32_t remaining=backoffUntil-(now-heldMs);
+   counted=why!=DexcomFailure::Unreachable || !failures || !remaining || remaining>300000;
+   if(counted && failures<3) ++failures;
    seconds=failures==1 ? 60 : failures==2 ? 120 : 300;
+   if(counted) backoffUntil=now+seconds*1000;
+   if(why==DexcomFailure::Unreachable) seconds=60;
+   else if(why==DexcomFailure::NoReading && lastTimestamp && epoch>lastTimestamp && epoch<4102444800UL) {
+    // Look once per sensor interval, shortly after each expected sample.
+    seconds=300+sampleDelay-(epoch-lastTimestamp)%300;
+    if(seconds>=315) seconds-=300;
+   }
   } else {
    failures=0;
    if(epoch<1577836800UL || epoch>=4102444800UL ||
@@ -45,7 +68,12 @@ struct DexcomSchedule {
     seconds=fallbackSeconds<15 ? 15 : fallbackSeconds>300 ? 300 : fallbackSeconds;
     lastTimestamp=0;late=0;
    } else {
-    if(timestamp>lastTimestamp) {lastTimestamp=timestamp;late=0;}
+    if(timestamp>lastTimestamp) {
+     // A sample that arrived late shows how slowly Dexcom is publishing.
+     const uint32_t age=epoch-timestamp;
+     sampleDelay=late && timestamp-lastTimestamp<=330 && age>45 && age<300 ? age : 45;
+     lastTimestamp=timestamp;late=0;
+    }
     int64_t wait=int64_t(timestamp)+315-epoch;
     if(wait>0 && timestamp==lastTimestamp) seconds=wait<15 ? 15 : uint32_t(wait);
     else {if(late<3) ++late;seconds=late==1 ? 30 : late==2 ? 60 : 120;}
