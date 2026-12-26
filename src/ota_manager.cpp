@@ -671,16 +671,14 @@ static void validate_pending_image() {
     }
 }
 
-static void render_update_status() {
-    OtaStatusSnapshot snapshot;
-    ota_get_status(snapshot);
-    if (snapshot.state != OTA_DOWNLOADING && snapshot.state != OTA_VERIFYING &&
-        snapshot.state != OTA_PENDING_REBOOT) return;
+static void render_update_status(OtaState state, int progress) {
+    if (state != OTA_DOWNLOADING && state != OTA_VERIFYING &&
+        state != OTA_PENDING_REBOOT) return;
     if (millis() - last_render_ms < 200) return;
     last_render_ms = millis();
     char text[8];
-    if (snapshot.state == OTA_DOWNLOADING) snprintf(text, sizeof(text), "%d%%", snapshot.progress);
-    else if (snapshot.state == OTA_VERIFYING) snprintf(text, sizeof(text), "VERIFY");
+    if (state == OTA_DOWNLOADING) snprintf(text, sizeof(text), "%d%%", progress);
+    else if (state == OTA_VERIFYING) snprintf(text, sizeof(text), "VERIFY");
     else snprintf(text, sizeof(text), "REBOOT");
     display_clear();
     display_draw_text(text, 1, 0, display_color(0, 200, 200));
@@ -698,13 +696,15 @@ void ota_loop() {
     }
 
     validate_pending_image();
-    render_update_status();
 
     AppConfig& cfg = config_get();
     portENTER_CRITICAL(&status_mux);
     status_snapshot.auto_update_enabled = cfg.auto_update_enabled;
     status_snapshot.auto_update_hour = cfg.auto_update_hour;
+    const OtaState state = status_snapshot.state;
+    const int progress = status_snapshot.progress;
     portEXIT_CRITICAL(&status_mux);
+    render_update_status(state, progress);
 
     // Automatic scheduling is owned by fleet check-ins. In particular, a
     // deferred cached manifest must never be installed without reauthorization.
