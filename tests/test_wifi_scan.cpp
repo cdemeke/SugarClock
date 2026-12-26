@@ -51,6 +51,7 @@ bool ota_is_busy() {return otaBusy;}
 #include "ble_scan.inc"
 int main() {
  JsonDocument out;
+ JsonDocument poll;poll["poll"]=true;
  WiFi.result=WIFI_SCAN_FAILED;
  execute_scan("wifi.scan",out);
  assert(out["error"]=="scan_failed" && !scan_running && wifi_scan_failed());
@@ -63,6 +64,8 @@ int main() {
  WiFi.result=WIFI_SCAN_FAILED;poll_scan();
  out.clear();execute_scan("wifi.results",out);
  assert(!scan_running && wifi_scan_failed() && out["error"]=="scan_failed");
+ out.clear();execute_scan("wifi.results",out,poll);
+ assert(out["error"]=="scan_failed" && out["networks"].isNull());
 
  // Empty scan with NO cached networks: stays empty, clears running/failed, deletes scan.
  WiFi.result=WIFI_SCAN_RUNNING;out.clear();execute_scan("wifi.scan",out);
@@ -88,6 +91,17 @@ int main() {
 
  // Empty scan WITH existing cached networks: preserves cache instead of blanking it.
  WiFi.result=WIFI_SCAN_RUNNING;out.clear();execute_scan("wifi.scan",out);
+ out.clear();execute_scan("wifi.results",out,poll);
+ assert(out["scanning"]==true && out["networks"].is<JsonArray>() && out["networks"].size()==0);
+ // Cache reads and legacy requests still see both networks during the same sweep.
+ out.clear();execute_scan("wifi.results",out);
+ assert(out["scanning"]==true && out["networks"].size()==2);
+ for(const char* value:{"false","1","\"true\""}) {
+  JsonDocument other;
+  assert(!deserializeJson(other,std::string("{\"poll\":")+value+"}"));
+  out.clear();execute_scan("wifi.results",out,other);
+  assert(out["scanning"]==true && out["networks"].size()==2);
+ }
  now_ms=4000;WiFi.aps={};WiFi.result=0;
  deletes_before=WiFi.deletes;
  poll_scan();
@@ -97,6 +111,8 @@ int main() {
  assert(WiFi.deletes==deletes_before+1 && scan_completed_ms==4000);
  out.clear();execute_scan("wifi.results",out);
  assert(out["scanning"]==false && out["networks"].size()==2 && out["networks"][0]["ssid"]=="HomeNet");
+ JsonDocument finalPoll;execute_scan("wifi.results",finalPoll,poll);
+ assert(finalPoll==out);
 
  otaBusy=true;out.clear();execute_scan("wifi.scan",out);assert(out["error"]=="busy");
 }

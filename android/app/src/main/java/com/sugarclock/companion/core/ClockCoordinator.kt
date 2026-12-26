@@ -1689,11 +1689,12 @@ class ClockCoordinator(
             it.copy(busy = true, scanningWiFi = true, wifiScanMessage = "", operationTitle = "Finding networks…")
         }
         return try {
+            val pollFields = if (_state.value.activeLink == ClockLink.Bluetooth) mapOf("poll" to true) else emptyMap()
             activeClient.request("wifi.scan")
             for (poll in 0 until 15) {
                 val wait = if (poll == 0 && pollDelayMs >= 500L) minOf(pollDelayMs * 2, 2_500L) else pollDelayMs
                 if (wait > 0) delay(wait)
-                val response = activeClient.request("wifi.results")
+                val response = activeClient.request("wifi.results", pollFields)
                 val scanning = response["scanning"].asBoolOrNull() ?: throw ClockError.Malformed
                 val nets = response["networks"].asMapListOrNull() ?: throw ClockError.Malformed
                 if (!scanning) {

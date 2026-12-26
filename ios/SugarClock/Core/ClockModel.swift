@@ -1102,13 +1102,14 @@ private struct EstablishedRoute:@unchecked Sendable {
         busy=true;scanningWiFi=true;wifiScanMessage="";operationTitle="Finding networks…"
         defer {busy=false;scanningWiFi=false;if !sessionReady {startReconnect()}}
         do {
+            let pollFields:[String:Any] = activeLink == .bluetooth ? ["poll":true] : [:]
             _=try await client.request("wifi.scan")
             for poll in 0..<15 {
                 // Give the first poll a slightly longer beat so the ESP32 2.4 GHz radio can
                 // sweep channels with fewer BLE interruptions; unit tests pass pollDelay == 0.
                 let wait = (poll == 0 && pollDelay >= 500_000_000) ? min(pollDelay * 2, 2_500_000_000) : pollDelay
                 try await Task.sleep(nanoseconds:wait)
-                let response=try await client.request("wifi.results")
+                let response=try await client.request("wifi.results",fields:pollFields)
                 guard let scanning=response["scanning"] as? Bool,
                       let networks=response["networks"] as? [[String:Any]] else {throw ClockError.malformed}
                 if !scanning {

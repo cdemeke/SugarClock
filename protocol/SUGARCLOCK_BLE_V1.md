@@ -66,11 +66,13 @@ Response: `{"v":1,"id":2,"state":"applied","saved":true}`. A subsequent `setting
 | `settings.patch` | `patch` object | `applied`, `saved:true`, or failure |
 | `status.get` | none | `status`, including Wi-Fi, provider, memory, bonds and OTA |
 | `wifi.scan` | none | `queued`; scan uses clock radio |
-| `wifi.results` | none | `scanning`, up to 24 networks (`ssid`, `rssi`, `enterprise`, raw `auth`) |
+| `wifi.results` | Optional boolean `poll` (default `false`) | `scanning`, up to 24 networks (`ssid`, `rssi`, `enterprise`, raw `auth`) |
 | `wifi.trial` | `patch` of Wi-Fi keys | `queued`; poll status for completion |
 | `ota.check` | none | Queues the existing trusted signed-manifest check |
 | `ota.install` | none | Queues the already verified available release, subject to safety checks |
 | `bonds.reset` | none | `failed`, `physical_action_required` |
+
+After `wifi.scan`, send `"poll":true` on `wifi.results` to skip cached entries while `scanning` is true. The clock returns `"networks":[]` during that interval. Older firmware ignores the flag and may return cached entries, so pollers must wait for `scanning:false` before using the list. Completed scans always return the full result, including an empty list when applicable. Failures still return `scan_failed`. Omit `poll` when reading cached networks, including during a boot scan.
 
 No BLE firmware transfer or arbitrary firmware URL input exists. OTA releases retain the existing signature, SHA-256, hardware/channel/version/partition checks and rollback policy. Bluetooth is temporarily stopped and its allocations released before the existing OTA worker starts, after a 1.5-second acknowledgment opportunity and after active glucose HTTPS finishes. During that interval app progress may be unavailable; the clock displays update progress. Status `ota.request_pending` stays true from the queued acknowledgment until that fleet visit ends; clients must not treat an OTA state as the request's outcome while it is true. When it clears, `ota.request_failed` is true if that visit could not complete (for example the fleet service was unreachable or returned an error), in which case the unchanged OTA state is not a result. Reconnect afterward, read current version and `pending_verification`, and inspect failures/rollback. BLE automatically reinitializes after failures/deferrals/checks; it does not permanently block scheduled updates.
 

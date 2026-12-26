@@ -257,7 +257,9 @@ void execute(JsonDocument& in,JsonDocument& out) {
   out["state"]="queued";
  } else if(!strcmp(op,"wifi.results")) {
   if(wifi_scan_failed()) {out["error"]="scan_failed";return;}
-  out["scanning"]=wifi_scan_in_progress();auto a=out["networks"].to<JsonArray>();
+  const bool scanning=wifi_scan_in_progress();
+  out["scanning"]=scanning;auto a=out["networks"].to<JsonArray>();
+  if(scanning && in["poll"].is<bool>() && in["poll"].as<bool>()) return;
   for(int i=0;i<wifi_scan_count();++i) { const auto* e=wifi_scan_get(i);auto n=a.add<JsonObject>();n["ssid"]=e->ssid;n["rssi"]=e->rssi;n["enterprise"]=e->enterprise;n["auth"]=e->enc; }
  } else if(!strcmp(op,"wifi.trial")) {
   if(ota_is_busy()) { out["error"]="busy";return; }

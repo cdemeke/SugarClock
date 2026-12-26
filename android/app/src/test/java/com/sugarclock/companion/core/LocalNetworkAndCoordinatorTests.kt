@@ -26,7 +26,7 @@ private class StubLocalHTTP(
     }
 }
 
-private class StubConnectionTransport(
+private open class StubConnectionTransport(
     powered: Boolean = false,
 ) : ClockConnectionTransport {
     override val packetLimit: Int = 180
@@ -44,6 +44,51 @@ private class StubConnectionTransport(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalNetworkAndCoordinatorTests {
+    @Test
+    fun bluetoothScanOptsInOnlyForPollsAndAcceptsLegacyReplies() = runTest {
+        for (legacy in listOf(false, true)) {
+            val polls = mutableListOf<Any?>()
+            val radio = object : StubConnectionTransport(powered = true) {
+                lateinit var response: ByteArray
+                override suspend fun connect(id: String) { connectedFlow.value = true }
+                override suspend fun read() = response
+                override suspend fun write(packet: ByteArray) {
+                    val frame = Frame.parse(packet)
+                    val request = JsonCodec.decodeObject(frame.payload.decodeToString())
+                    val reply = mutableMapOf<String, Any?>("v" to 1, "id" to frame.id, "state" to "applied")
+                    when (request["op"]) {
+                        "hello" -> {
+                            reply["device_id"] = "clock-a"
+                            reply["capabilities"] = listOf("settings.patch")
+                        }
+                        "settings.get" -> reply["settings"] = mapOf("brightness" to 77)
+                        "status.get" -> reply["status"] = mapOf("data_received" to true)
+                        "wifi.scan" -> reply["state"] = "queued"
+                        "wifi.results" -> {
+                            polls.add(request["poll"])
+                            reply["scanning"] = polls.size < 3
+                            reply["networks"] = when {
+                                polls.size == 3 -> listOf(mapOf("ssid" to "Home", "rssi" to -40, "auth" to 3))
+                                legacy || polls.size == 1 -> listOf(mapOf("ssid" to "Cached"))
+                                else -> emptyList()
+                            }
+                        }
+                    }
+                    val bytes = JsonCodec.encodeSorted(reply).encodeToByteArray()
+                    response = Frame(1, frame.id, 0, bytes.size, bytes).toByteArray()
+                }
+            }
+            val clock = ClockCoordinator(radio, localNetwork = null, scope = backgroundScope)
+            clock.connect("AA:BB:CC:DD:EE:FF")
+            assertEquals("Cached", clock.loadCachedWiFiNetworks().single()["ssid"])
+            assertTrue(clock.scanWiFi(pollDelayMs = 0))
+            assertEquals(listOf(null, true, true), polls)
+            assertEquals("Home", clock.state.value.networks.single()["ssid"])
+            assertTrue(clock.state.value.wifiScanMessage.isEmpty())
+            clock.suspend()
+        }
+    }
+
     @Test
     fun identityNormalizationAndSubnetOrdering() {
         assertEquals("88572117790C", LocalClockIdentity.identityFromMAC("0c:79:17:21:57:88"))

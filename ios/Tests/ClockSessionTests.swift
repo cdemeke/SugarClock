@@ -39,6 +39,9 @@ import CoreBluetooth
     var scanResultsFail=false
     var scanNeverFinishes=false
     var scanResultsReads=0
+    var scanPollFlags:[Bool?]=[]
+    var legacyScanReplies=false
+    var disconnectDuringPoll=false
     var holdSave=false
     var holdHello=false
     var holdSchema=false
@@ -99,8 +102,16 @@ import CoreBluetooth
         case "wifi.results":
             if scanResultsFail {reply["error"]="scan_failed"}
             scanResultsReads+=1
-            reply["scanning"]=scanNeverFinishes || scanResultsReads<2
-            reply["networks"]=[["ssid":"Home","rssi":-40,"auth":3]]
+            let poll=request["poll"] as? Bool
+            scanPollFlags.append(poll)
+            if disconnectDuringPoll {throw ClockError.disconnected}
+            let scanning=scanNeverFinishes || scanResultsReads<2
+            reply["scanning"]=scanning
+            if scanning {
+                reply["networks"] = poll==true && !legacyScanReplies ? [] : [["ssid":"Cached","rssi":-60,"auth":3]]
+            } else {
+                reply["networks"]=[["ssid":"Home","rssi":-40,"auth":3]]
+            }
         case "settings.patch":
             if !ignorePatch,let patch=request["patch"] as? [String:Any] {
                 for (key,value) in patch {
@@ -279,15 +290,34 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         }
     }
     func testWiFiScanWaitsForCompletedResultsWithoutSavingSettings() async {
+        for legacy in [false,true] {
+            let (model,radio,_,id)=fixture()
+            await model.connect(id)
+            radio.legacyScanReplies=legacy
+            let cached=await model.loadCachedWiFiNetworks()
+            XCTAssertEqual(cached.first?["ssid"] as? String,"Cached")
+            radio.scanResultsReads=0
+            let result=await model.scanWiFi(pollDelay:0)
+            XCTAssertTrue(result)
+            XCTAssertEqual(model.networks.first?["ssid"] as? String,"Home")
+            XCTAssertEqual(radio.scanPollFlags,[nil,true,true])
+            XCTAssertFalse(model.scanningWiFi)
+            XCTAssertTrue(model.wifiScanMessage.isEmpty)
+            XCTAssertFalse(radio.operations.contains("settings.patch"))
+            model.suspend()
+        }
+    }
+    func testWiFiScanDisconnectKeepsCachedListWithoutReplayingScan() async {
         let (model,radio,_,id)=fixture()
         await model.connect(id)
+        _=await model.loadCachedWiFiNetworks()
+        radio.disconnectDuringPoll=true
         let result=await model.scanWiFi(pollDelay:0)
-        XCTAssertTrue(result)
-        XCTAssertEqual(model.networks.first?["ssid"] as? String,"Home")
-        XCTAssertEqual(radio.scanResultsReads,2)
+        XCTAssertFalse(result)
+        XCTAssertEqual(model.networks.first?["ssid"] as? String,"Cached")
+        XCTAssertEqual(radio.operations.filter {$0=="wifi.scan"}.count,1)
         XCTAssertFalse(model.scanningWiFi)
-        XCTAssertTrue(model.wifiScanMessage.isEmpty)
-        XCTAssertFalse(radio.operations.contains("settings.patch"))
+        XCTAssertTrue(model.wifiScanMessage.contains("Reconnect"))
         model.suspend()
     }
     func testWiFiScanStopsPollingAndRetainsPreviousResultsOnTimeout() async {
