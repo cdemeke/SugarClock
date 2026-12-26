@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <mutex>
 
 // Connection state machine.
 //
@@ -104,6 +105,11 @@ bool wifi_scan_in_progress();
 
 // Failed/cancelled latest scan; cached results may still belong to an older scan.
 bool wifi_scan_failed();
+
+// Hold across the revision check and serialization so a cache rebuild
+// cannot pair a new list with an earlier revision.
+std::mutex& wifi_scan_cache_mutex();
+uint32_t wifi_scan_revision();
 
 // Number of cached results
 int wifi_scan_count();

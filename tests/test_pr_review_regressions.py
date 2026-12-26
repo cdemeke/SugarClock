@@ -21,6 +21,13 @@ class ReviewRegressionTests(unittest.TestCase):
             (pathlib.Path(tmp)/'settings_apply.inc').write_text(source[source.index('bool settings_apply('):])
             self.compile_run(tmp,'test_settings_apply',['src/config_patch.cpp','src/libre_patient.cpp'])
 
+    def test_http_wifi_scan_polling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = (ROOT / 'src/web_server.cpp').read_text()
+            handler = source[source.index('static void handle_wifi_scan('):source.index('// POST /api/wifi/scan/refresh')]
+            (pathlib.Path(tmp) / 'http_wifi_scan.inc').write_text(handler)
+            self.compile_run(tmp, 'test_http_wifi_scan')
+
     def test_actual_wifi_scan_and_ble_failure_responses(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/wifi_manager.cpp').read_text()

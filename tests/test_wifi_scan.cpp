@@ -75,12 +75,15 @@ int main() {
  assert(out["scanning"]==false && out["networks"].size()==0);
 
  // Real scan populates deduplicated strongest-first cache.
+ const auto before = wifi_scan_revision();
  WiFi.result=WIFI_SCAN_RUNNING;out.clear();execute_scan("wifi.scan",out);
+ assert(wifi_scan_revision()==before);
  now_ms=3000;
  WiFi.aps={{"WeakNet",-78,6,3},{"HomeNet",-65,1,3},{"HomeNet",-48,11,3},{"", -40, 1, 0}};
  WiFi.result=(int)WiFi.aps.size();
  poll_scan();
  assert(!scan_running && !wifi_scan_failed() && scan_cache_count==2);
+ assert(wifi_scan_revision()!=before);
  assert(strcmp(scan_cache[0].ssid,"HomeNet")==0 && scan_cache[0].rssi==-48);
  assert(strcmp(scan_cache[1].ssid,"WeakNet")==0 && scan_cache[1].rssi==-78);
  out.clear();execute_scan("wifi.results",out);
