@@ -175,7 +175,7 @@ async function loadTokens() {
 }
 
 async function loadDevices() {
-  const data = await fleet.request('/admin/api/devices', undefined, 'GET');
+  const data = await fleet.request('/admin/api/devices?choices=token', undefined, 'GET');
   deviceList = data.devices || [];
   renderDeviceChoices();
 }
