@@ -111,6 +111,44 @@ class FleetDashboardTests(unittest.TestCase):
             self.assertEqual(page.count('<tr data-search='), 24)
             self.assertNotIn('loadAllDevices', page)
 
+    def test_version_links_match_the_full_table_search_in_one_read(self):
+        with self.app.app_context():
+            connection = get_db()
+            connection.execute("UPDATE devices SET firmware_version='12.1.40' WHERE id=1")
+            connection.execute("UPDATE devices SET friendly_name='Desk <2.1.4>' WHERE id=2")
+            connection.execute("UPDATE devices SET detected_city='Site 2.1.4' WHERE id=3")
+            connection.execute("UPDATE devices SET detected_region='Area 2.1.4' WHERE id=4")
+            connection.execute("UPDATE devices SET installation_id='legacy-2.1.4' WHERE id=5")
+            connection.execute("UPDATE devices SET firmware_version='2.1.4' WHERE id=6")
+            connection.execute("UPDATE devices SET location_label='2.1.4' WHERE id=7")
+            connection.commit()
+
+            rows = re.compile(r'<tr data-search="[^"]*".*?</tr>', re.S)
+            full = rows.findall(self.get('/admin/devices').text)
+            statements = []
+            connection.set_trace_callback(statements.append)
+            for query, count in [('2.1.4', 6), ('0.3.2', 4), ('9.9.9', 0)]:
+                with self.subTest(query=query):
+                    statements.clear()
+                    page = self.get('/admin/devices', query_string={'location': '', 'q': query}).text
+                    self.assertEqual(len(statements), 1, statements)
+                    expected = [row for row in full if query in row.split('"')[1]]
+                    self.assertEqual(len(expected), count)
+                    self.assertEqual(rows.findall(page), expected)
+                    self.assertIn('id="device-count">24</span>', page)
+                    self.assertNotIn('No clocks have connected yet.', page)
+                    self.assertIn('loadAllDevices', page)
+
+    def test_only_unpadded_ascii_versions_prefilter_free_text(self):
+        for query in ['', ' ', '0.3', '0.3.01', '0.3.1\n', ' 0.3.1', '0.3.1٢', 'Café', '%']:
+            with self.subTest(query=query):
+                page = self.get('/admin/devices', query_string={'q': query}).text
+                self.assertEqual(page.count('<tr data-search='), 24)
+                self.assertNotIn('loadAllDevices', page)
+        params = {'location': 'Boston, US', 'q': '0.3.2'}
+        self.assertEqual(self.get('/admin/devices', query_string=params).text,
+                         self.get('/admin/devices', query_string={'location': 'Boston, US'}).text)
+
     def test_breakdowns_use_checkin_windows_and_exclude_disabled_and_unseen_clocks(self):
         now = 2_000_000_000
         with self.app.app_context():

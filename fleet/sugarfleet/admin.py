@@ -29,6 +29,7 @@ from .geolocation import location_summary
 from .releases import import_manifest, synchronize
 from .util import (
     ApiError,
+    SEMVER_RE,
     connectivity_state,
     error_response,
     json_body,
@@ -170,6 +171,29 @@ def device_list_page():
                 (location.strip(_SEARCH_WHITESPACE).lower(),),
             )
             devices = [_device_json(row) for row in rows]
+        return render_template("devices.html", devices=devices, total=total)
+
+    query = request.args.get("q", "")
+    if query.isascii() and SEMVER_RE.fullmatch(query):
+        # Overview versions are still free text. Dotted digits survive lowercasing
+        # and location formatting, and cannot span the search field separators.
+        # LEFT JOIN keeps the fleet total even when nothing matches.
+        rows = connection.execute(
+            """SELECT fleet.total, devices.*
+               FROM (SELECT count(*) AS total FROM devices) AS fleet
+               LEFT JOIN devices ON instr(firmware_version, :q)
+                   OR instr(friendly_name, :q) OR instr(installation_id, :q)
+                   OR instr(detected_city, :q) OR instr(detected_region, :q)
+                   OR instr(detected_country_code, :q)
+               ORDER BY last_seen DESC""",
+            {"q": query},
+        )
+        devices = []
+        total = 0
+        for row in rows:
+            total = row["total"]
+            if row["id"] is not None:
+                devices.append(_device_json(row))
         return render_template("devices.html", devices=devices, total=total)
 
     devices = [
