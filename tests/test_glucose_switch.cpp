@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <climits>
+#include <mutex>
 AppConfig cfg{};
 AppConfig& config_get() {return cfg;}
 unsigned long now=10000,boot_start_ms=0,last_cycle_ms=0,connection_info_expires_ms=0;
@@ -15,6 +16,8 @@ bool connection_info_visible=false,state_forced=false;
 DisplayState forced_state=STATE_GLUCOSE_DISPLAY,default_mode=STATE_GLUCOSE_DISPLAY,user_mode=STATE_GLUCOSE_DISPLAY;
 bool weather_startup_pending=false;
 DisplayState toggle_order[12];int toggle_count=0,toggle_index=0;
+int pending_sysmon_slot=-1;
+std::mutex toggle_mutex;
 char message_buf[64]{};
 struct GlucoseReading {bool valid=true;int glucose=40,force_mode=-1;char message[64]{};} reading;
 GlucoseReading http_get_reading() {return reading;}

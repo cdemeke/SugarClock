@@ -75,10 +75,12 @@ void stopwatch_toggle_start_pause() { ++button_actions; }
 void stopwatch_reset() { ++button_actions; }
 StopwatchState stopwatch_get_state() { return SW_IDLE; }
 int stopwatch_get_elapsed_sec() { return 0; }
+#ifndef TEST_SYSMON
 bool sysmon_has_data() { return true; }
 int sysmon_get_value() { return 50; }
 int sysmon_get_max() { return 100; }
 const char* sysmon_get_label() { return "CPU"; }
+#endif
 bool countdown_is_configured() { return false; }
 long countdown_get_remaining_sec() { return 0; }
 static bool weather_data = false;
