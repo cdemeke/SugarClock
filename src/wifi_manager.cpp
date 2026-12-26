@@ -700,19 +700,22 @@ void wifi_loop() {
         status_str = portal_up ? "SETUP AP" : "RECONNECTING";
     }
 
+    // A look that could not even start leaves the wait still to begin, once the
+    // normal attempt's timeout is over. Unguarded, that would read as overdue.
+    bool wait_ahead = retry_wait_start_ms - millis() <= WIFI_CONNECT_TIMEOUT_MS;
     bool retry_due = state != WIFI_ST_CONNECTING &&
-        (retry_now || millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS);
+        (retry_now || (!wait_ahead && millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS));
 
     // Router not on the air: look again soon, between the normal retries.
     if (router_missing && !retry_due && !radio_needed && millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
         // Keep the retry time that the normal attempt's timeout would have set
-        if (state == WIFI_ST_CONNECTING && !attempt_is_extra) {
-            retry_wait_start_ms = attempt_start_ms + WIFI_CONNECT_TIMEOUT_MS;
-        }
+        unsigned long wait_start_ms = state == WIFI_ST_CONNECTING && !attempt_is_extra
+            ? attempt_start_ms + WIFI_CONNECT_TIMEOUT_MS : retry_wait_start_ms;
         WifiTrialParams p;
         params_from_config(p);
         Serial.println("[WIFI] Router not found, looking again");
         start_attempt(p, true);
+        retry_wait_start_ms = wait_start_ms;    // whatever became of the look
         attempt_is_look = true;
         return;
     }

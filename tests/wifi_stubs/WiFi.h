@@ -47,6 +47,7 @@ struct WiFiStub {
     int scan_result = WIFI_SCAN_FAILED;
     std::string ssid;
     void (*callback)(WiFiEvent_t, WiFiEventInfo_t) = nullptr;
+    void (*began)() = nullptr;                              // a test's hook at the end of begin()
 
     void emit(WiFiEvent_t event, uint8_t reason = 0) {
         WiFiEventInfo_t info;
@@ -86,6 +87,7 @@ struct WiFiStub {
         }
         sim_log("attempt", name);
         associate();
+        if (began) began();
     }
     void disconnect(bool) {
         bool active = connected || join_at;

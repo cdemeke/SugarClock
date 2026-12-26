@@ -255,6 +255,20 @@ class WifiReconnectTests(unittest.TestCase):
                 log = self.simulate("router:0", "mark", "boot", "run:4500", user + ":1", "run:9000")
                 self.assertEqual(self.times(log, "join_stopped"), [])
 
+    def test_look_that_cannot_start_does_not_move_the_normal_retries(self):
+        # Every attempt after the immediate one gives up. A normal one then waits
+        # its 30 s again. A look must not: neither restart that wait nor, during
+        # a normal attempt's 25 s timeout, bring the next one forward.
+        for wraps_at in (None, 16000, 40000, 50000):
+            clock = [] if wraps_at is None else ["clock:%d" % (WRAP - 120000 - wraps_at)]
+            with self.subTest(wraps_at=wraps_at):
+                log = self.simulate(*clock, *BOOT_AND_FIRST_DROP, "mark", "router:0", "drop",
+                                    "run:5000", "give_up:1", "run:100000")
+                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 60000, 90000])
+                log = self.simulate(*clock, *BOOT_AND_FIRST_DROP, "mark", "router:0", "drop",
+                                    "run:35000", "give_up:1", "run:15000", "give_up:0", "run:60000")
+                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 45000, 85000, 100000])
+
     def test_phone_can_reconnect_after_its_bluetooth_link_drops(self):
         # Phones reconnect by themselves, so a look must not start the moment one
         # goes away, also when that happens again and again.

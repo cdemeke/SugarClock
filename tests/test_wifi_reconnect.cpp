@@ -41,10 +41,21 @@ bool ble_is_connected() { return ble_connected; }
 static bool pairing_open = false;
 bool ble_pairing_open() { return pairing_open; }
 
+// An attempt that gives up before associating, as one short of memory for its
+// certificate would: start_attempt() restarts the wait and goes back to it.
+static bool gave_up = false;
+static void give_up() {
+    WiFi.join_at = 0;
+    retry_wait_start_ms = millis();
+    gave_up = true;
+}
+
 static void step() {
     sim_now += 10;
     WiFi.tick();
     wifi_loop();
+    if (gave_up) state = WIFI_ST_RETRY_WAIT;
+    gave_up = false;
 }
 static void run(uint64_t ms) {
     for (uint64_t end = sim_now + ms; sim_now < end;) step();
@@ -74,6 +85,7 @@ int main(int argc, char** argv) {
         else if (name == "bluetooth") ble_connected = value;
         else if (name == "pairing") pairing_open = value;
         else if (name == "slow") WiFi.fail_ms = value;      // how long finding nothing takes
+        else if (name == "give_up") WiFi.began = value ? give_up : nullptr;
         else if (name == "late_start") WiFi.late_result = true;
         else if (name == "late") WiFi.emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_NO_AP_FOUND);
         else if (name == "scan") sim_log(wifi_scan_start() ? "scan" : "scan_refused");
