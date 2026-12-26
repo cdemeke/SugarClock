@@ -60,6 +60,7 @@ struct {
     unsigned lookups = 0, opens = 0, sends = 0, polls = 0, stops = 0;
     int replySize = 48;
     bool open = false, unread = false;
+    bool invalidateOnReceive = false;
 } udp;
 
 // WiFi.hostByName() is deliberately missing: it is not safe beside another lookup.
@@ -117,6 +118,7 @@ struct WiFiUDP {
     int parsePacket() {
         assert(udp.open && !udp.unread);
         ++udp.polls;
+        if (udp.invalidateOnReceive) netcheck_configuration_changed();
         udp.unread = udp.replySize > 0;
         return udp.replySize;
     }
@@ -283,6 +285,76 @@ void prepare_ntp(bool providerAlreadyReached = false) {
         run_pass();
     }
     assert(step == STEP_NTP && !udp.opens && netcheck_ntp() == NC_UNKNOWN);
+}
+
+void test_udp_while_busy() {
+    // A short pause neither receives nor resends. The original reply is valid.
+    prepare_ntp();
+    finish_probes();
+    udp.replySize = 48;
+    now += 100;
+    netcheck_while_busy();
+    assert(udp.open && udp.polls == 1);
+    netcheck_loop();
+    assert(netcheck_ntp() == NC_OK && udp.sends == 1 && udp.stops == 1);
+
+    // A long update must not retain UDP buffers or accept a queued late reply.
+    prepare_ntp();
+    now = UINT32_MAX - SETTLE_MS - 999;
+    finish_probes();
+    udp.replySize = 48;
+    now += 2999;
+    netcheck_while_busy();
+    assert(udp.open && udp.polls == 1);
+    ++now;
+    netcheck_while_busy();
+    assert(!udp.open && udp.stops == 1 && netcheck_ntp() == NC_UNKNOWN);
+    now += 57000;
+    netcheck_while_busy();
+    netcheck_loop();
+    assert(netcheck_ntp() == NC_FAIL && udp.sends == 1 && udp.polls == 1 && udp.stops == 1);
+
+    // A provider failure can invalidate skipped stages before timeout publication.
+    prepare_ntp(true);
+    finish_probes();
+    now += 3000;
+    netcheck_while_busy();
+    responseCode = -1;
+    ++generation;
+    udp.replySize = 48;
+    finish_probes();
+    assert(netcheck_ntp() == NC_OK && udp.sends == 2 && udp.stops == 2);
+
+    // Callbacks invalidate immediately but only the main loop closes the socket.
+    prepare_ntp();
+    finish_probes();
+    on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {});
+    on_wifi_event(ARDUINO_EVENT_WIFI_STA_GOT_IP, {});
+    assert(udp.open);
+    netcheck_while_busy();
+    assert(!udp.open && udp.stops == 1 && udp.polls == 1);
+    netcheck_loop();
+    assert(step == STEP_WAIT_SETTLE && netcheck_ntp() == NC_UNKNOWN);
+
+    // A sampled disconnect must also survive a reconnect before the next probe.
+    prepare_ntp();
+    finish_probes();
+    connected = false;
+    netcheck_while_busy();
+    connected = true;
+    netcheck_loop();
+    assert(udp.stops == 1 && udp.sends == 1 && step == STEP_WAIT_SETTLE);
+
+    // A settings event during the receive must beat a seemingly valid reply.
+    prepare_ntp();
+    finish_probes();
+    now += 20;
+    udp.replySize = 48;
+    udp.invalidateOnReceive = true;
+    netcheck_loop();
+    assert(udp.stops == 1 && netcheck_ntp() == NC_UNKNOWN && !netcheck_last_run_ms());
+    netcheck_loop();
+    assert(step == STEP_WAIT_SETTLE && !netcheck_summary()[0]);
 }
 
 void test_udp_timing() {
@@ -647,6 +719,7 @@ int main() {
     cfg.glucose_enabled = true;
     strcpy(cfg.server_url, "https://example.test/api");
     test_provider_recovery();
+    test_udp_while_busy();
     test_udp_timing();
     test_udp_cleanup();
     test_udp_provider_changes();

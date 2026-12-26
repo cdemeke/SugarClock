@@ -60,8 +60,11 @@ static bool provider_response_ok = false;
 // signal configuration_changed.
 static WiFiUDP ntp_udp;
 static bool ntp_pending = false;
+static bool ntp_expired = false;
+static uint32_t ntp_started_ms;
 
 static void cancel_ntp() {
+    ntp_expired = false;
     if (ntp_pending) {
         ntp_udp.stop();
         ntp_pending = false;
@@ -228,10 +231,23 @@ static bool send_ntp() {
     return true;
 }
 
-// A miss is provisional while the socket is open. Check the original deadline
-// first even if HTTP, BLE or OTA gated the main loop for the entire interval.
+// Keep the socket lifetime bounded even if a network worker holds the gate
+// for minutes. Leave provider evidence and publication to the next normal
+// pass, which may need to discard this run or resume a skipped DNS/TLS stage.
+void netcheck_while_busy() {
+    if (!ntp_pending) return;
+    if (configuration_changed || !wifi_is_connected()) {
+        configuration_changed = true;
+        cancel_ntp();
+    } else if (uint32_t(millis()) - ntp_started_ms >= NTP_TIMEOUT_MS) {
+        cancel_ntp();
+        ntp_expired = true;
+    }
+}
+
 static NetCheckResult probe_ntp() {
-    static uint32_t started_ms, last_poll_ms;
+    static uint32_t last_poll_ms;
+    if (ntp_expired) return NC_FAIL;
     if (!ntp_pending) {
         const NetCheckResult found = run_probe(STEP_NTP, NTP_PROBE_HOST);
         if (found == NC_UNKNOWN) return NC_UNKNOWN;
@@ -241,10 +257,10 @@ static NetCheckResult probe_ntp() {
         }
         if (!send_ntp()) return NC_FAIL;
         ntp_pending = true;
-        started_ms = last_poll_ms = millis();
+        ntp_started_ms = last_poll_ms = millis();
     } else {
         const uint32_t now = millis();
-        if (now - started_ms >= NTP_TIMEOUT_MS) {
+        if (now - ntp_started_ms >= NTP_TIMEOUT_MS) {
             cancel_ntp();
             Serial.println("[NETCHK] NTP FAILED (UDP 123 likely blocked)");
             return NC_FAIL;
@@ -395,11 +411,18 @@ void netcheck_loop() {
             }
             step = STEP_NTP;
             break;
-        case STEP_NTP:
-            res_ntp = probe_ntp();
+        case STEP_NTP: {
+            const NetCheckResult ntp_result = probe_ntp();
+            // An event can arrive during the lookup, send or receive itself.
+            if (configuration_changed) {
+                cancel_ntp();
+                return;
+            }
+            res_ntp = ntp_result;
             if (res_ntp == NC_UNKNOWN) return;
             step = STEP_DONE;
             break;
+        }
         default:
             break;
     }
