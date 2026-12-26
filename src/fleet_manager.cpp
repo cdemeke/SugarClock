@@ -59,7 +59,8 @@ static std::atomic<bool> local_request_pending{false};
 // Outcome of the last explicit request's visit; published before pending clears.
 static std::atomic<bool> local_request_failed{false};
 static bool restart_requested = false;
-static uint32_t next_attempt_ms = 0;
+// Web requests and OTA outcomes can advance the deadline from another task.
+static std::atomic<uint32_t> next_attempt_ms{0};
 static unsigned failure_count = 0;
 
 static char pending_ota_command[37];
@@ -763,7 +764,12 @@ void fleet_init() {
 }
 
 void fleet_loop() {
-    if (worker_running || http_is_fetching() || ota_is_busy() || !wifi_is_connected() || wifi_is_ap_mode() ||
+    if (worker_running) return;
+    const bool retry = failure_count != 0;
+    // Even an existing BLE pause couldn't start us earlier. Explicit requests
+    // move the target to now, so the next pass sees them during backoff too.
+    if (!scnet::management_ready(millis(), next_attempt_ms, true, retry)) return;
+    if (http_is_fetching() || ota_is_busy() || !wifi_is_connected() || wifi_is_ap_mode() ||
         !time_is_available()) return;
     bool grouped=ble_network_batch_window();
     portENTER_CRITICAL(&manual_intent_mux);
@@ -771,8 +777,12 @@ void fleet_loop() {
     portEXIT_CRITICAL(&manual_intent_mux);
     // A phone-requested check is monitored for a bounded time, like an install.
     bool explicit_pending = manual_pending || local_request_pending;
-    if(!scnet::management_ready(millis(),next_attempt_ms,grouped,failure_count!=0,
-                               http_dexcom_due_within(300000),explicit_pending)) return;
+    const uint32_t target = next_attempt_ms;
+    const uint32_t now = millis();
+    // Consult Dexcom only when its answer can change the scheduling decision.
+    if (!scnet::management_ready(now, target, grouped, retry, false, explicit_pending)) return;
+    if (!scnet::management_ready(now, target, grouped, retry, true, explicit_pending) &&
+        http_dexcom_due_within(300000)) return;
     if(!ble_acquire_network()) return;
     Serial.printf("[NET SCHEDULE] Management start grouped=%d retry=%u\n",int(grouped),failure_count);
     worker_running = true;
