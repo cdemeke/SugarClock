@@ -20,7 +20,8 @@ class SetupAddressTests(unittest.TestCase):
         width = display[display.index('int display_text_width('):display.index('void display_draw_text_scrolled(')]
         marquee = display[display.index('static char scroll_text['):display.index('int display_draw_glucose(')]
         start = fixture.index('void display_scroll_reset()')
-        end = fixture.index('void display_draw_text(')
+        # Leave the following mock and any surrounding test guards intact.
+        end = fixture.index('\n', fixture.index('bool display_scroll_text(', start)) + 1
         fixture = fixture[:start] + width + marquee + fixture[end:]
         wifi = (ROOT / 'src/wifi_manager.cpp').read_text()
         grace = re.search(r'#define WIFI_AP_SHUTDOWN_GRACE_MS (\d+)', wifi).group(1)
