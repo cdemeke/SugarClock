@@ -1412,6 +1412,7 @@ struct SettingsPage: View {
 }
 
 struct DraftField: View {
+    @EnvironmentObject var model: ClockModel
     let field: [String: Any]
     @Binding var draft: SettingsDraft
     let settings: [String: Any]
@@ -1479,21 +1480,51 @@ struct DraftField: View {
                     ForEach(choices.keys.sorted(), id: \.self) { v in Text(choices[v] ?? "").tag(String(v)) }
                 }
                 .labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading).fieldSurface(elevated: true)
+            } else if key == "brightness" {
+                RawBrightnessField(brightness: model.rawBrightness, field: field)
+                    .id(model.draftSessionID)
             } else {
                 TextField(label(key), text: text)
                     .keyboardType(type == "int" ? .decimalPad : .default)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .fieldSurface(elevated: true)
-                if key == "brightness" {
-                    Slider(
-                        value: Binding(get: { Double(draft.text[key] ?? "") ?? 40 }, set: { draft.setText(String(Int($0)), key: key) }),
-                        in: Double(field["min"] as? Int ?? 1)...Double(field["max"] as? Int ?? 255),
-                        step: 1
-                    ).tint(SugarTheme.accent)
-                }
             }
         }
+    }
+}
+
+private struct RawBrightnessField: View {
+    @EnvironmentObject var model: ClockModel
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject var brightness: BrightnessSliderEdit
+    let field: [String: Any]
+
+    var body: some View {
+        let session = model.draftSessionID
+        let text = Binding(
+            get: { brightness.rawText(in: model) },
+            set: { brightness.setRawText($0, session: session, model: model) }
+        )
+        TextField(label("brightness"), text: text)
+            .keyboardType(.decimalPad)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .fieldSurface(elevated: true)
+        Slider(
+            value: Binding(
+                get: { Double(text.wrappedValue) ?? 40 },
+                set: { brightness.set($0, session: session, model: model) }
+            ),
+            in: Double(field["min"] as? Int ?? 1)...Double(field["max"] as? Int ?? 255),
+            step: 1,
+            onEditingChanged: { brightness.editingChanged($0, session: session, model: model) }
+        )
+        .tint(SugarTheme.accent)
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { brightness.finish(session: session, model: model) }
+        }
+        .onDisappear { brightness.finish(session: session, model: model) }
     }
 }
 
