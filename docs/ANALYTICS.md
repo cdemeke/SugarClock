@@ -69,6 +69,7 @@ Limits:
 - `unknown` is an unreadable referrer, or internal navigation with no stored label (for example a `noopener` new tab or blocked storage).
 - Only the listed hosts are recognised; everything else is `other`. A host label does not distinguish ads from organic results.
 - For PostHog’s domain reports, `$referring_domain` and `$session_entry_referring_domain` receive normalized names for recognized sources (e.g. google.com for regional Google hosts) or `$direct` for no referrer. Other and unknown sources omit those fields. Use `entry_source` for the complete breakdown. No UTM values are collected.
+- To find the landing page, use the earliest `$pageview` in each session. Clearing SDK attribution can remove or reset `$session_entry_url` on later pages.
 
 ### Shared setup link
 

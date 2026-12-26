@@ -76,7 +76,7 @@
     [/^(?:www\.)?google\.(?:com|[a-z]{2}|com?\.[a-z]{2})$|^com\.google\.android\.googlequicksearchbox$/, "google"],
     [/^(?:www\.|cn\.)?bing\.com$/, "bing"],
     [/^(?:www\.|html\.|lite\.)?duckduckgo\.com$/, "duckduckgo"],
-    [/^(?:[a-z]{2}\.)?search\.yahoo\.com$/, "yahoo"],
+    [/^(?:[a-z]{1,2}\.)?search\.yahoo\.com$/, "yahoo"],
     [/^(?:www\.)?ecosia\.org$/, "ecosia"],
     [/^search\.brave\.com$/, "brave"],
     [/^(?:www\.)?baidu\.com$|^m\.baidu\.com$/, "baidu"],
@@ -164,7 +164,7 @@
     }
   }
 
-  var privateKeys = /(?:utm_[a-z0-9_]+|gad_source|mc_cid|gclid|gclsrc|dclid|gbraid|wbraid|fbclid|msclkid|twclid|li_fat_id|igshid|ttclid|rdt_cid|epik|qclid|sccid|oppref|bfcid|irclid|_kx|ph_keyword|referring_domain)$/i;
+  var privateKeys = /(?:utm_[a-z0-9_]+|gad_[a-z0-9_]+|mc_cid|gclid|gclsrc|dclid|gbraid|wbraid|fbclid|msclkid|twclid|li_fat_id|igshid|ttclid|rdt_cid|epik|qclid|sccid|oppref|bfcid|irclid|_kx|ph_keyword|referring_domain)$/i;
   var script = document.createElement("script");
   script.async = true;
   script.src = config.assetHost + "/static/array.js";

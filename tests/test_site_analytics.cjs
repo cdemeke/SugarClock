@@ -339,7 +339,7 @@ test('classifies the entry source into fixed labels without keeping the referrer
     ['https://www.google.com/', 'google'], ['https://google.co.uk/search?q=sentinel', 'google'],
     ['android-app://com.google.android.googlequicksearchbox/', 'google'],
     ['https://www.bing.com/', 'bing'], ['https://duckduckgo.com/', 'duckduckgo'],
-    ['https://uk.search.yahoo.com/', 'yahoo'], ['https://old.reddit.com/r/sentinel', 'reddit'],
+    ['https://uk.search.yahoo.com/', 'yahoo'], ['https://r.search.yahoo.com/', 'yahoo'], ['https://old.reddit.com/r/sentinel', 'reddit'],
     ['https://l.facebook.com/', 'facebook'], ['https://t.co/sentinel', 'x'],
     ['https://m.youtube.com/', 'youtube'], ['https://news.ycombinator.com/', 'hacker_news'],
     ['https://github.com/sentinel', 'github'],
@@ -451,6 +451,7 @@ test('removes campaign, search and referrer data from payloads and SDK storage',
   assert.equal(page.removed.length, count + 3);
   const event = { properties: {
     utm_source: 'sentinel', $session_entry_utm_campaign: 'sentinel', $initial_gclid: 'sentinel', fbclid: 'sentinel',
+    gad_source: 'sentinel', gad_campaignid: 'sentinel', $session_entry_gad_campaignid: 'sentinel',
     ph_keyword: 'sentinel', $referring_domain: 'sentinel.example', $session_entry_referring_domain: 'sentinel.example',
     $referrer: 'https://sentinel.example/private', $session_entry_referrer: 'https://sentinel.example/',
     entry_source: 'other', section: 'install', utm_source_platform: 'sentinel',
