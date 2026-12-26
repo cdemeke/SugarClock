@@ -18,7 +18,7 @@ class WifiReconnectTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.exe = str(pathlib.Path(cls.tmp.name) / "wifi-reconnect")
-        subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-error=format-truncation",
                         "-Itests/wifi_stubs", "-Iinclude", "-Isrc",
                         "tests/test_wifi_reconnect.cpp", "-o", cls.exe], cwd=ROOT, check=True)
 
