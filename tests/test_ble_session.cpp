@@ -124,7 +124,7 @@ void reset() {
  connectedAt=lastActivity=0;sessionEpoch=0;now=1000;
  windowUntil=passkeyUntil=0;storedBond=true;ble_hs_cfg.sm_sc_only=true;
  admittedPairing=false;bondOrder=scble::BondOrder();storedBonds.clear();unpaired.clear();
- savedOrder.clear();orderWrites=0;
+ savedOrder.clear();orderWrites=0;working=false;
  clearMailbox();
 }
 int main() {
@@ -181,12 +181,15 @@ int main() {
 
  // A disconnect cancels queued work, but the loop may still be reading a
  // command when the same handle reconnects. Only its old reply is discarded.
+ reset();callbacks.onAuthenticationComplete(peer);assert(allowed(peer));
+ const uint32_t requestEpoch=sessionEpoch;
  working=true;receiver.id=4;receiver.used=receiver.total=scble::MaxMessage;
  memset(receiver.bytes,0x5a,receiver.used);
  response[0]='x';responseLen=1;responsePending=true;lastID=3;
  callbacks.onDisconnect(server,peer,534);
+ assert(sessionEpoch==requestEpoch+1 && !allowed(peer) && working);
  callbacks.onAuthenticationComplete(peer);
- assert(sessionEpoch==5 && allowed(peer) && working);
+ assert(sessionEpoch==requestEpoch+2 && allowed(peer) && working);
  assert(!response[0] && !responseLen && !responsePending && !lastID);
  assert(receiver.id==4 && receiver.used==scble::MaxMessage);
  for(size_t i=0;i<receiver.used;++i) assert(receiver.bytes[i]==0x5a);
