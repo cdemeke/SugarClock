@@ -17,7 +17,7 @@ const labels = {
   event: "Event countdown",
   ip: "Connection address",
 };
-let selectedMode = "glucose";
+let selectedMode;
 function notice(message) {
   $("feedback").textContent = message;
 }
@@ -259,13 +259,13 @@ let galleryDevices = [];
 let lastGalleryFrame = 0;
 function renderComparison(s) {
   const options = COMPARISON_OPTIONS[s.mode];
-  const eligible = Boolean(COMPARISON_OPTIONS[selectedMode]);
-  $("compare").disabled = !eligible;
-  const active = $("compare").checked && Boolean(options);
+  const compare = $("compare");
+  compare.toggleAttribute("disabled", !COMPARISON_OPTIONS[selectedMode]);
+  const active = compare.checked && Boolean(options);
   document.body.classList.toggle("comparing", active);
-  $("comparison-grid").hidden = !active;
-  device.hidden = active;
-  $("appearance").disabled = active;
+  $("comparison-grid").toggleAttribute("hidden", !active);
+  device.toggleAttribute("hidden", active);
+  $("appearance").toggleAttribute("disabled", active);
   if (!active) return;
   if (galleryMode !== s.mode) {
     galleryMode = s.mode;
@@ -291,6 +291,10 @@ function renderComparison(s) {
 $("comparison-grid").addEventListener("clock-button", (e) =>
   sim.button(e.detail.name, e.detail.kind),
 );
+function updateLabel(id, text) {
+  const label = $(id);
+  if (label.textContent !== text) label.textContent = text;
+}
 function render() {
   const s = sim.snapshot();
   // Restart the weather animation when returning to the screen, as on firmware.
@@ -299,24 +303,34 @@ function render() {
       s.modeStartedAt,
       s.weather.animationStartedAt || 0,
     );
-  if (s.mode !== "ip") selectedMode = s.mode;
+  // The temporary IP display keeps the underlying mode's controls.
+  if (s.mode !== "ip" && selectedMode !== s.mode) {
+    selectedMode = s.mode;
+    document.querySelectorAll("[data-panel]").forEach((el) => {
+      el.toggleAttribute(
+        "hidden",
+        !el.dataset.panel.split(" ").includes(selectedMode),
+      );
+    });
+  }
   renderComparison(s);
   if (!device.hidden) device.state = s;
-  $("mode").value = selectedMode;
-  $("nap").checked = s.pet.nap;
-  document
-    .querySelectorAll("[data-panel]")
-    .forEach(
-      (el) => (el.hidden = !el.dataset.panel.split(" ").includes(selectedMode)),
-    );
-  $("pomodoro-info").textContent =
-    `${s.pomodoro.phase === "work" ? "Work" : "Break"} · ${s.pomodoro.running ? "Running" : "Paused"}`;
-  $("stopwatch-info").textContent =
-    `${(s.stopwatch.elapsedMs / 1000).toFixed(2)} seconds · ${s.stopwatch.running ? "Running" : "Paused"}`;
-  $("event-info").textContent =
+  if ($("mode").value !== selectedMode) $("mode").value = selectedMode;
+  if ($("nap").checked !== s.pet.nap) $("nap").checked = s.pet.nap;
+  updateLabel(
+    "pomodoro-info",
+    `${s.pomodoro.phase === "work" ? "Work" : "Break"} · ${s.pomodoro.running ? "Running" : "Paused"}`,
+  );
+  updateLabel(
+    "stopwatch-info",
+    `${(s.stopwatch.elapsedMs / 1000).toFixed(2)} seconds · ${s.stopwatch.running ? "Running" : "Paused"}`,
+  );
+  updateLabel(
+    "event-info",
     s.event.remainingMs > 0
       ? `${Math.ceil(s.event.remainingMs / 1000).toLocaleString()} seconds remaining`
-      : "Your event is here!";
+      : "Your event is here!",
+  );
   requestAnimationFrame(render);
 }
 render();
