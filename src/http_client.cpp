@@ -327,6 +327,10 @@ static bool libre_fetch_glucose() {
 
     if (!ok) {
         if (attempted) failure_count++;
+        // A manual test can reach the worker before SNTP. Only a clock wait
+        // (no attempt, code 0) should leave the first scheduled poll due.
+        // The scheduler reads this after fetch_running clears.
+        else if (!ever_received && last_response_code == 0) last_poll_ms = 0;
         return false;
     }
 
