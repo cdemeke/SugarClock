@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+constexpr int NOTIFY_TEXT_CAPACITY = 64;  // Includes the terminating NUL.
+
 // Initialize notification engine
 void notify_init();
 

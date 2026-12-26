@@ -7,7 +7,7 @@
 #define MAX_NOTIFICATIONS 3
 
 struct Notification {
-    char text[64];
+    char text[NOTIFY_TEXT_CAPACITY];
     unsigned long expire_ms;
     bool urgent;
     bool active;
