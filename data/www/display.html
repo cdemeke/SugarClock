@@ -130,6 +130,7 @@
         const liveDisplay=startLiveDisplay({
             canvas:document.getElementById('live-display'),
             status:document.getElementById('live-frame-status'),
+            onReadingChange:readingChanged,
             onMode(mode){
                 I18n.text(document.getElementById('display-state'), friendlyMode(mode));
                 document.getElementById('live-display').setAttribute('aria-label','Clock display: '+friendlyMode(mode));
@@ -137,10 +138,11 @@
         });
 
         let glucoseDisplayLocked = false;
+        let changingDisplay=false, statusPending=null;
         function updateDisplayLock(locked){
             const wasLocked=glucoseDisplayLocked;
             glucoseDisplayLocked=locked===true;
-            document.querySelectorAll('.display-nav-btn').forEach(button=>button.disabled=glucoseDisplayLocked);
+            document.querySelectorAll('.display-nav-btn').forEach(button=>button.disabled=changingDisplay||glucoseDisplayLocked);
             const status=document.getElementById('display-control-status');
             if(glucoseDisplayLocked)I18n.text(status, 'Blood sugar display is locked while glucose is low.');
             else if(wasLocked)I18n.text(status, '', false);
@@ -174,7 +176,8 @@
         const STATUS_TIMEOUT_MS=4500;
         // Keep the last reading through one failed poll, then say it is unavailable.
         const READING_GRACE_MS=15000;
-        let statusPending=false,statusAgain=false,statusAsked=null,statusAge=0;
+        let statusAsked=null,statusAge=0,revisionCoolingDown=false;
+        let revisionSupported=false, retriedLateStatus=false;
         // Either clock can lose time (sleep, or a corrected wall clock), so trust the longer one.
         function sinceStatus(asked=statusAsked){return Math.max(performance.now()-asked.mono,Date.now()-asked.wall);}
         function readingExpired(){return !latestReading||sinceStatus()>READING_GRACE_MS;}
@@ -187,21 +190,70 @@
             advanceAge();renderReading();
         }
 
-        // After a change, a request already on its way may be out of date: ask once more when it ends.
-        function refreshAfterChange(){if(statusPending)statusAgain=true;else refresh();}
+        // A frame can retire a pending reply, but only public status can supply a reading.
+        // Coalesce changes behind one request and allow at most one extra GET per five seconds.
+        function readingChanged(){
+            if(document.hidden||changingDisplay)return;
+            const card=document.querySelector('.display-hero-card');
+            const rect=card?.getBoundingClientRect?.();
+            if(rect?.height && (rect.bottom<=0 || rect.top>=innerHeight) && !card.contains(document.activeElement))return;
+            revisionSupported=true;
+            if(statusPending){
+                statusPending.superseded=true;
+                statusPending.recheck=!revisionCoolingDown;
+            }else if(!revisionCoolingDown){
+                revisionCoolingDown=true;
+                setTimeout(()=>{revisionCoolingDown=false;},5000);
+                refresh();
+            }
+        }
+        // Navigation and visibility refreshes take precedence over a queued hint.
+        function refreshAfterChange(){if(statusPending)statusPending.again=true;else refresh();}
+        function validStatus(d){
+            // Legacy clocks can omit fields. Revision-capable public status always includes these.
+            if(typeof d?.valid!=='boolean'||(d.valid&&(!Number.isSafeInteger(d.glucose)||d.glucose<=0)))return false;
+            if((revisionSupported||'use_mmol' in d)&&typeof d.use_mmol!=='boolean')return false;
+            if((revisionSupported||'glucose_display_locked' in d)&&typeof d.glucose_display_locked!=='boolean')return false;
+            if((revisionSupported||'data_age_sec' in d)&&!Number.isSafeInteger(d.data_age_sec))return false;
+            return !('delta' in d)||Number.isFinite(d.delta);
+        }
         async function refresh(){
-            if(statusPending)return;
-            statusPending=true;
+            // A successful in-flight GET covers a heartbeat. If it fails, keep the missed poll.
+            if(statusPending){statusPending.heartbeatDue=true;return;}
+            const request=statusPending={again:false,recheck:false,superseded:false,heartbeatDue:false};
             const asked={mono:performance.now(),wall:Date.now()};
-            const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),STATUS_TIMEOUT_MS);
+            const controller=new AbortController();
+            const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden;
+            // Release the slot even if a cancelled fetch or JSON body settles much later.
+            function finish(){
+                if(statusPending!==request)return;
+                clearTimeout(timeout);
+                statusPending=null;
+                if(document.hidden)return;
+                if(request.again||request.heartbeatDue)refresh();
+                else if(request.recheck)readingChanged();
+            }
+            const timeout=setTimeout(()=>{
+                if(!obsolete()&&readingExpired())showUnavailable();
+                controller.abort();
+                finish();
+            },STATUS_TIMEOUT_MS);
             try{
-                const sr=await fetch('/api/status',{signal:controller.signal});
-                if(!sr.ok)throw new Error('Status unavailable');
+                const sr=await fetch('/api/status',{signal:controller.signal,cache:'no-store',mode:'same-origin',redirect:'error'});
+                if(obsolete())return;
+                if(!sr.ok||sr.status!==200)throw new Error('Status unavailable');
                 const d=await sr.json();
+                if(obsolete())return;
                 // A sleeping device can deliver a reply long after it was sent. Ask again instead of showing it.
-                if(sinceStatus(asked)>READING_GRACE_MS){statusAgain=true;return;}
+                if(sinceStatus(asked)>STATUS_TIMEOUT_MS){
+                    if(retriedLateStatus)throw new Error('Expired status');
+                    retriedLateStatus=request.again=true;
+                    return;
+                }
+                if(!validStatus(d))throw new Error('Invalid status');
+                retriedLateStatus=request.heartbeatDue=false;
                 latestReading=d;statusAsked=asked;statusAge=d.data_age_sec;
-                updateDisplayLock(d.glucose_display_locked);
+                if(typeof d.glucose_display_locked==='boolean')updateDisplayLock(d.glucose_display_locked);
                 // Status carries its own units preference so readings and labels stay atomic.
                 if(typeof d.use_mmol==='boolean')readingUnits=d.use_mmol;
                 advanceAge();renderReading();
@@ -209,8 +261,8 @@
                 I18n.text(document.getElementById('wifi-rssi'), I18n.message("{0} dBm", [d.wifi_rssi]));
                 I18n.text(document.getElementById('failure-count'), d.failure_count ?? 0, false);
                 I18n.text(document.getElementById('uptime'), Number.isFinite(d.uptime_sec) ? fmtUp(d.uptime_sec) : '--', false);
-            }catch(e){if(readingExpired())showUnavailable();}
-            finally{clearTimeout(timeout);statusPending=false;if(statusAgain){statusAgain=false;refresh();}}
+            }catch(e){if(!obsolete()&&readingExpired())showUnavailable();}
+            finally{finish();}
         }
 
         async function loadCapabilities(){
@@ -235,6 +287,8 @@
         }
 
         async function changeDisplay(direction){
+            if(changingDisplay)return;
+            changingDisplay=true;
             const status=document.getElementById('display-control-status');
             const buttons=document.querySelectorAll('.display-nav-btn');
             buttons.forEach(button=>button.disabled=true);
@@ -242,13 +296,18 @@
             try{
                 const response=await fetch('/api/display/'+direction,{method:'POST'});
                 const result=await response.json();
-                updateDisplayLock(result.locked);
+                if(statusPending){
+                    statusPending.superseded=true;
+                    statusPending.recheck=false;
+                }
+                if(typeof result.locked==='boolean')updateDisplayLock(result.locked);
                 if(!response.ok)throw new Error(result.error||'Unable to change display');
+                liveDisplay.resetRevision?.();
                 if(result.mode)I18n.text(document.getElementById('display-state'), friendlyMode(result.mode));
                 I18n.text(status, result.message || 'Clock display changed');
-                setTimeout(()=>{refreshAfterChange();liveDisplay.refresh();},200);
+                setTimeout(()=>{if(!document.hidden){refreshAfterChange();liveDisplay.refresh();}},200);
             }catch(e){I18n.text(status, e.message || 'Unable to change display');}
-            finally{buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
+            finally{changingDisplay=false;buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
         }
 
         refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);loadCapabilities();
