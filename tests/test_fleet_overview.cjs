@@ -22,6 +22,24 @@ class Element {
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
   all(tag) { return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.all(tag)]); }
 }
+class HTMLElement extends Element {
+  append(...children) {
+    for (const child of children) child.parentNode = this;
+    super.append(...children);
+  }
+  after(child) {
+    const siblings = this.parentNode.children;
+    child.parentNode = this.parentNode;
+    siblings.splice(siblings.indexOf(this) + 1, 0, child);
+  }
+  remove() {
+    const siblings = this.parentNode.children;
+    const index = siblings.indexOf(this);
+    assert.notEqual(index, -1);
+    siblings.splice(index, 1);
+    this.parentNode = null;
+  }
+}
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const I18n = require('./i18n_harness.cjs');
 const source = fs.readFileSync('fleet/sugarfleet/static/overview.js', 'utf8');
@@ -40,7 +58,7 @@ async function boot(initial) {
   let response = initial;
   const calls = [];
   const fleet = {
-    element(tag, text, className) {const el = new Element(tag, I18n.t(text)); el.className = className; return el;},
+    element(tag, text, className) {const el = new HTMLElement(tag, I18n.t(text)); el.className = className; return el;},
     label(value) {return value;},
     async request(...args) {calls.push(args); if (response instanceof Error) throw response; return typeof response === 'function' ? response(...args) : response;},
     async action(button, output, callback) {button.disabled = true; try {await callback();} finally {button.disabled = false;}},
@@ -191,6 +209,76 @@ test('locations group by country, expand to cities, and link to exact device loc
   assert.equal(unknown.tag, 'div');
   spain.listeners.click();
   assert.equal(app.node('location-counts').children[0].children.length, 3);
+});
+
+test('country toggles keep the button, other open cities and following rows in place', async () => {
+  const location_counts = {CA: 2, 'Montréal, QC, CA': 3, 'Paris, FR': 1};
+  for (let i = 0; i < 1000; i++) location_counts[`City ${i}, US`] = 1;
+  const app = await boot(payload({location_counts, counts: {...payload().counts, active_30d: 1006}}));
+  const root = app.node('location-counts');
+  const [list] = root.children;
+  const [us, cities, canada, france] = list.children;
+  const original = [...cities.children];
+  assert.equal(original.length, 1000);
+  assert.equal(canada.type, 'button');
+  assert.equal(canada.attributes['aria-expanded'], 'false');
+  let focusCalls = 0;
+  canada.focus = () => focusCalls++;
+  for (let i = 0; i < 10; i++) {
+    canada.listeners.click();
+    const open = i % 2 === 0;
+    assert.ok(root.children[0] === list);
+    assert.equal(list.children[0], us);
+    assert.equal(list.children[1], cities);
+    assert.ok(original.length === cities.children.length && original.every((row, index) => row === cities.children[index]));
+    assert.equal(list.children[2], canada);
+    assert.equal(list.children.at(-1), france);
+    assert.equal(list.children.length, open ? 5 : 4);
+    assert.equal(us.attributes['aria-expanded'], 'true');
+    assert.equal(canada.attributes['aria-expanded'], String(open));
+    assert.equal(focusCalls, i + 1);
+    if (open) {
+      const [montreal, other] = list.children[3].children;
+      assert.equal(montreal.href, '/admin/devices?location=Montr%C3%A9al%2C%20QC%2C%20CA');
+      assert.equal(montreal.children[1].textContent, '3');
+      assert.equal(byClass(montreal, 'span', 'bar-fill')[0].style.width, '0.3%');
+      assert.equal(other.href, '/admin/devices?location=CA');
+      assert.match(other.textContent, /\(other\)2/);
+    }
+  }
+  assert.equal(app.calls.length, 1);
+});
+
+test('country choices survive range changes and refresh with new city data and scale', async () => {
+  const app = await boot(payload({breakdowns: {
+    30: {feature_denominator: 7, location_counts: {'Boston, US': 3, 'Dallas, US': 2, 'Toronto, CA': 1, CA: 1}},
+    7: {feature_denominator: 2, location_counts: {'Toronto, CA': 2}},
+  }}));
+  const root = app.node('location-counts');
+  const range = app.node('locations-range');
+  const [us, canada] = root.all('button');
+  canada.listeners.click();
+  us.listeners.click();
+  range.children[0].listeners.click();
+  assert.equal(root.all('a')[0].href, '/admin/devices?location=Toronto%2C%20CA');
+  assert.equal(root.all('button').length, 0);
+  range.children[1].listeners.click();
+  assert.deepEqual(root.all('button').map(row => row.attributes['aria-expanded']), ['false', 'true']);
+  assert.equal(app.calls.length, 1);
+
+  app.respond(payload({breakdowns: {30: {feature_denominator: 10,
+    location_counts: {'Ottawa, CA': 6, 'Vancouver, CA': 2, 'Boston, US': 1, 'Dallas, US': 1}}}}));
+  await app.refresh();
+  const [updated, cities, second] = root.children[0].children;
+  assert.equal(updated.attributes['aria-expanded'], 'true');
+  assert.equal(second.attributes['aria-expanded'], 'false');
+  assert.equal(updated.children[1].textContent, '8 · 80%');
+  assert.equal(cities.children[0].href, '/admin/devices?location=Ottawa%2C%20CA');
+  updated.listeners.click();
+  assert.equal(root.all('a').length, 0);
+  updated.listeners.click();
+  assert.deepEqual(root.all('a').map(row => row.textContent), ['Ottawa6', 'Vancouver2']);
+  assert.equal(byClass(root.all('a')[0], 'span', 'bar-fill')[0].style.width, '75%');
 });
 
 test('country-only location codes render country flag emoji, link to country location filter, and omit city sublabel', async () => {

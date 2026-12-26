@@ -475,7 +475,7 @@
       0x1F1E6 - 65 + upper.charCodeAt(1)
     );
   };
-  function renderLocations(counts, total, focusKey) {
+  function renderLocations(counts, total) {
     const node = target('location-counts');
     node.replaceChildren();
     const rows = sortedCounts(counts);
@@ -510,23 +510,12 @@
     if (!locationsTouched && sorted[0] && entriesOf(sorted[0][1]).length > 1) openCountries.add(sorted[0][0]); // Open the largest country until the user chooses.
     const peak = sorted[0][1].count;
     const list = element('div', null, 'bar-list');
-    let focusTarget;
     sorted.forEach(([key, group]) => {
       const entries = entriesOf(group);
       const expandable = entries.length > 1;
       const row = element(expandable ? 'button' : entries.length ? 'a' : 'div', null, 'bar-row location-row');
-      if (expandable) {
-        row.type = 'button';
-        row.setAttribute('aria-expanded', String(openCountries.has(key)));
-        if (key === focusKey) focusTarget = row;
-        row.addEventListener('click', () => {
-          locationsTouched = true;
-          if (openCountries.has(key)) openCountries.delete(key); else openCountries.add(key);
-          renderLocations(counts, total, key);
-        });
-      } else if (entries.length) {
-        row.href = devicesLocationLink(entries[0][2]);
-      }
+      if (expandable) row.type = 'button';
+      else if (entries.length) row.href = devicesLocationLink(entries[0][2]);
       const label = element('span', null, 'bar-label');
       const emoji = countryEmoji(group.code || key);
       if (emoji) {
@@ -553,19 +542,36 @@
       value.append(element('strong', number(group.count)), document.createTextNode(` · ${Math.round(percent(group.count, total))}%`));
       row.append(label, value, bar(group.count, peak, key === 'Unknown'));
       list.append(row);
-      if (expandable && openCountries.has(key)) {
-        const cities = element('div', null, 'city-list');
+      if (!expandable) return;
+
+      // Each button owns only its city list for the current range and snapshot.
+      let cities;
+      function renderCities() {
+        const expanded = openCountries.has(key);
+        row.setAttribute('aria-expanded', String(expanded));
+        if (!expanded) {
+          cities?.remove();
+          cities = undefined;
+          return;
+        }
+        cities = element('div', null, 'city-list');
         entries.forEach(([name, count, locationKey]) => {
           const link = element('a', null, 'bar-row city-row');
           link.href = devicesLocationLink(locationKey);
           link.append(element('span', name, 'bar-label'), element('span', number(count), 'bar-value'), bar(count, peak, true));
           cities.append(link);
         });
-        list.append(cities);
+        row.after(cities);
       }
+      renderCities();
+      row.addEventListener('click', () => {
+        locationsTouched = true;
+        if (openCountries.has(key)) openCountries.delete(key); else openCountries.add(key);
+        renderCities();
+        row.focus?.();
+      });
     });
     node.append(list);
-    focusTarget?.focus?.();
   }
 
   function renderCapacity(counts, capacity) {
