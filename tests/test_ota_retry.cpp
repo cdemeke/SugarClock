@@ -74,15 +74,27 @@ void delay(uint32_t ms) { elapsed_ms += ms; poll_glucose(); report_state(); }
 void HostEsp::restart() { power_off("RESTART"); }
 
 // ---- what goes wrong after a download has dropped: "cut_3" loses power right
-// after the third flash write, "fail_KEY" can't write KEY, "open_NAME" can't open NAME
+// after the third flash write, "fail_KEY" can't write KEY, "open_NAME" can't open NAME,
+// "keep_3" can't clear the reported attempt, then loses power after the third later write
 static bool dropped;
-static unsigned writes;
+static unsigned writes, writes_after_keeping;
+static enum { KEEP_NONE, KEEP_NEXT, KEPT } keeping;
 static bool fault_is(const char* kind, const std::string& detail) { return dropped && fault == kind + detail; }
-bool nvs_can_open(const char* name) { return !fault_is("open_", name); }
+bool nvs_can_open(const char* name) {
+    if (keeping == KEEP_NEXT) {
+        keeping = KEPT;
+        std::cout << "KEPT" << std::endl;
+        return false;
+    }
+    return !fault_is("open_", name);
+}
 bool nvs_can_write(const char* key) { return !fault_is("fail_", key); }
-void nvs_written() { if (fault_is("cut_", std::to_string(writes += dropped))) power_off("POWER"); }
+void nvs_written() {
+    if (fault_is("cut_", std::to_string(writes += dropped))) power_off("POWER");
+    if (keeping == KEPT && fault == "keep_" + std::to_string(++writes_after_keeping)) power_off("POWER");
+}
 static bool connection_drops() {
-    for (const char* kind : {"closed", "cut_", "fail_", "open_"}) if (fault.rfind(kind, 0) == 0) return true;
+    for (const char* kind : {"closed", "cut_", "fail_", "open_", "keep_"}) if (fault.rfind(kind, 0) == 0) return true;
     return false;
 }
 
@@ -182,6 +194,7 @@ int HTTPClient::POST(uint8_t* body, size_t size) {
     std::getline(std::cin, body_);
     _size = int(body_.size());
     reply = body_;
+    if (fault.rfind("keep_", 0) == 0 && !keeping && path.find("/result") != std::string::npos) keeping = KEEP_NEXT;
     return atoi(code.c_str());
 }
 int mbedtls_pk_verify(mbedtls_pk_context*, int, const unsigned char*, size_t, const unsigned char*, size_t) { return fault == "bad_signature"; }

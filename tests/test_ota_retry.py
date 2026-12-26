@@ -259,6 +259,29 @@ class OtaRetryTests(unittest.TestCase):
     def test_a_power_cut_after_any_flash_write_of_the_last_drop_keeps_the_limit(self):
         self.check_power_cuts(earlier=4)
 
+    def finish_and_replace_the_target(self):
+        """The reported attempt ends for good on the service, which then offers a new target."""
+        old = dict(self.query("SELECT * FROM rollout_targets")[0])
+        rollout = dict(self.query("SELECT * FROM rollouts")[0], id=0)  # An earlier rollout.
+        self.query("UPDATE rollout_targets SET status='failed'")
+        self.admin(f"/admin/api/rollouts/{self.rollout}/retry", {})
+        for table, row in (("rollouts", rollout), ("rollout_targets", dict(old, rollout_id=0, status="rolled_back"))):
+            self.query(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", *row.values())
+
+    def test_a_power_cut_while_an_older_record_is_stored_never_strands_the_update(self):
+        for replaced in (False, True):
+            for write in range(1, 20):
+                with self.subTest(replaced=replaced, write=write):
+                    self.doCleanups()
+                    self.setUp()
+                    log = self.boot(f"keep_{write}", seconds=2 * HOUR, during=lambda kind, _: (
+                        self.finish_and_replace_the_target() if replaced and kind == "KEPT" else None))
+                    if log[-1] != ("POWER", ""):
+                        self.assertGreater(write, 7)
+                        break
+                    log = self.boot(start=self.now + 60, seconds=2 * HOUR)
+                    self.assertEqual(log[-1], ("RESTART", ""), log)
+
     def test_a_retry_that_cannot_be_saved_stays_final(self):
         for fault in ("open_sugarfleet", "fail_dl_target", "fail_dl_drops", "fail_dl_retry_at"):
             for earlier in (0, 4):

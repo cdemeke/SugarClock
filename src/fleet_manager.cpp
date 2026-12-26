@@ -254,6 +254,8 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     DisplayFlashGuard display_guard;
     Preferences prefs;
     if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+    // An older ID may still be stored. It must go before the details it needs.
+    prefs.remove("ota_cmd");
     prefs.remove("ota_outcome");
     prefs.remove("ota_reason");
     // load_identity treats ota_cmd as the commit marker. Publish it only after
