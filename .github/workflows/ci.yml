@@ -116,6 +116,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Mac installer process runner
+        timeout-minutes: 3
+        run: |
+          swiftc -parse-as-library tests/test_process_runner.swift \
+            onboarding/TC001Setup/TC001Setup/Helpers/ProcessRunner.swift -o "$RUNNER_TEMP/test-process-runner"
+          "$RUNNER_TEMP/test-process-runner"
       - run: swift test --package-path ios
       - run: xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
