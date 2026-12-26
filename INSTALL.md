@@ -65,7 +65,13 @@ Flash: [======    ]  XX.X% (used XXXXXXX bytes from 2097152 bytes)
 ========================= [SUCCESS] Took X seconds =========================
 ```
 
-Build the web UI filesystem image:
+For a **fresh install**, build the LittleFS image from the same checkout.
+The firmware contains the web UI. The default image is a formatted, empty
+448 KiB filesystem. PlatformIO keeps other data files, including any
+`config.json` or `wifi_ca.pem` you supply. Keep customized images private.
+Use matching firmware and filesystem artifacts from the same build, especially
+when restoring older versions.
+
 ```bash
 pio run --target buildfs
 ```
@@ -99,13 +105,17 @@ If the upload fails with a connection error:
 
 ## Step 4: Flash the Firmware
 
+Both options below are for **stock or new clocks**. Writing a fresh filesystem
+replaces all files on the clock, including certificates. For a configured clock,
+follow [the upgrade instructions](docs/BLE_MIGRATION.md) instead.
+
 ### Option A: PlatformIO (Recommended)
 
 ```bash
 # Upload firmware
 pio run --target upload
 
-# Upload web UI filesystem
+# Initialize LittleFS for the fresh install
 pio run --target uploadfs
 ```
 
@@ -365,16 +375,17 @@ esptool.py -p /dev/cu.usbserial-1410 -b 460800 write_flash 0x0 tc001_factory_bac
 
 ## Updating Firmware
 
-To update to a new version:
+For configured clocks, prefer a compatible signed OTA update. For a source
+build on the current partition layout, the UI updates with the firmware:
 
 ```bash
 cd SugarClock
 git pull              # if using git
 pio run --target upload    # flash firmware
-pio run --target uploadfs  # flash web UI (if changed)
 ```
 
-Your configuration is stored in NVS (non-volatile storage) and persists across firmware updates. Only a factory reset erases settings.
+Skip `uploadfs` to retain LittleFS files. If the partition layout changes, use
+[the backup and migration procedure](docs/BLE_MIGRATION.md) before flashing.
 
 ### Visual freshness allowance
 
