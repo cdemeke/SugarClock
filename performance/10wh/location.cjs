@@ -4,13 +4,16 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const {JSDOM} = require('jsdom');
 
-const [root, n, groups] = process.argv.slice(2);
+const [root, n, groups, filter] = process.argv.slice(2);
 const html = fs.readFileSync(0, 'utf8');
 const scripts = ['i18n.js', 'fleet.js'].map(file =>
   fs.readFileSync(path.join(root, 'fleet/sugarfleet/static', file), 'utf8'));
+const url = new URL('https://example.org/admin/devices');
+const selected = filter === 'q' ? '2.1.4' : 'City 0, MA, US';
+url.searchParams.set(filter || 'location', selected);
 const start = performance.now();
 const {window} = new JSDOM(html, {
-  url: 'https://example.org/admin/devices?location=City+0%2C+MA%2C+US',
+  url: url.href,
   runScripts: 'outside-only',
 });
 const doc = window.document;
@@ -20,7 +23,7 @@ for (const script of scripts) window.eval(script);
 for (const script of doc.scripts) if (!script.src) window.eval(script.text);
 const ready = performance.now();
 
-assert.equal(doc.querySelector('#device-search').value, 'City 0, MA, US');
+assert.equal(doc.querySelector('#device-search').value, selected);
 const shown = [...doc.querySelectorAll('[data-search]')].filter(row => !row.hidden);
 assert.deepEqual(shown.map(row => row.querySelector('a').textContent),
   Array.from({length: Math.ceil(n / groups)}, (_, j) => 'Clock ' + (j * groups)));

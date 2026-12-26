@@ -108,8 +108,85 @@ actor Fixture: LocalHTTP {
     }
   }
 }
+// Simulate the library task being cancelled when the destination view replaces it.
+// Keep synthetic addresses out of the user's preferences, even in concurrent cases.
+private final class VolatilePrefs: UserDefaults {
+  override func set(_ value: Any?, forKey key: String) {}
+  override func removeObject(forKey key: String) {}
+  override func data(forKey key: String) -> Data? { nil }
+}
+
+private enum SweepCase: String, Sendable {
+  case noSearch, completed, cancelled
+}
+
+@MainActor private func measureOpening(
+  _ mode: SweepCase, index: Int, clocks: Int, delay: Int
+) async throws {
+  let http = Fixture(target: "192.0.2.\(index)", timeout: 1500, link: delay)
+  var sweeps = 0
+  let network = LocalClockNetwork(
+    http: http, probeHTTP: http,
+    hosts: {
+      sweeps += 1
+      return (1...253).map { "192.0.2.\($0)" }
+    })
+  let model = ClockModel(
+    enableBluetooth: false, loadSaved: false, preferences: VolatilePrefs(),
+    localSettingsStore: MemoryLocalSettingsStore(), localNetwork: network)
+  let id = "ABCDEF123456"
+  let clock = SavedClock(
+    id: id, peripheral: LocalClockIdentity.peripheralID(for: id)!, nickname: "Test",
+    host: "192.0.2.254")
+  model.clocks = [clock] + (1..<clocks).map { index in
+    let key = String(format: "%012X", index)
+    return SavedClock(
+      id: key, peripheral: LocalClockIdentity.peripheralID(for: key)!, nickname: "Other", host: nil)
+  }
+  let availability = Task { if mode != .noSearch { await model.refreshAvailability() } }
+  defer { availability.cancel(); model.suspend() }
+  if mode != .noSearch {
+    for _ in 0..<5000 {
+      if network.searching { break }
+      try await Task.sleep(nanoseconds: 500_000)
+    }
+    precondition(network.searching)
+    try await Task.sleep(nanoseconds: 300_000_000)
+  }
+  let deadline = Task {
+    try await Task.sleep(nanoseconds: 65_000_000_000)
+    fatalError("Session did not recover")
+  }
+  defer { deadline.cancel() }
+  let started = start()
+  let opening = Task { await model.connect(clock.peripheral) }
+  if mode == .cancelled {
+    try await Task.sleep(nanoseconds: 350_000_000)
+    availability.cancel()
+  }
+  await opening.value
+  let ms = elapsed(started)
+  precondition(
+    model.sessionReady && model.settings["brightness"] as? Int == 44
+      && model.status["glucose"] as? Int == 123)
+  await availability.value
+  print(mode.rawValue, "saved", clocks, "host", index, "link", delay, "ready ms", Int(ms),
+        "sweeps", sweeps, await http.counts)
+}
+
 @main struct ClockBenchmarks {
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--opening") {
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        for (count, delay) in [(2, 10), (10000, 90)] {
+          for (mode, host) in [(SweepCase.noSearch, 1), (.completed, 224), (.cancelled, 1), (.cancelled, 224)] {
+            group.addTask { try await measureOpening(mode, index: host, clocks: count, delay: delay) }
+          }
+        }
+        try await group.waitForAll()
+      }
+      return
+    }
     try await Availability.run()
     for (index, timeout, delay, saved) in [
       (1, 1500, 10, true), (1, 1500, 10, false), (224, 150, 10, false), (1, 1500, 100, false),
