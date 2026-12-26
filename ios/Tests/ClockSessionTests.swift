@@ -1629,10 +1629,10 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertTrue(model.canChooseAnotherClock)
     }
     @MainActor private final class HeldProbe:LocalHTTP {
-        let server:FakeClockServer
+        let server:LocalHTTP
         let host:String
         var waiting:CheckedContinuation<Void,Never>?
-        init(_ server:FakeClockServer,host:String) {self.server=server;self.host=host}
+        init(_ server:LocalHTTP,host:String) {self.server=server;self.host=host}
         func send(_ request:URLRequest) async throws -> (Data,Int) {
             if request.url?.host==host {
                 // Return an already received identity even if cancelled meanwhile.
@@ -1661,8 +1661,10 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(model.settings["brightness"] as? Int,40)
         XCTAssertEqual(model.status["glucose"] as? Int,112)
         XCTAssertNil(radio.waiting)
+        let requests=server.requests
         slow.release()
         await settle {model.localNetwork?.searched==true}
+        XCTAssertEqual(server.requests,requests,"A ready Wi-Fi session needs no second greeting")
         model.suspend();await opening.value
         let stored=try JSONDecoder().decode([SavedClock].self,from:XCTUnwrap(defaults.data(forKey:"clocks.v1")))
         XCTAssertEqual(stored.first?.host,"192.168.1.81")
@@ -1753,6 +1755,38 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             } else {
                 held.release()
                 await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
+            }
+            model.suspend()
+        }
+    }
+    func testDualRecoveryRechecksPendingUpgradeWhenCommandEndsBeforeSweep() async {
+        for reassigned in [false,true] {
+            let server=officeServer(),slow=HeldProbe(server,host:"192.168.1.99")
+            let match=HeldProbe(slow,host:"192.168.1.81")
+            let (model,_,_,id)=fixture(server:server,probeHTTP:match,minimumSweepInterval:30)
+            await model.connect(id)
+            await settle {slow.waiting != nil && match.waiting != nil}
+            XCTAssertEqual(model.activeLink,.bluetooth)
+            let debug="GET 192.168.1.81/api/debug"
+            await model.perform {
+                match.release()
+                // Hold the command through the early probe and the full greeting.
+                await self.settle {server.requests.filter {$0==debug}.count>=3}
+                try await Task.sleep(nanoseconds:10_000_000)
+                XCTAssertEqual(model.activeLink,.bluetooth)
+                XCTAssertNil(model.clocks.first?.host)
+            }
+            XCTAssertTrue(model.localNetwork?.searching==true)
+            if reassigned {server.place(.init(mac:"88:57:21:17:79:0C"),at:"192.168.1.81")}
+            slow.release()
+            if reassigned {
+                await settle {server.requests.filter {$0==debug}.count>=4}
+                XCTAssertEqual(model.activeLink,.bluetooth)
+                XCTAssertNil(model.clocks.first?.host)
+                XCTAssertFalse(server.requests.contains("GET 192.168.1.81/api/config"))
+            } else {
+                await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
+                XCTAssertEqual(model.clocks.first?.host,"192.168.1.81")
             }
             model.suspend()
         }

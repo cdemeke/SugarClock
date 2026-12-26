@@ -690,6 +690,12 @@ private struct EstablishedRoute:@unchecked Sendable {
             if let match=found.first(where:{$0.identity==self.selected?.id && !offered.contains($0.identity)}) {
                 offered.insert(match.identity)
                 self.offerLocalHost(match)
+            } else if let clock=self.selected,offered.contains(clock.id),
+                      self.pendingLocalClocks[clock.peripheral]?.identity==clock.id,
+                      self.sessionReady,!self.busy,self.activeLink == .bluetooth {
+                // A command may have blocked the early upgrade. Recheck the
+                // pending address once at sweep completion if we're idle now.
+                self.preferLocalNetwork()
             }
             self.rememberLocalHosts(found.filter {$0.identity != expected && !offered.contains($0.identity)})
         }
