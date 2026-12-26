@@ -38,6 +38,8 @@ void captive_portal_loop() {}
 void netcheck_configuration_changed() {}
 static bool ble_connected = false;
 bool ble_is_connected() { return ble_connected; }
+static bool pairing_open = false;
+bool ble_pairing_open() { return pairing_open; }
 
 static void step() {
     sim_now += 10;
@@ -70,6 +72,10 @@ int main(int argc, char** argv) {
         else if (name == "fault") WiFi.join_fault = std::atoi(text.c_str());
         else if (name == "phone") WiFi.stations = (int)value;
         else if (name == "bluetooth") ble_connected = value;
+        else if (name == "pairing") pairing_open = value;
+        else if (name == "slow") WiFi.fail_ms = value;      // how long finding nothing takes
+        else if (name == "late_start") WiFi.late_result = true;
+        else if (name == "late") WiFi.emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_NO_AP_FOUND);
         else if (name == "scan") sim_log(wifi_scan_start() ? "scan" : "scan_refused");
         else if (name == "networks") sim_log("networks", std::to_string(wifi_scan_failed() ? -1 : wifi_scan_count()).c_str());
         else if (name == "trial") {

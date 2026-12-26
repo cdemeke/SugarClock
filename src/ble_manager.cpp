@@ -332,6 +332,7 @@ void ble_init() {
 }
 void ble_pairing_window() { if(enabled || suspended) windowUntil=millis()+120000; }
 bool ble_is_connected() { return connection!=BLE_HS_CONN_HANDLE_NONE; }
+bool ble_pairing_open() { return windowOpen(); }
 void ble_identify() { identifyUntil=millis()+3000; buzzer_beep(2,2400,100); }
 void ble_suspend_for_ota() {
  if(!enabled) return;

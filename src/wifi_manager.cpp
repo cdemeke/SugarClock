@@ -42,7 +42,7 @@
 #define WIFI_RETRY_INTERVAL_MS    30000
 // How soon to look again when the router is not on the air. The driver only
 // scans for a few seconds and gives up, so no access point is being hammered.
-#define WIFI_LOOK_AGAIN_MS        10000
+#define WIFI_LOOK_AGAIN_MS        15000
 // How long the STA may keep failing before the setup portal comes up. The STA
 // keeps retrying underneath — the portal is additive, never a replacement.
 #define WIFI_SETUP_AP_AFTER_MS    120000
@@ -63,6 +63,7 @@ static unsigned long attempt_start_ms = 0;
 static unsigned long retry_wait_start_ms = 0;
 static unsigned long connected_since_ms = 0;
 static bool attempt_is_extra = false;
+static bool attempt_is_look = false;   // an extra attempt because the router was missing
 static unsigned long first_failure_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
@@ -136,6 +137,9 @@ static WifiTrialState classify_reason(int reason) {
 }
 
 static void on_wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
+    // Looking for a router takes longer than this, so a sooner "not found" is
+    // the late result of the attempt before and says nothing about this one.
+    static const unsigned long shortest_look_ms = 500;
     // The Arduino core retries by itself after the first failure since boot
     static bool core_retry_spent = false;
     bool core_retrying = false;
@@ -150,7 +154,11 @@ static void on_wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
             if (!core_retry_spent && last_disconnect_reason != WIFI_REASON_ASSOC_LEAVE) {
                 core_retry_spent = core_retrying = true;
             }
-            router_missing = last_disconnect_reason == WIFI_REASON_NO_AP_FOUND && !core_retrying;
+            // Leaving is our own doing and says nothing about the router
+            if (last_disconnect_reason != WIFI_REASON_ASSOC_LEAVE) {
+                router_missing = last_disconnect_reason == WIFI_REASON_NO_AP_FOUND && !core_retrying &&
+                                 millis() - attempt_start_ms >= shortest_look_ms;
+            }
             disconnect_count++;
             assoc_done = false;
             // The main loop may be occupied by network work for the entire
@@ -215,6 +223,8 @@ static void enterprise_apply(const WifiTrialParams& p) {
 // runs between the normal retries and must not move the next one.
 static void start_attempt(const WifiTrialParams& p, bool extra = false) {
     attempt_is_extra = extra;
+    attempt_is_look = false;
+    attempt_start_ms = millis();    // first: on_wifi_event() may run at any point below
     disconnect_count = 0;
     last_disconnect_reason = 0;
     assoc_done = false;
@@ -231,7 +241,6 @@ static void start_attempt(const WifiTrialParams& p, bool extra = false) {
         WiFi.begin(p.ssid, p.password[0] ? p.password : NULL);
     }
 
-    attempt_start_ms = millis();
     state = WIFI_ST_CONNECTING;
     status_str = "CONNECTING";
 }
@@ -660,6 +669,17 @@ void wifi_loop() {
         return;
     }
 
+    // Looks share the radio with the portal, scans, and a phone using Bluetooth
+    // or being paired. All of those come first: they end a look that is still
+    // running and has not joined, but never a normal attempt.
+    bool radio_needed = portal_up || scan_running || ble_is_connected() || ble_pairing_open();
+    bool no_result = !router_missing && !assoc_done &&
+        (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE);
+    if (radio_needed && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
+        WiFi.disconnect(false);
+        router_missing = true;
+    }
+
     // An extra attempt that found no router leaves everything as if it had never
     // run. Signed: the normal attempt before it may still be inside its timeout.
     if (state == WIFI_ST_CONNECTING && attempt_is_extra && router_missing &&
@@ -671,11 +691,8 @@ void wifi_loop() {
     bool retry_due = state != WIFI_ST_CONNECTING &&
         (retry_now || millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS);
 
-    // Router not on the air: look again soon, between the normal retries. Never
-    // once the portal is open, during a scan or with a phone on Bluetooth, since
-    // they all share the radio.
-    if (router_missing && !retry_due && !portal_up && !scan_running && !ble_is_connected() &&
-        millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
+    // Router not on the air: look again soon, between the normal retries.
+    if (router_missing && !retry_due && !radio_needed && millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
         // Keep the retry time that the normal attempt's timeout would have set
         if (state == WIFI_ST_CONNECTING && !attempt_is_extra) {
             retry_wait_start_ms = attempt_start_ms + WIFI_CONNECT_TIMEOUT_MS;
@@ -684,6 +701,7 @@ void wifi_loop() {
         params_from_config(p);
         Serial.println("[WIFI] Router not found, looking again");
         start_attempt(p, true);
+        attempt_is_look = true;
         return;
     }
 

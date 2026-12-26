@@ -38,7 +38,8 @@ void sim_log(const char* event, const char* detail = "");
 
 struct WiFiStub {
     bool home_up = true, connected = false, auto_reconnect = true, first_failure = true;
-    bool portal = false, found = false;
+    bool portal = false, found = false, waiting_for_ip = false;
+    bool left = false, late_result = false;
     int current_mode = WIFI_MODE_NULL, stations = 0;
     int join_fault = 0;                                     // reason the router refuses with; -1: no DHCP
     uint64_t join_ms = 2500, fail_ms = 2500, scan_ms = 1300;
@@ -56,6 +57,7 @@ struct WiFiStub {
     // Joining retunes the shared radio: it ends a scan and throws a phone off
     // the setup network.
     void associate() {
+        waiting_for_ip = false;
         found = in_range();                                 // on the air as the driver's scan starts
         join_at = sim_now + (found ? join_ms : fail_ms);
         if (scan_result == WIFI_SCAN_RUNNING) {
@@ -78,14 +80,19 @@ struct WiFiStub {
     IPAddress localIP() { return IPAddress(connected ? 0x0201a8c0 : 0); }
     void begin(const char* name, const char* = nullptr) {
         ssid = name;
+        if (late_result) {                                  // the attempt before reports only now
+            late_result = false;
+            emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_NO_AP_FOUND);
+        }
         sim_log("attempt", name);
         associate();
     }
     void disconnect(bool) {
         bool active = connected || join_at;
-        connected = false;
+        if (join_at || waiting_for_ip) sim_log("join_stopped");
+        connected = waiting_for_ip = false;
         join_at = 0;
-        if (active) emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_ASSOC_LEAVE);
+        left |= active;                                     // reported from the driver's own task
     }
     void fail(uint8_t reason) {
         connected = false;
@@ -100,6 +107,10 @@ struct WiFiStub {
         }
     }
     void tick() {
+        if (left) {
+            left = false;
+            emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_ASSOC_LEAVE);
+        }
         if (connected && !in_range()) {
             sim_log("lost");
             fail(WIFI_REASON_BEACON_TIMEOUT);
@@ -116,6 +127,7 @@ struct WiFiStub {
                 return;
             }
             if (join_fault < 0) {
+                waiting_for_ip = true;
                 emit(ARDUINO_EVENT_WIFI_STA_CONNECTED);
                 return;
             }
