@@ -110,6 +110,8 @@ data class ClockState(
     val lastStatusRefreshMs: Long? = null,
     val refreshingSettings: Boolean = false,
     val settingsDraft: SettingsDraft = SettingsDraft(),
+    // Distinguish the same clock reopened or resumed while old slider callbacks are queued.
+    internal val draftSession: Long = 0,
     val settingsUpdatePhase: SettingsUpdatePhase = SettingsUpdatePhase.IDLE,
     val settingsUpdateMessage: String = "",
     val draftStorageMessage: String = "",
@@ -293,6 +295,7 @@ class ClockCoordinator(
     private var settingsDurabilityReported = true
     private var pendingSave: PendingSave? = null
     private var draftClockId: String? = null
+    private var pendingBrightness: BrightnessEdit? = null
     private var submittedSettingsDraft: SettingsDraft? = null
     private var settingsUpdateJob: Job? = null
     private var settingsUpdateId: String = UUID.randomUUID().toString()
@@ -371,13 +374,49 @@ class ClockCoordinator(
     }
 
     // Centralized draft mutation helpers (used by all service screens)
-    fun setDraft(draft: SettingsDraft) {
+    fun setDraft(draft: SettingsDraft) = applyDraft(draft, null)
+
+    private fun applyDraft(draft: SettingsDraft, slider: BrightnessEdit?) {
         val s = _state.value
         val selected = s.selected ?: return
         if (!s.canEditSettingsDraft) return
         draftClockId = selected.id
+        if (slider != null) pendingBrightness = slider
         _state.update { it.copy(settingsDraft = draft) }
-        persistLocalSettings()
+        if (slider == null) persistLocalSettings()
+    }
+
+    // Keep the preview, raw text and pending changes live. Only the local write waits
+    // for gesture end. Never replay a captured draft over edits made in the meantime.
+    internal inner class BrightnessEdit(rendered: ClockState) {
+        private val clockId = rendered.selected?.id
+        private val session = rendered.draftSession
+        private var disposed = false
+
+        private fun current(s: ClockState) = !disposed && s.foreground && s.canEditSettingsDraft &&
+            s.selected?.id == clockId && s.draftSession == session && s.hasField("brightness")
+
+        fun change(raw: Int) {
+            val s = state.value
+            if (!current(s)) return
+            val text = raw.toString()
+            if (s.settingsDraft.text["brightness"] == text) {
+                if (s.localPersistenceFailed) pendingBrightness = this
+                return
+            }
+            applyDraft(s.settingsDraft.setText(text, "brightness"), this)
+        }
+
+        fun finish() {
+            if (pendingBrightness !== this) return
+            pendingBrightness = null
+            if (current(state.value)) persistLocalSettings()
+        }
+
+        fun dispose() {
+            finish()
+            disposed = true
+        }
     }
 
     fun updateDraftBool(value: Boolean, key: String) =
@@ -456,6 +495,7 @@ class ClockCoordinator(
                 settingsUpdateMessage = "",
                 draftStorageMessage = "",
                 settingsDraft = SettingsDraft(),
+                draftSession = it.draftSession + 1,
                 localRestoreFailed = false,
                 localPersistenceFailed = false,
             )
@@ -551,6 +591,8 @@ class ClockCoordinator(
                 submittedDraft = submittedSettingsDraft,
             )
             localSettingsStore.save(snapshot, selected.id)
+            // Any successful full snapshot already includes the current slider value.
+            pendingBrightness = null
             _state.update { it.copy(draftStorageMessage = "", localPersistenceFailed = false) }
             true
         } catch (_: Exception) {
@@ -730,7 +772,9 @@ class ClockCoordinator(
         foreground = true
         automaticReconnect = true
         transport.refreshRadioState()
-        _state.update { it.copy(foreground = true) }
+        _state.update {
+            if (it.foreground) it else it.copy(foreground = true, draftSession = it.draftSession + 1)
+        }
         startReconnect()
         healthJob?.cancel()
         healthJob = scope.launch {
@@ -743,6 +787,7 @@ class ClockCoordinator(
     }
 
     fun suspend() {
+        pendingBrightness?.finish()
         foreground = false
         automaticReconnect = false
         healthJob?.cancel()
@@ -881,6 +926,7 @@ class ClockCoordinator(
         if (_state.value.busy) return
         automaticReconnect = true
         if (_state.value.selected?.peripheral != id) {
+            if (!finishBrightnessBeforeSwitch()) return
             finishPendingAsUnconfirmed()
             pendingSave = null
             unconfirmedChange = false
@@ -1408,7 +1454,7 @@ class ClockCoordinator(
             return false
         }
         disconnect()
-        return true
+        return _state.value.selected == null
     }
 
     fun cancelConnection() {
@@ -1813,7 +1859,14 @@ class ClockCoordinator(
         }
     }
 
+    private fun finishBrightnessBeforeSwitch(): Boolean {
+        val edit = pendingBrightness ?: return true
+        edit.finish()
+        return !_state.value.localPersistenceFailed
+    }
+
     fun disconnect() {
+        if (!finishBrightnessBeforeSwitch()) return
         stopReconnecting()
         pendingSave = null
         settingsDurable = false
@@ -1854,7 +1907,10 @@ class ClockCoordinator(
             }
             return
         }
-        if (_state.value.selected?.id == clock.id) disconnect()
+        if (_state.value.selected?.id == clock.id) {
+            pendingBrightness = null // Disconnect must not recreate the removed snapshot.
+            disconnect()
+        }
         _state.update { s ->
             s.copy(
                 clocks = s.clocks.filter { it.id != clock.id },
