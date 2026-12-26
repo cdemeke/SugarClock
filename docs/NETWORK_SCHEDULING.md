@@ -107,3 +107,37 @@ first grouped glucose/management operation used one pause of approximately
 Lifetime minimum heap remained 31,916 bytes through that operation; no captured
 allocation/crash fault or unexpected restart occurred during this initial check.
 Further phone terminations/timeouts outside network work were still observed.
+
+## Fleet TLS timing experiment
+
+Build the USB-only profile with `pio run -e esp32dev_fleet_tls_probe`. It gives
+HTTPS check-ins eight seconds for the handshake. The ordinary firmware keeps
+five seconds. Both profiles keep the same certificate, hostname, TCP and HTTP
+checks. Neither changes how long the scheduler waits between attempts.
+
+The probe observes calls on the Fleet worker during a check-in. Collect only
+the numeric `[FLEET TLS]` line from a verified test clock. Keep raw serial data
+private. Times are milliseconds, and a missing timing is -1.
+
+| Field | Interpretation |
+| --- | --- |
+| tcp_start | Time from POST start to the TCP connect call, including lookup and setup |
+| tcp_ready | Time from POST start until the socket reports a successful connection |
+| tls_start | Time from POST start to the first handshake call |
+| tls_ms | Time spent in the handshake loop, including waits |
+| wait_state | Last Mbed TLS state waiting for I/O, or -1 if none |
+| waited_past_5s | A handshake call still needed I/O after the ordinary deadline |
+| tls_rc | Last handshake return code, meaningful only when tls_start is present |
+| post_ms, http | Total time and result when POST returns, before reading the response body |
+
+A useful result is a successful Fleet report with `waited_past_5s=1`. Confirm
+the matching accepted report in Fleet. A long POST alone cannot establish
+that the extra handshake time helped. Check provider freshness and the
+duration of Bluetooth pauses as well. The worker holds the network lease
+throughout the request, so the extra time has a cost.
+
+After building, run the local delayed-server tests with
+`SUGARCLOCK_TLS_DELAY_TEST=1 python3 -m unittest discover -s tests -p test_tls.py`.
+These emulate the SDK deadline with the pinned TLS library on localhost.
+They cannot reproduce the clock's radio conditions or determine the cause
+of a specific field failure.

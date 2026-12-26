@@ -1,5 +1,6 @@
 import concurrent.futures
 import importlib.util
+import os
 import pathlib
 import socket
 import ssl
@@ -7,12 +8,22 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("build_tls", ROOT / "scripts/build_tls.py")
 tls = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tls)
+
+
+class FleetTLSTimingTests(unittest.TestCase):
+    def test_probe_timing_and_rollover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = str(pathlib.Path(tmp) / "tls-timing")
+            subprocess.run(["c++", "-std=c++11", "-Wall", "-Werror", "-Iinclude",
+                            "tests/test_fleet_tls_probe.cpp", "-o", exe], cwd=ROOT, check=True)
+            subprocess.run([exe], check=True)
 
 
 class TLSSourceIntegrityTests(unittest.TestCase):
@@ -64,7 +75,7 @@ class TLSTransportTests(unittest.TestCase):
                         "-config", str(conf), "-keyout", str(cls.key), "-out", str(cls.cert)],
                        check=True, capture_output=True)
 
-    def exchange(self, hostname):
+    def exchange(self, hostname, *, delay=0, deadline_ms=0):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -78,6 +89,8 @@ class TLSTransportTests(unittest.TestCase):
                 with listener:
                     raw, _ = listener.accept()
                     raw.settimeout(10)
+                    if delay:
+                        time.sleep(delay)
                     with context.wrap_socket(raw, server_side=True) as conn:
                         request = bytearray()
                         while len(request) < 20000:
@@ -93,7 +106,7 @@ class TLSTransportTests(unittest.TestCase):
         port = listener.getsockname()[1]
         worker = threading.Thread(target=serve, daemon=True)
         worker.start()
-        result = subprocess.run([str(self.client), str(port), str(self.cert), hostname],
+        result = subprocess.run([str(self.client), str(port), str(self.cert), hostname, str(deadline_ms)],
                                 capture_output=True, text=True, timeout=12)
         worker.join(12)
         self.assertFalse(worker.is_alive(), "TLS test server did not finish")
@@ -105,9 +118,31 @@ class TLSTransportTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn("certificate verified", result.stdout)
 
+    @unittest.skipUnless(os.environ.get("SUGARCLOCK_TLS_DELAY_TEST") == "1",
+                         "Opt-in 21 second Fleet handshake timing test")
+    def test_delayed_handshake(self):
+        # Delay the server *after* accepting TCP. Model the Arduino nonblocking
+        # handshake deadline, without changing the verification policy.
+        short, _ = self.exchange("localhost", delay=6, deadline_ms=5000)
+        self.assertEqual(short.returncode, 4, short.stderr)
+        self.assertIn("handshake timeout", short.stderr)
+        extended, errors = self.exchange("localhost", delay=6, deadline_ms=8000)
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        self.assertEqual(errors, [])
+        self.assertIn("certificate verified", extended.stdout)
+
+        stalled, _ = self.exchange("localhost", delay=9, deadline_ms=8000)
+        self.assertEqual(stalled.returncode, 4, stalled.stderr)
+        self.assertIn("handshake timeout", stalled.stderr)
+
     def test_wrong_server_identity_is_rejected(self):
         result, _ = self.exchange("wrong-host.invalid")
         self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_extended_deadline_rejects_wrong_server_identity(self):
+        result, _ = self.exchange("wrong-host.invalid", deadline_ms=8000)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("certificate/handshake rejected", result.stderr)
 
 
 if __name__ == "__main__":
