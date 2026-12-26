@@ -1,0 +1,128 @@
+package com.sugarclock.companion.core
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.junit.Test
+import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
+
+private enum class OnboardingStep { SOURCE }
+private class JoinFixture(val coordinator: ClockCoordinator) {
+    val chooseOtherNetwork = false
+    val manualSSID = ""
+    var selectedSSID = "Cafe"
+    var joiningWiFi = false
+    var wifiError = ""
+    val wifiEnterprise = false
+    var wifiPassword = ""
+    val wifiIdentity = ""
+    var showWiFiPasswordSheet = false
+    var advanced = false
+    fun go(step: OnboardingStep) { advanced = true }
+    fun showToast(text: String) {}
+    fun targetSSID() = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
+    // JOIN_ACTION
+}
+
+private data class JoinCase(val last: Int, val latencyMs: Long, val hint: Int = last)
+
+class JoinTiming {
+    @Test fun timeJoin() = runBlocking {
+        val cases = listOf(
+            JoinCase(5, 30), JoinCase(250, 30), JoinCase(250, 100),
+            JoinCase(250, 175), // Three identity and status reads exceed the 400 ms hint timeout.
+            JoinCase(250, 30, hint = 5), // DHCP moved the clock. The old address never replies.
+        )
+        for ((last, latencyMs, hint) in cases) {
+            val scope = CoroutineScope(coroutineContext + SupervisorJob())
+            val target = "192.168.1.$last"
+            val radio = TimingRadio()
+            radio.success += "trial_detail" to "Connected. IP 192.168.1.$hint"
+            val requests = AtomicInteger()
+            val mock = object: LocalHTTP {
+                override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                    check(request.method == "GET")
+                    requests.incrementAndGet()
+                    val uri = URI(request.url)
+                    if (uri.host != target) {
+                        delay(1_500)
+                        return LocalHttpResponse(404, byteArrayOf())
+                    }
+                    delay(latencyMs)
+                    val data = when (uri.path) {
+                        "/api/debug" -> """{"mac":"01:02:03:04:05:06"}"""
+                        "/api/status" -> """{"hardware":"ulanzi-tc001","firmware_version":"0.3.6"}"""
+                        "/api/config" -> """{"wifi_ssid":"Cafe","configuration_saved":true}"""
+                        else -> "{}"
+                    }
+                    return LocalHttpResponse(200, data.toByteArray())
+                }
+            }
+            val net = LocalClockNetwork(mock, mock, hosts = { (2..254).map { "192.168.1.$it" } })
+            val model = ClockCoordinator(radio, net, scope = scope)
+            model.connect("ble")
+            check(model.state.value.canSend)
+            val ui = JoinFixture(model)
+            val start = System.nanoTime()
+            ui.joinSelectedWiFi()
+            val tick = System.nanoTime()
+            val advance = (tick - start) / 1e6
+            check(ui.advanced) { ui.wifiError }
+            val first = requests.get()
+            withTimeout(20_000) { model.state.first { it.canSend && it.activeLink?.host == target } }
+            check(radio.poll in start..tick)
+            val postPoll = (tick - radio.poll) / 1e6
+            val ready = (System.nanoTime() - start) / 1e6
+            println("JOIN last=$last hint=$hint GETms=$latencyMs postPollMs=$postPoll sourceMs=$advance readyMs=$ready gets=$first/${requests.get()}")
+            scope.cancel()
+        }
+    }
+}
+
+private class TimingRadio : ClockConnectionTransport {
+    override val packetLimit = Frame.MAX_PACKET
+    override var operationTimeoutMs = 15_000L
+    override val connectedFlow = MutableStateFlow(false)
+    override val poweredOnFlow = MutableStateFlow(true)
+    override val scanningFlow = MutableStateFlow(false)
+    override val devicesFlow = MutableStateFlow<List<DiscoveredBleDevice>>(emptyList())
+    override val stateFlow = MutableStateFlow("Bluetooth ready")
+    override suspend fun connect(id: String) { connectedFlow.value = true }
+    override fun close() { connectedFlow.value = false }
+
+    var poll = 0L
+    var ssid = ""
+    val saved = true
+    var status = mapOf<String, Any?>("trial" to "idle")
+    val reply = "queued"
+    var success = mapOf<String, Any?>(
+        "trial" to "connected", "wifi" to "CONNECTED", "network_saved" to true,
+        "trial_detail" to "Connected. IP 192.168.1.250",
+    )
+    private val replies = ArrayDeque<ByteArray>()
+    override suspend fun read() = replies.removeFirst()
+
+    override suspend fun write(packet: ByteArray) {
+        val frame = Frame.parse(packet)
+        if (frame.flags == 2) return
+        val request = JsonCodec.decodeObject(frame.payload.decodeToString())
+        val body = mutableMapOf<String, Any?>("v" to 1, "id" to frame.id, "state" to "applied")
+        when (request["op"]) {
+            "hello" -> body.putAll(mapOf(
+                "device_id" to "060504030201", "capabilities" to listOf("settings.patch", "wifi.trial"),
+            ))
+            "wifi.trial" -> {
+                body["state"] = reply
+                ssid = request["patch"].asStringMapOrNull()!!["wifi_ssid"] as String
+                status = success
+            }
+            "settings.get" -> {
+                body["settings"] = mapOf("wifi_ssid" to ssid)
+                body["saved"] = saved
+            }
+            "status.get" -> { poll = System.nanoTime(); body["status"] = status }
+            else -> error("Unexpected operation")
+        }
+        Frame.split(JsonCodec.encodeSorted(body).encodeToByteArray(), frame.id, packetLimit)
+            .forEach { replies.add(it.copy(flags = 1).toByteArray()) }
+    }
+}
