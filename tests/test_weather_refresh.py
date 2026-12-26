@@ -50,7 +50,7 @@ class WeatherRefreshTests(unittest.TestCase):
     def test_refresh_survives_an_early_return_before_the_minimum_interval(self):
         # The loop may skip its work for five minutes after a request unless a web
         # test is queued. A changed setting must still get through that check.
-        early = '    if(last_poll_ms!=0 && millis()-last_poll_ms<5UL*60UL*1000UL && !force_requested) return;\n'
+        early = '    if(!refresh_due && last_poll_ms!=0 && millis()-last_poll_ms<5UL*60UL*1000UL && !force_requested) return;\n'
         pause = '    if (weather_paused) return;\n'
 
         def add_early_return(text):

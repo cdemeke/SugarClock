@@ -253,11 +253,9 @@ void weather_loop() {
     if(fetch_running) return;
     // Read before the settings, so a change in between counts as a later one.
     const unsigned refresh=refresh_wanted,city=city_version;
-    // Make the regular poll due now, so a refresh gets the same checks and, if it
-    // fails, the same schedule.
-    if(refresh && refresh!=refresh_done && refresh_may_start()) {
-        last_poll_ms=0;last_refresh_ms=millis();
-    }
+    // A reconnect can deny the lease after this check. Keep the regular
+    // deadline intact so the next pass has to check the phone again.
+    const bool refresh_due=refresh && refresh!=refresh_done && refresh_may_start();
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         // Repeat a web test whose city changed while it ran.
@@ -270,7 +268,7 @@ void weather_loop() {
     if(!forced) {
         if(!cfg.weather_enabled || !strlen(cfg.weather_api_key) || !wifi_is_connected()) return;
         const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
-        if(last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
+        if(!refresh_due && last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
     }
     const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
     if(needs_network && !ble_acquire_network()) return;
@@ -278,6 +276,7 @@ void weather_loop() {
     worker_config=cfg;worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
+    if(refresh_due) last_refresh_ms=last_poll_ms;
     refresh_done=refresh;worker_city=city;
     if(xTaskCreate(weather_worker,"weather_https",12288,nullptr,1,nullptr)!=pdPASS) {
         if(needs_network) ble_release_network();

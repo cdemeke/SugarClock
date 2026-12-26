@@ -71,7 +71,15 @@ void loop() {
 }
 }
 bool ble_is_connected() {return phone::connected;}
-bool ble_acquire_network() {return phone::ble_acquire_network();}
+bool connectOnAcquire=false;
+bool ble_acquire_network() {
+    if(connectOnAcquire) {
+        connectOnAcquire=false;
+        phone::appOpen=phone::connected=true;
+        phone::connectedAt=phone::lastActivity=millis();
+    }
+    return phone::ble_acquire_network();
+}
 void ble_release_network() {phone::ble_release_network();}
 bool ble_network_is_busy() {return phone::ble_network_is_busy();}
 
@@ -340,6 +348,26 @@ void test_phone_keeps_its_connection() {
         run(60);assert(phone::connected && weatherRequests==0);
     }
 }
+void test_phone_reconnects_during_acquisition() {
+    begin(180,1,false);
+    city("Paris,FR");connectOnAcquire=true;
+    run(60);
+    assert(!connectOnAcquire && phone::connected && !phone::drops && weatherRequests==0);
+    phone::appOpen=phone::connected=false;
+    assert(until("Paris,FR",5)>=0 && weatherRequests==1);
+}
+void test_short_dexcom_fallback() {
+    begin(180);
+    active.poll_interval_sec=15;
+    glucose::dexcom_fallback_seconds=15;
+    glucose::dexcom_schedule.complete(millis(),0,0,true,15);
+    assert(!http_request_due_within(20000));
+    run(7.5);
+    assert(http_request_due_within(20000));
+    glucose::dexcom_schedule.complete(millis(),0,0,true,15);
+    city("Paris,FR");
+    assert(until("Paris,FR",5)>=0 && weatherRequests==1);
+}
 void test_glucose_goes_first() {
     // Try the change at each second around a due glucose request.
     for(int second=0;second<330;second+=3) {
@@ -364,6 +392,7 @@ void test_glucose_goes_first() {
 int main() {
     test_city_change();test_other_changes();test_units();test_change_during_a_request();
     test_many_changes();test_failure_and_rejected_save();test_offline_paused_and_restart();
+    test_short_dexcom_fallback();test_phone_reconnects_during_acquisition();
     test_phone_keeps_its_connection();test_glucose_goes_first();
 }
 #endif

@@ -598,7 +598,12 @@ bool http_is_paused() {
 }
 
 bool http_request_due_within(uint32_t milliseconds) {
-    if(http_dexcom_due_within(milliseconds)) return true;
+    // Without a usable timestamp Dexcom schedules by the fallback interval.
+    // Leave room for weather even when that interval is shorter than the lookahead.
+    if(fetch_running) return false;
+    const uint32_t window=dexcom_schedule.lastTimestamp ? milliseconds :
+        min(milliseconds,dexcom_fallback_seconds*500U);
+    if(http_dexcom_due_within(window)) return true;
     uint32_t interval_ms;
     {
         ConfigGuard guard;
