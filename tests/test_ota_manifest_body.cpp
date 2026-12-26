@@ -7,7 +7,6 @@
 #include <deque>
 #include <string>
 #include <utility>
-#include "http_parser.h"
 #include "ota_manifest.h"
 
 using std::min;
@@ -21,6 +20,7 @@ struct Peer {
     std::deque<std::pair<uint32_t, String>> packets;
     uint32_t elapsed = 0, close_at = 120000, read_delay = 0;
     int length = -1, encoding = HTTPC_TE_IDENTITY, close_code = -80;
+    size_t max_read = 8192;
     bool stuck = false, ended = false;
     String parsed;
 } peer;
@@ -40,6 +40,7 @@ struct WiFiClientSecure {
     int read(uint8_t* out, size_t n) {
         if (peer.stuck) return 0;
         peer.elapsed += peer.read_delay;
+        n = min(n, peer.max_read);
         auto& bytes = peer.packets.front().second;
         assert(n <= bytes.size());
         memcpy(out, bytes.data(), n);
@@ -89,6 +90,9 @@ int main() {
     peer.packets = {{14000, "{"}, {28000, "}"}};
     expect(28000, "{}");
     peer.length = 2;
+    peer.packets = {{15000, "{}"}};
+    expect(15000, "{}");
+    peer.length = 2;
     peer.packets = {{15001, "{}"}};
     expect(15000);
     peer.packets = {{0, "{}"}};
@@ -114,19 +118,53 @@ int main() {
     peer.packets = {{0, "{}"}};
     expect(15000);
 
-    for (const char* partial : {"", "2\r\n{", "2\r\n{}\r\n", "2\r\n{}\r\n0", "2\r\n{}\r\n0\r\n"}) {
+    const String chunked = "2\r\n{}\r\n0\r\n\r\n";
+    for (size_t cut = 0; cut < chunked.size(); ++cut) {
+        for (int close : {0, -80, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY}) {
+            peer.encoding = HTTPC_TE_CHUNKED;
+            if (cut) peer.packets = {{0, chunked.substr(0, cut)}};
+            peer.close_at = 200;
+            peer.close_code = close;
+            expect(close == 0 ? 15000 : 200);
+        }
+    }
+    for (const char* tail : {"xyz\r\n", "0x0\r\n\r\n", "-0\r\n\r\n", "0 junk\r\n\r\n",
+                             "0\r\n\n", "0\r\nBad trailer\r\n\r\n", "0\r\nX: t\n\r\n"}) {
         peer.encoding = HTTPC_TE_CHUNKED;
-        peer.packets = {{0, partial}};
-        expect(15000);
+        peer.packets = {{0, String("2\r\n{}\r\n") + tail}};
+        expect(0);
     }
     peer.encoding = HTTPC_TE_CHUNKED;
-    peer.packets = {{0, "2\r\n{}\r\nxyz\r\n"}};
+    peer.length = 2;
+    peer.packets = {{0, chunked}};
     expect(0);
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.max_read = 1;
+    peer.packets = {{0, chunked}};
+    expect(0, "{}");
     peer.encoding = HTTPC_TE_CHUNKED;
     peer.packets = {{0, "1;x=y\r\n"}, {12000, "{\r\n1\r\n}"}, {24000, "\r\n0\r\nX: t\r\n"}, {36000, "\r\n"}};
     expect(36000, "{}");
 
+    // Include worst-case fragmentation, an overlong line and excess metadata.
+    String tiny;
+    for (int i = 0; i < 8192; ++i) tiny += "1\r\nx\r\n";
     const String full(8192, 'x');
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.packets = {{0, tiny + "0\r\n\r\n"}};
+    expect(0, full);
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.packets = {{0, String(256, '0') + "\r\n\r\n"}};
+    expect(0);
+    peer.encoding = HTTPC_TE_CHUNKED;
+    String trailers;
+    for (int i = 0; i < 300; ++i) trailers += "X: " + String(200, 'a') + "\r\n";
+    peer.packets = {{0, "2\r\n{}\r\n0\r\n" + trailers + "\r\n"}};
+    expect(0);
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.packets = {{0, "FFFFFFFFFFFFFFFFFFFF\r\n"}};
+    expect(0, "", "manifest_too_large");
+
     peer.length = 8192;
     peer.packets = {{0, full}};
     expect(0, full);

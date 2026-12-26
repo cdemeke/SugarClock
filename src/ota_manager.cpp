@@ -24,7 +24,6 @@
 
 #include <Arduino.h>
 #include <HTTPClient.h>
-#include <http_parser.h>
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <esp_app_format.h>
@@ -105,39 +104,58 @@ private:
         }
     }
 
-    int readChunks(char* body) {
-        // HTTPClient already consumed the headers. Prime IDF's decoder with
-        // the selected framing so it checks the zero chunk and trailers too.
-        static const char header[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
-        struct Output { char* data; int used; } output{body, 0};
-        http_parser parser{};
-        http_parser_init(&parser, HTTP_RESPONSE);
-        parser.data = &output;
-        http_parser_settings callbacks{};
-        callbacks.on_chunk_header = [](http_parser* p) {
-            auto& out = *static_cast<Output*>(p->data);
-            return p->content_length > uint64_t(OTA_MANIFEST_MAX_BYTES - out.used) ? 1 : 0;
-        };
-        callbacks.on_body = [](http_parser* p, const char* data, size_t n) {
-            auto& out = *static_cast<Output*>(p->data);
-            if (n > size_t(OTA_MANIFEST_MAX_BYTES - out.used)) return 1;
-            memcpy(out.data + out.used, data, n);
-            out.used += n;
-            return 0;
-        };
-        callbacks.on_message_complete = [](http_parser* p) {
-            http_parser_pause(p, 1);
-            return 0;
-        };
-        http_parser_execute(&parser, &callbacks, header, sizeof(header) - 1);
-        while (HTTP_PARSER_ERRNO(&parser) == HPE_OK) {
-            char block[256];
-            int n = readSome(block, sizeof(block));
-            if (n <= 0) return -1;
-            http_parser_execute(&parser, &callbacks, block, n);
+    // Bound both per-line scratch space and total framing. Even 8,192
+    // one-byte chunks use only five framing bytes per byte of payload.
+    static constexpr int LINE_BYTES = 256;
+    bool readLine(char (&line)[LINE_BYTES], int& budget) {
+        for (int i = 0; i < LINE_BYTES && budget >= 2; ++i) {
+            if (readSome(line + i, 1) != 1) return false;
+            --budget;
+            if (line[i] == '\r') {
+                line[i] = '\0';
+                --budget;
+                char lf;
+                return readSome(&lf, 1) == 1 && lf == '\n';
+            }
+            unsigned char c = line[i];
+            if ((c < ' ' && c != '\t') || c == 127) return false;
         }
-        if (HTTP_PARSER_ERRNO(&parser) == HPE_CB_chunk_header) return OTA_MANIFEST_MAX_BYTES + 1;
-        return HTTP_PARSER_ERRNO(&parser) == HPE_PAUSED ? output.used : -1;
+        return false;
+    }
+
+    int readChunks(char* body) {
+        char line[LINE_BYTES];
+        int budget = 6 * OTA_MANIFEST_MAX_BYTES;
+        int used = 0;
+        for (;;) {
+            if (!readLine(line, budget)) return -1;
+            size_t digits = strspn(line, "0123456789abcdefABCDEF");
+            if (!digits) return -1;
+            const char* suffix = line + digits;
+            suffix += strspn(suffix, " \t");
+            if (*suffix && (*suffix != ';' || !suffix[1])) return -1;
+            // Check syntax before conversion so signs and 0x prefixes fail.
+            unsigned long size = strtoul(line, nullptr, 16);
+            if (size > static_cast<unsigned long>(OTA_MANIFEST_MAX_BYTES - used))
+                return OTA_MANIFEST_MAX_BYTES + 1;
+            if (!size) {
+                // Require the final empty line, even when trailers are present.
+                while (readLine(line, budget)) {
+                    if (!line[0]) return used;
+                    size_t name = strspn(line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                               "0123456789!#$%&'*+-.^_`|~");
+                    if (!name || line[name] != ':') return -1;
+                }
+                return -1;
+            }
+            int end = used + size;
+            while (used < end) {
+                int n = readSome(body + used, end - used);
+                if (n <= 0) return -1;
+                used += n;
+            }
+            if (!readLine(line, budget) || line[0]) return -1;
+        }
     }
 };
 

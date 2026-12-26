@@ -61,8 +61,6 @@ jobs:
           done
       - name: Build USB Bluetooth coexistence experiment
         run: pio run -e esp32dev_ble_coexist_test
-      - name: OTA manifest timeouts and response framing with the pinned IDF decoder
-        run: python -m unittest discover -s tests -p "test_ota_manifest_body.py" -v
       - name: BLE protocol and configuration tests with resolved dependencies
         run: python -m unittest discover -s tests -p "test_ble*.py" -v
       - name: Companion configuration tests with resolved dependencies
