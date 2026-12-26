@@ -1,10 +1,11 @@
-const {test, before, after} = require('node:test');
+const {describe, test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {createInterface} = require('node:readline');
 const root = path.resolve(__dirname, '../..');
 let browser, deviceServer, siteServer, deviceURL, siteURL;
 const screenshots = path.join(root, 'docs/pr/languages');
@@ -53,12 +54,23 @@ async function pageFor(locale='en-US', mobile=false) {
   return {page,context,errors};
 }
 async function ready(page, language){await page.waitForFunction(code=>window.I18n?.language===code&&document.querySelector('[data-language-trigger]'),language);}
-// The device picker lives in the sidebar, which is a closed drawer on phones.
+async function openDrawer(page){
+ await page.locator('.mobile-nav-toggle').click();
+ await page.waitForFunction(()=>{
+  const drawer=document.querySelector('.nav-open .sidebar');
+  if(!drawer) return false;
+  const r=drawer.getBoundingClientRect();
+  return r.left>=0&&r.right<=innerWidth&&!drawer.getAnimations().length;
+ });
+}
+// A closing drawer can still be on screen immediately after switching tabs.
 async function pick(page, value){
  const trigger=page.locator('[data-language-trigger]');
- const settled=()=>page.waitForFunction(()=>new Promise(done=>{const el=document.querySelector('[data-language-trigger]');const a=el.getBoundingClientRect().left;setTimeout(()=>requestAnimationFrame(()=>done(el.getBoundingClientRect().left===a)),100);}));
- const onScreen=async()=>{await settled();return trigger.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth;});};
- if(!(await onScreen())){await page.locator('.mobile-nav-toggle').click();await page.waitForFunction(()=>{const r=document.querySelector('[data-language-trigger]').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;});}
+ const needsDrawer=await trigger.evaluate(el=>{
+  const toggle=document.querySelector('.mobile-nav-toggle');
+  return el.closest('.sidebar') && toggle?.getClientRects().length>0 && !document.body.classList.contains('nav-open');
+ });
+ if(needsDrawer) await openDrawer(page);
  await trigger.click();await page.locator(`[data-language-option="${value}"]`).click();
  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
 }
@@ -69,6 +81,10 @@ async function noOverflow(page){
  assert.ok(layout.scroll<=layout.width+1, 'page should fit viewport: '+JSON.stringify(layout));
 }
 async function capture(page,name){if(process.env.CAPTURE_SCREENSHOTS){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(screenshots,name+'.png'),fullPage:false,animations:'disabled'});}}
+
+const concurrency=Number(process.env.BROWSER_TEST_CONCURRENCY || 4);
+assert.ok(Number.isSafeInteger(concurrency)&&concurrency>0,'BROWSER_TEST_CONCURRENCY must be a positive integer');
+describe('localization', {concurrency}, () => {
 
 test('all 20 languages render marketing and admin without overflow or script errors',async()=>{
  const {page,context,errors}=await pageFor();
@@ -160,12 +176,32 @@ test('clock pages stay usable in English without internet access',async()=>{
 });
 
 test('fleet pages translate controls and preserve nicknames, search, CSRF actions, and release choices',async()=>{
- const port=18381;
- const demo=spawn(process.env.PYTHON || 'python3',['-m','fleet.demo','--port',String(port)],{cwd:root,stdio:['ignore','pipe','pipe']});
- const url=`http://127.0.0.1:${port}`;
  const {page,context,errors}=await pageFor('es-MX');
+ // Bind once on port zero and pass the assigned port to the demo's Host check.
+ // Probing and releasing a socket before spawning the demo would leave a race.
+ const demo=spawn(process.env.PYTHON || 'python3',['-c',`
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from werkzeug.serving import make_server
+from fleet.demo import build_demo
+
+with TemporaryDirectory() as directory, make_server('127.0.0.1', 0, None, threaded=True) as server:
+    server.app = build_demo(Path(directory) / 'demo.db', server.server_port)
+    print(server.server_port, flush=True)
+    server.serve_forever()
+`],{cwd:root,stdio:['ignore','pipe','pipe']});
+ const closed=new Promise(resolve=>demo.once('close',resolve));
+ let stderr='';
+ demo.stderr.on('data',data=>{stderr+=data;});
  try{
-  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Fleet demo startup timeout')),15000);demo.stderr.on('data',data=>{if(data.toString().includes('Running on')){clearTimeout(timer);resolve();}});demo.on('exit',code=>{clearTimeout(timer);reject(new Error('Fleet demo exited: '+code));});});
+  const port=await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(new Error('Fleet demo startup timeout')),15000);
+   const lines=createInterface({input:demo.stdout});
+   lines.once('line',line=>{clearTimeout(timer);resolve(Number(line));});
+   demo.once('error',reject);
+   closed.then(code=>{clearTimeout(timer);reject(new Error(`Fleet demo exited: ${code}\n${stderr}`));});
+  });
+  const url=`http://127.0.0.1:${port}`;
   for(const route of ['/admin/overview','/admin/devices','/admin/devices/1','/admin/releases']){
    await page.goto(url+route);await ready(page,'es');await noOverflow(page);
    await choose(page,'ar');await noOverflow(page);
@@ -185,7 +221,7 @@ test('fleet pages translate controls and preserve nicknames, search, CSRF action
   }
   await page.setViewportSize({width:390,height:844});await page.goto(url+'/admin/overview');await ready(page,'es');await choose(page,'ur');await noOverflow(page);await capture(page,'fleet-urdu-mobile');
   assert.deepEqual(errors,[]);
- }finally{demo.kill();await context.close();}
+ }finally{demo.kill('SIGINT');await closed;await context.close();}
 });
 
 test('other device pages and mobile layouts retain usable controls',async()=>{
@@ -278,6 +314,12 @@ async function captureHelp(page,name){
  if(process.env.CAPTURE_SCREENSHOTS) await page.waitForFunction(()=>{const img=document.querySelector('.help-video-facade img');return img.complete&&img.naturalWidth>0;});
  await capture(page,name);
 }
+async function visibleHint(page){
+ await page.waitForFunction(()=>{
+  const hint=document.querySelector('.help-hint.is-visible');
+  return hint?.getClientRects().length>0 && getComputedStyle(hint).opacity==='1';
+ });
+}
 test('first-visit help hint points at the footer button and stays dismissed',async()=>{
  const geometry=page=>page.evaluate(()=>{
   const hint=document.querySelector('.help-hint').getBoundingClientRect(),button=document.querySelector('.help-toggle').getBoundingClientRect();
@@ -288,12 +330,12 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  let {page,context,errors}=await pageFor('en-US');
  await page.route('https://img.youtube.com/**',route=>route.abort());
  await page.goto(deviceURL+'/device.html');await ready(page,'en');
- await page.waitForSelector('.help-hint.is-visible');
+ await visibleHint(page);
  assert.equal(await page.locator('.help-toggle').getAttribute('aria-describedby'),'help-hint');
  let g=await geometry(page);
  assert.ok(g.hint.left>=g.sidebar.right&&g.onScreen,JSON.stringify(g));
  assert.ok(g.hint.bottom>=g.button.top&&g.hint.top<=g.button.bottom,JSON.stringify(g));
- await page.waitForTimeout(400);await capture(page,'help-hint-desktop');
+ await capture(page,'help-hint-desktop');
  // "Show me" opens the dialog and retires the hint.
  await page.locator('.help-hint-open').click();
  assert.ok(await page.locator('dialog.help-dialog').evaluate(el=>el.open));
@@ -305,9 +347,9 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  // Arabic: callout mirrors to the other side of the sidebar.
  await page.evaluate(()=>localStorage.removeItem('sugarclock.helpHintDismissed'));
  await page.reload();await ready(page,'en');await choose(page,'ar');
- await page.waitForSelector('.help-hint.is-visible');g=await geometry(page);
+ await visibleHint(page);g=await geometry(page);
  assert.ok(g.hint.right<=g.sidebar.left&&g.onScreen,JSON.stringify(g));
- await page.waitForTimeout(400);await capture(page,'help-hint-arabic-desktop');
+ await capture(page,'help-hint-arabic-desktop');
  // "Got it" (and Esc) dismiss without opening anything.
  await page.locator('.help-hint-dismiss').click();
  assert.equal(await page.locator('.help-hint').count(),0);
@@ -318,9 +360,9 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  // Mobile: a dot on the Menu button, and the callout sits inline in the drawer.
  ({page,context,errors}=await pageFor('en-US',true));
  await page.goto(deviceURL+'/');await ready(page,'en');
- await page.waitForSelector('.help-hint.is-visible');
+ await visibleHint(page);
  assert.ok(await page.locator('.mobile-nav-toggle').evaluate(el=>el.classList.contains('has-hint')&&getComputedStyle(el,'::after').content!=='none'));
- await page.locator('.mobile-nav-toggle').click();await page.waitForTimeout(400);
+ await openDrawer(page);
  g=await geometry(page);
  assert.ok(g.onScreen&&g.hint.bottom<=g.button.top+1&&g.pickerClear,JSON.stringify(g));
  await noOverflow(page);await capture(page,'help-hint-mobile');
@@ -344,8 +386,8 @@ test('help hint: opening help early retires it, and short phone drawers keep eve
  // Landscape phone: the drawer scrolls as a whole instead of squashing the nav.
  ({page,context,errors}=await pageFor('en-US'));
  await page.setViewportSize({width:667,height:375});
- await page.goto(deviceURL+'/');await ready(page,'en');await page.waitForSelector('.help-hint.is-visible');
- await page.locator('.mobile-nav-toggle').click();await page.waitForTimeout(400);
+ await page.goto(deviceURL+'/');await ready(page,'en');await visibleHint(page);
+ await openDrawer(page);
  const nav=await page.locator('.sidebar-nav').evaluate(el=>({client:el.clientHeight,scroll:el.scrollHeight}));
  assert.ok(nav.client>=nav.scroll-1,'navigation keeps its full height: '+JSON.stringify(nav));
  for(const selector of ['.sidebar-link >> nth=0','[data-language-trigger]','.theme-toggle','.help-hint-dismiss','.help-toggle']){
@@ -378,4 +420,6 @@ test('localized landing pages restore English text when switched during pending 
   if(mode==='pending') releaseCatalog();
   assert.deepEqual(errors,[]);await context.close();
  }
+});
+
 });
