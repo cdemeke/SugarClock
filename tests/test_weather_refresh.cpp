@@ -447,7 +447,95 @@ void test_glucose_goes_first() {
     while(!task) step();
     assert(glucose::fetch_running && glucose::requests==before+1);
 }
+// A regular 15-minute poll is due now. Shift the next glucose start relative
+// to it without waiting for the two schedules to line up by chance.
+void routine_due(int source,unsigned offset,int interval=60) {
+    now=1000000;
+    begin(15,source);
+    active.poll_interval_sec=interval;
+    last_poll_ms=now-900000UL;
+    if(source==1) glucose::dexcom_schedule.deadline=now+offset;
+    else glucose::last_poll_ms=now+offset-interval*1000UL;
+    glucose::requests=0;
+}
+
+void test_routine_weather_yields() {
+    for(int source:{0,3,1}) for(int interval:{60,15}) {
+        if(source==1 && interval==15) continue; // Timestamped Dexcom has its own schedule.
+        for(int duration:{10000,15000}) {
+            unsigned delayed=0;
+            unsigned long worst=0;
+            for(int offset=0;offset<interval*1000;offset+=100) {
+                routine_due(source,offset,interval);
+                weatherReply=duration;
+                const auto due=now;
+                step(0);
+                while((!glucose::requests || !weatherRequests) && now-due<65000) step();
+                assert(glucose::requests && weatherRequests==1);
+                assert(last_poll_ms-due<=12000); // Ten seconds plus the glucose worker.
+                delayed+=glucose::latest!=0;
+                worst=max(worst,glucose::latest);
+            }
+            // At 15 s the provider lookahead is capped at half the interval.
+            // A 15 s weather reply can also overlap the *next* glucose start.
+            if(interval==15) {
+                assert(delayed<=(duration==10000 ? 24U:150U));
+                assert(worst<=(duration==10000 ? 2400UL:7400UL));
+            } else {
+                assert(delayed<=(duration==10000 ? 0U:49U));
+                assert(worst<=(duration==10000 ? 0UL:4900UL));
+            }
+        }
+    }
+}
+
+void test_routine_weather_deadline() {
+    routine_due(0,10000);
+    // Keep glucose due but never service it, even across unsigned millis wrap.
+    now=0UL-5000;
+    last_poll_ms=now-900000UL;
+    glucose::last_poll_ms=now-60000UL;
+    weather_loop();
+    assert(!task && !ble_network_is_busy() && !ble_network_is_waiting() && phone::enabled);
+    now+=9999;weather_loop();assert(!task);
+    ++now;weather_loop();assert(fetch_running && ble_network_is_busy());
+    step(weatherReply);assert(weatherRequests==1 && glucose::fetch_running);
+
+    // Giving glucose its turn can put the weather start exactly at rollover.
+    // Zero is the boot sentinel, so it must not trigger another request.
+    routine_due(0,5000);
+    now=0UL-7000;
+    last_poll_ms=now-900000UL;
+    glucose::last_poll_ms=now-55000UL;
+    step(0);assert(!task);
+    step(5000);assert(glucose::fetch_running);
+    step(glucoseReply);assert(now==0 && fetch_running);
+    step(weatherReply);assert(weatherRequests==1 && !task);
+
+    routine_due(3,5000);
+    online=false;run(20);assert(!task && !ble_network_is_waiting());
+    online=true;step();assert(glucose::fetch_running);
+    step(glucoseReply);assert(fetch_running);
+    step(weatherReply);assert(weatherRequests==1 && !ble_network_is_busy());
+}
+
+void test_routine_weather_exceptions() {
+    routine_due(0,5000);weather_init();weather_loop();assert(fetch_running);
+    routine_due(0,5000);weather_loop();assert(!task);
+    assert(weather_force_fetch());weather_loop();assert(fetch_running && force_inflight);
+    routine_due(0,5000);city("Paris,FR");weather_loop();assert(fetch_running);
+    routine_due(3,5000);glucose::networkTime=false;weather_loop();assert(fetch_running);
+
+    // A connected phone starts its normal grace period. If it leaves, a wait
+    // already in progress must keep its place even with glucose approaching.
+    routine_due(0,5000);
+    phone::connected=true;phone::connectedAt=phone::lastActivity=now;
+    weather_loop();assert(!task && phone::networkWaitingSince==now);
+    phone::connected=false;weather_loop();
+    assert(fetch_running && !ble_network_is_waiting() && !phone::drops);
+}
 int main() {
+    test_routine_weather_yields();test_routine_weather_deadline();test_routine_weather_exceptions();
     test_city_change();test_other_changes();test_units();test_change_during_a_request();
     test_many_changes();test_failure_and_rejected_save();test_offline_paused_and_restart();
     test_refused_try_leaves_bluetooth_alone();test_refused_tries_keep_an_earlier_wait();

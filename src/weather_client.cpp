@@ -259,7 +259,8 @@ void weather_loop() {
     // checks everything again. A wait that was already running must keep its start
     // time, or repeated refusals could hold that request off forever.
     if(held_poll_ms) {last_poll_ms=held_poll_ms;held_poll_ms=0;if(!others_waiting) ble_cancel_network_wait();}
-    const bool refresh_due=refresh && refresh!=refresh_done && refresh_may_start();
+    const bool refresh_pending=refresh && refresh!=refresh_done;
+    const bool refresh_due=refresh_pending && refresh_may_start();
     if(refresh_due) {held_poll_ms=last_poll_ms;last_poll_ms=0;others_waiting=ble_network_is_waiting();}
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
@@ -272,13 +273,25 @@ void weather_loop() {
     bool forced=force_requested;
     if(!forced) {
         if(!cfg.weather_enabled || !strlen(cfg.weather_api_key) || !wifi_is_connected()) return;
-        const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
-        if(last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
+        if(last_poll_ms) {
+            const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
+            const unsigned long elapsed=millis()-last_poll_ms;
+            if(elapsed<interval_ms) return;
+            // Give imminent glucose work first use of the shared TLS slot. Count
+            // from the original due time so repeated checks cannot extend the wait.
+            // Leave the phone's existing grace period and any BLE wait untouched.
+            constexpr uint32_t yield_ms=10000;
+            if(!refresh_pending && cfg.weather_city[0] && elapsed-interval_ms<yield_ms &&
+               !ble_is_connected() && !ble_network_is_waiting() && http_request_due_within(yield_ms)) return;
+        }
     }
     const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
     if(needs_network && !ble_acquire_network()) return;
     forced=force_requested.exchange(false);force_inflight=forced;worker_holds_network=needs_network;
-    worker_config=cfg;worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
+    worker_config=cfg;worker_result=weather_snapshot();
+    last_poll_ms=millis();
+    if(!last_poll_ms) last_poll_ms=~0UL; // Reserve zero for startup, even at rollover.
+    fetch_running=true;
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
     if(refresh_due) last_refresh_ms=last_poll_ms;
