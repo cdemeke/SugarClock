@@ -49,6 +49,10 @@ class ConfigurationUITests(unittest.TestCase):
         self.assertEqual(1, len(canvas))
         self.assertEqual(4, int(canvas[0]['width']) / int(canvas[0]['height']))
 
+    @unittest.skipUnless(shutil.which('node'), 'Node required for device page tests')
+    def test_device_ota_polling(self):
+        subprocess.run(['node', '--test', 'tests/test_device_ota.cjs'], cwd=ROOT, check=True)
+
     def test_weather_tab_reports_missing_api_key(self):
         source = (WEB / 'index.html').read_text()
         warning = [attrs for _, attrs in Elements(source).elements if attrs.get('id') == 'weather_key_warning']
@@ -59,10 +63,6 @@ class ConfigurationUITests(unittest.TestCase):
         self.assertIn('weatherKeySaved = c.has_weather_api_key === true', source)
         for event, target in (('change', 'weather_enabled'), ('input', 'weather_api_key')):
             self.assertIn(f"getElementById('{target}').addEventListener('{event}', updateWeatherKeyState)", source)
-
-    @unittest.skipUnless(shutil.which('node'), 'Node required for device page tests')
-    def test_device_ota_polling(self):
-        subprocess.run(['node', '--test', 'tests/test_device_ota.cjs'], cwd=ROOT, check=True)
 
     def test_installer_web_assets_match_device(self):
         bundled = ROOT / 'onboarding/TC001Setup/TC001Setup/Resources/WebUI/www'
