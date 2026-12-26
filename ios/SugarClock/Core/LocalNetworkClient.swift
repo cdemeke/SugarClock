@@ -484,25 +484,24 @@ public enum LocalClockSchema {
         partialSweep?.identities.contains(identity) == false
     }
     @discardableResult public func discover() async -> [LocalClockCandidate] {
-        lastSweep = Date()
-        partialSweep = nil
-        activeSearches += 1; searching = true
-        defer { activeSearches -= 1; searching = activeSearches > 0; searched = true }
-        let found = await sweep(hosts()).found
-        if !Task.isCancelled { candidates = found }
-        return found
+        await search(.manual)
+    }
+    func recoverForAvailability() async -> [LocalClockCandidate] {
+        await search(.availability)
+    }
+    func recover(until expected: String? = nil) async -> [LocalClockCandidate] {
+        await search(.recovery, until: expected)
     }
 
-    /// Wi-Fi-only recovery can stop at the expected identity. Bluetooth fallback
-    /// and availability checks still finish the sweep. Only discover() publishes
-    /// a complete, fresh list to Add Clock.
-    func recover(until expected: String? = nil) async -> [LocalClockCandidate] {
+    private enum Search { case manual, availability, recovery }
+
+    /// Only a fresh, untargeted search can publish a complete list to Add Clock.
+    private func search(_ purpose: Search, until expected: String? = nil) async -> [LocalClockCandidate] {
         guard !Task.isCancelled else { return [] }
-        // Within the cooldown, a different saved clock can finish the same
-        // sweep. Retry cancelled probes, but don't repeat completed addresses.
+        let fresh = purpose == .manual || shouldSweep()
+        let fullDiscovery = fresh && expected == nil
         var progress = PartialSweep()
-        if shouldSweep() {
-            if expected == nil { return await discover() }
+        if fresh {
             lastSweep = Date()
         } else {
             guard let partialSweep else { return [] }
@@ -511,15 +510,31 @@ public enum LocalClockSchema {
         }
         partialSweep = nil
         let started = lastSweep
-        let addresses = hosts().filter { !progress.checkedHosts.contains($0) }
+        if fullDiscovery { activeSearches += 1; searching = true }
+        defer {
+            if fullDiscovery { activeSearches -= 1; searching = activeSearches > 0; searched = true }
+        }
+        let addresses = fresh ? hosts() : hosts().filter { !progress.checkedHosts.contains($0) }
         let result = await sweep(addresses, until: expected)
         // A manual search may have superseded this one while probes were pending.
+        guard lastSweep == started else { return [] }
         if Task.isCancelled {
-            if let expected { progress.identities.insert(expected) }
-            if lastSweep == started { partialSweep = progress }
+            if purpose == .availability {
+                // Opening a clock dismisses My Clocks. Keep completed misses, but
+                // re-probe every discarded match before trusting its identity.
+                let misses = result.checked.subtracting(result.found.map(\.host))
+                if misses.count < addresses.count {
+                    progress.checkedHosts.formUnion(misses)
+                    partialSweep = progress
+                }
+            } else if !fullDiscovery {
+                if let expected { progress.identities.insert(expected) }
+                partialSweep = progress
+            }
             return []
         }
-        if lastSweep == started, expected != nil, result.checked.count < addresses.count {
+        if fullDiscovery { candidates = result.found }
+        if expected != nil, result.checked.count < addresses.count {
             progress.checkedHosts.formUnion(result.checked)
             progress.identities.formUnion(result.found.map(\.identity))
             partialSweep = progress
@@ -542,7 +557,7 @@ public enum LocalClockSchema {
             for _ in 0..<min(64, addresses.count) { enqueue() }
             while let (host, result) = await group.next() {
                 if Task.isCancelled { group.cancelAll(); break }
-                if expected != nil { checked.insert(host) }
+                checked.insert(host)
                 if let result {
                     found.append(result)
                     if result.identity == expected { group.cancelAll(); break }
