@@ -4,8 +4,8 @@
 // Initialize Improv Wi-Fi serial handler
 void improv_init();
 
-// Process incoming Improv serial data (call in loop)
-void improv_loop();
+// True while listening for serial input, even between packets.
+bool improv_loop();
 
 // Check if Improv is currently provisioning
 bool improv_is_active();
