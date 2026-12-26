@@ -1238,6 +1238,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         // ---- On-device WiFi setup ----
         let wifiCaPresent = false;
         let wifiScanPoll = null;
+        let wifiScanRevision = null;
         let wifiScanRequest = null;
         let wifiStatusPoll = null;
         let wifiStatusRequest = null;
@@ -1277,7 +1278,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 const response = await fetch(url, {cache: 'no-store', ...options, signal: controller.signal});
                 const data = await response.json();
                 if (!response.ok) throw new Error(data.error || 'Could not start connection');
-                return data;
+                return {data, headers: response.headers};
             } finally {
                 clearTimeout(timeout);
             }
@@ -1339,9 +1340,18 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                     await wifiRequest('/api/wifi/scan/refresh', request, {method: 'POST'});
                     return;
                 }
-                const data = await wifiRequest('/api/wifi/scan', request);
+                const header = 'X-SugarClock-Scan';
+                const options = wifiScanRevision ? {headers: {[header]: wifiScanRevision}} : {};
+                const {data, headers} = await wifiRequest('/api/wifi/scan', request, options);
                 if (wifiScanRequest !== request || !wifiTabVisible()) return;
-                renderNetworks(data.networks || []);
+                if (Array.isArray(data.networks)) {
+                    renderNetworks(data.networks);
+                    wifiScanRevision = headers?.get(header) || null;
+                } else if (!wifiScanRevision || !data.scanning || data.error) {
+                    // Only an unchanged, pending poll may omit the list.
+                    wifiScanRevision = null;
+                    throw new Error('Missing Wi-Fi scan results');
+                }
                 const button = document.getElementById('wifi-refresh-btn');
                 button.disabled = !!data.scanning;
                 I18n.text(button, data.scanning ? 'Scanning…' : 'Refresh');
@@ -1455,7 +1465,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const request = new AbortController();
             wifiStatusRequest = request;
             try {
-                const data = await wifiRequest('/api/wifi/status', request);
+                const {data} = await wifiRequest('/api/wifi/status', request);
                 if (wifiStatusRequest !== request || !needsWifiStatus()) return;
                 // A queued join can outlast several polls. Its trial fields
                 // still describe the previous attempt, even after navigation.

@@ -37,7 +37,9 @@ function boot(handlers = {}, hidden = false) {
     classList: { add: ignore, remove: ignore, toggle: ignore, contains: () => false },
     dataset: {}, style: {}, hidden: true, value: '0', closest: ignore, getClientRects: () => [],
     addEventListener: ignore, setAttribute: ignore, getAttribute: ignore, querySelector: element,
-    querySelectorAll: () => [], replaceChildren: ignore, appendChild: ignore,
+    querySelectorAll: () => [], options: [],
+    replaceChildren() { this.options = []; this.selectedIndex = 0; },
+    appendChild(option) { this.options.push(option); },
   });
   const document = {
     hidden, documentElement: element(), body: element(), createElement: element,
@@ -57,7 +59,8 @@ function boot(handlers = {}, hidden = false) {
       if (!url.startsWith('/api/wifi/')) return new Promise(ignore);
       const endpoint = url.slice('/api/wifi/'.length);
       calls.push({ endpoint, ...options });
-      return handlers[endpoint] ? handlers[endpoint](options) : reply({});
+      if (handlers[endpoint]) return handlers[endpoint](options);
+      return reply(endpoint === 'scan' ? { scanning: false, networks: [] } : {});
     },
   });
   vm.runInContext(script, context);
@@ -98,7 +101,7 @@ test('a stalled body and scan time out before retrying and recover without overl
   await advance(4500);
   assert.equal(calls.length, 2);
   handlers.status = () => reply({ trial: 'connected' });
-  handlers.scan = () => reply({ scanning: false });
+  handlers.scan = () => reply({ scanning: false, networks: [] });
   await advance(3000);
   assert.ok(calls.slice(0, 2).every(call => call.signal.aborted));
   assert.equal(count('status'), 2);
@@ -115,7 +118,7 @@ test('late responses from before hide cannot restart scans or overwrite fresh st
   };
   const { hide, count, advance, elements } = boot(handlers);
   hide(true);
-  handlers.scan = () => reply({ scanning: false });
+  handlers.scan = () => reply({ scanning: false, networks: [] });
   handlers.status = () => reply({ trial: 'connected' });
   hide(false);
   await advance(0);
@@ -132,7 +135,7 @@ test('late responses from before hide cannot restart scans or overwrite fresh st
 test('manual refresh supersedes a stale scan, polls the cache and stops on completion', async () => {
   let finish, scans = 0;
   const { context, calls, count, advance, elements } = boot({
-    scan: () => ++scans === 1 ? new Promise(resolve => { finish = resolve; }) : reply({ scanning: scans === 2 }),
+    scan: () => ++scans === 1 ? new Promise(resolve => { finish = resolve; }) : reply({ scanning: scans === 2, networks: [] }),
     'scan/refresh': dropped,
   });
   await context.refreshScan();
@@ -222,4 +225,81 @@ test('queued joins survive repeated previous results off-tab and across visibili
   await advance(6000);
   assert.equal(count('status'), finished);
   assert.equal(count('connect'), 1);
+});
+
+const scanHeader = 'X-SugarClock-Scan';
+const scanReply = (data, revision) => ({
+  ...reply(data), headers: { get: name => name === scanHeader ? revision : null },
+});
+const revisions = calls => calls.filter(c => c.endpoint === 'scan').map(c => c.headers?.[scanHeader]);
+
+test('three unchanged polls leave 24 networks and the selected enterprise option intact', async () => {
+  const networks = Array.from({ length: 24 }, (_, i) => ({ ssid: 'AP' + i, rssi: -50, enterprise: i === 6 }));
+  const responses = [
+    scanReply({ scanning: false, networks }, 'first'),
+    ...Array(3).fill(reply({ scanning: true })),
+    scanReply({ scanning: false, networks: [...networks].reverse() }, 'second'),
+  ];
+  const { context, elements, calls, count, advance } = boot({ scan: () => responses.shift() });
+  await advance(0);
+  const picker = elements.wifi_network_picker;
+  const options = picker.options;
+  assert.equal(options.length, 25);
+  picker.selectedIndex = 7;
+  context.selectDiscoveredNetwork();
+  await context.refreshScan();
+  await advance(3000);
+  assert.equal(picker.options, options);
+  assert.equal(picker.selectedIndex, 7);
+  assert.equal(elements['wifi-refresh-btn'].disabled, true);
+  await advance(6000);
+  assert.equal(picker.options[1].value, 'AP23');
+  assert.equal(elements.wifi_ssid.value, 'AP6');
+  assert.equal(elements.wifi_security.value, '1');
+  assert.equal(elements['wifi-refresh-btn'].disabled, false);
+  assert.deepEqual(revisions(calls), [undefined, 'first', 'first', 'first', 'first']);
+  assert.equal(count('scan/refresh'), 1);
+});
+
+test('return and reconnect accept a different client’s new list during another scan', async () => {
+  let finish;
+  const handlers = { scan: () => scanReply({ scanning: true, networks: [{ ssid: 'old' }] }, 'a') };
+  const { hide, elements, calls, advance } = boot(handlers);
+  await advance(0);
+  handlers.scan = () => new Promise(resolve => { finish = resolve; });
+  await advance(1000);
+  hide(true);
+  await advance(5000);
+  handlers.scan = dropped;
+  hide(false);
+  await advance(0);
+  handlers.scan = () => scanReply({ scanning: true, networks: [{ ssid: 'new' }] }, 'b');
+  await advance(1500);
+  finish(scanReply({ scanning: false, networks: [] }, 'stale'));
+  handlers.scan = () => reply({ scanning: true });
+  await advance(1000);
+  assert.equal(elements.wifi_network_picker.options[1].value, 'new');
+  handlers.scan = () => scanReply({ scanning: false, networks: [], error: 'failed' }, 'b');
+  await advance(5000);
+  assert.equal(elements.wifi_network_picker.disabled, true);
+  assert.equal(elements['wifi-refresh-btn'].disabled, false);
+  assert.deepEqual(revisions(calls), [undefined, 'a', 'a', 'a', 'b', 'b']);
+});
+
+test('legacy lists work and missing initial or final results retry without a revision', async () => {
+  const responses = [
+    reply({ scanning: true }),
+    reply({ scanning: true, networks: [{ ssid: 'legacy' }] }),
+    scanReply({ scanning: true, networks: [] }, 'empty'),
+    reply({ scanning: false }),
+    scanReply({ scanning: false, networks: [{ ssid: 'recovered' }] }, 'next'),
+  ];
+  const { elements, calls, advance } = boot({ scan: () => responses.shift() });
+  await advance(1500);
+  assert.equal(elements.wifi_network_picker.options[1].value, 'legacy');
+  await advance(2000);
+  assert.equal(elements.wifi_network_picker.disabled, true);
+  await advance(5000);
+  assert.equal(elements.wifi_network_picker.options[1].value, 'recovered');
+  assert.deepEqual(revisions(calls), [undefined, undefined, undefined, 'empty', undefined]);
 });

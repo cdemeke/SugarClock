@@ -826,26 +826,42 @@ static const char* netcheck_name(NetCheckResult r) {
 
 // GET /api/wifi/scan — cached results only; scanning is never background-polled
 static void handle_wifi_scan(AsyncWebServerRequest* request) {
-    JsonDocument doc;
-    doc["scanning"] = wifi_scan_in_progress();
-    doc["age_ms"] = wifi_scan_age_ms();
-    if(wifi_scan_failed()) doc["error"] = "Wi-Fi search failed. Previous results may be out of date.";
+    // A different client can finish a scan and start another between polls.
+    // Only omit the list the caller has actually rendered, even across reboots.
+    static const uint32_t boot = esp_random();
+    const char* header = "X-SugarClock-Scan";
+    std::unique_lock<std::mutex> lock(wifi_scan_cache_mutex());
+    char revision[18];
+    snprintf(revision, sizeof(revision), "%08x-%08x", (unsigned)boot, (unsigned)wifi_scan_revision());
+    const bool scanning = wifi_scan_in_progress();
+    const bool failed = wifi_scan_failed();
+    const bool unchanged = scanning && !failed && request->header(header) == revision;
 
-    JsonArray arr = doc["networks"].to<JsonArray>();
-    for (int i = 0; i < wifi_scan_count(); i++) {
-        const WifiScanEntry* e = wifi_scan_get(i);
-        if (!e) continue;
-        JsonObject o = arr.add<JsonObject>();
-        o["ssid"] = e->ssid;
-        o["rssi"] = e->rssi;
-        o["channel"] = e->channel;
-        o["enc"] = e->enc;
-        o["enterprise"] = e->enterprise;
+    JsonDocument doc;
+    doc["scanning"] = scanning;
+    doc["age_ms"] = wifi_scan_age_ms();
+    if (failed) doc["error"] = "Wi-Fi search failed. Previous results may be out of date.";
+    if (!unchanged) {
+        JsonArray arr = doc["networks"].to<JsonArray>();
+        for (int i = 0; i < wifi_scan_count(); i++) {
+            const WifiScanEntry* e = wifi_scan_get(i);
+            if (!e) continue;
+            JsonObject o = arr.add<JsonObject>();
+            o["ssid"] = e->ssid;
+            o["rssi"] = e->rssi;
+            o["channel"] = e->channel;
+            o["enc"] = e->enc;
+            o["enterprise"] = e->enterprise;
+        }
     }
 
     String output;
     serializeJson(doc, output);
-    request->send(200, "application/json", output);
+    lock.unlock();
+    auto* response = request->beginResponse(200, "application/json", output);
+    response->addHeader("Cache-Control", "no-store");
+    if (!unchanged && !doc.overflowed()) response->addHeader(header, revision);
+    request->send(response);
 }
 
 // POST /api/wifi/scan/refresh — kicks off an async scan and returns immediately

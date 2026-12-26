@@ -81,8 +81,8 @@ static char trial_detail[96] = "";
 // Scan cache
 static WifiScanEntry scan_cache[WIFI_SCAN_MAX];
 static int scan_cache_count = 0;
-static bool scan_running = false;
-static bool scan_failed = false;
+static std::atomic<bool> scan_running{false};
+static std::atomic<bool> scan_failed{false};
 static unsigned long scan_completed_ms = 0;
 
 // ---------------------------------------------------------------------------
@@ -474,10 +474,21 @@ bool wifi_scan_start() {
     return true;
 }
 
+std::mutex& wifi_scan_cache_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+static uint32_t scan_revision = 0;
+uint32_t wifi_scan_revision() { return scan_revision; }
+
 // Fold the raw scan into the cache: one row per SSID, strongest RSSI wins.
 static void scan_collect() {
     int n = WiFi.scanComplete();
     if (n < 0) return;
+
+    std::unique_lock<std::mutex> lock(wifi_scan_cache_mutex());
+    ++scan_revision;
 
     // If a scan during BLE/SoftAP radio sharing catches 0 beacons, preserve the
     // previous cached scan (e.g. boot scan) instead of blanking the network list.
@@ -534,6 +545,7 @@ static void scan_collect() {
     WiFi.scanDelete();
     scan_running = false;
     scan_completed_ms = millis();
+    lock.unlock();
     Serial.printf("[WIFI] Scan complete: %d networks (%d raw)\n", scan_cache_count, n);
 
     if (boot_connect_pending && config_has_wifi()) {
