@@ -473,6 +473,9 @@ public enum LocalClockSchema {
         return now.timeIntervalSince(lastSweep) >= minimumSweepInterval
     }
     @discardableResult public func discover() async -> [LocalClockCandidate] {
+        await discover(onFound: { _ in })
+    }
+    func discover(onFound: (LocalClockCandidate) -> Void) async -> [LocalClockCandidate] {
         lastSweep = Date()
         activeSearches += 1; searching = true
         defer { activeSearches -= 1; searching = activeSearches > 0; searched = true }
@@ -485,7 +488,10 @@ public enum LocalClockSchema {
             let width = min(64, addresses.count)
             while next < width { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             while let result = await group.next() {
-                if let result { found.append(result) }
+                if let result {
+                    found.append(result)
+                    if !Task.isCancelled { onFound(result) }
+                }
                 if Task.isCancelled { group.cancelAll(); continue }
                 if next < addresses.count { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             }
