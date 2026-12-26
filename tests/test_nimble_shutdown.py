@@ -42,13 +42,21 @@ class NimBLEShutdownTests(unittest.TestCase):
             server = server.replace(after, before, 1)
         cls.server_original = server
         assert hashlib.sha256(cls.server_original).hexdigest() == patch.SERVER_ORIGINAL_SHA256
+        cls.gatts_patched = patch.gatts_patched_source(
+            (ROOT / ".pio/libdeps/esp32dev/NimBLE-Arduino" / patch.GATTS_SOURCE).read_bytes())
+        gatts = cls.gatts_patched
+        for before, after in patch.GATTS_EDITS:
+            gatts = gatts.replace(after, before, 1)
+        cls.gatts_original = gatts
+        assert hashlib.sha256(cls.gatts_original).hexdigest() == patch.GATTS_ORIGINAL_SHA256
 
-    def library(self, root, source=None, version="2.5.0", server=None):
+    def library(self, root, source=None, version="2.5.0", server=None, gatts=None):
         (root / "library.properties").write_text("name=NimBLE-Arduino\nversion=" + version + "\n")
         target = root / patch.SOURCE
         target.parent.mkdir(parents=True)
         target.write_bytes(self.original if source is None else source)
         (root / patch.SERVER_SOURCE).write_bytes(self.server_original if server is None else server)
+        (root / patch.GATTS_SOURCE).write_bytes(self.gatts_original if gatts is None else gatts)
         return target
 
     def test_exact_upstream_patch_and_repeat_build_noop(self):
@@ -58,6 +66,7 @@ class NimBLEShutdownTests(unittest.TestCase):
             self.assertTrue(patch.patch_library(root))
             self.assertEqual(target.read_bytes(), self.patched)
             self.assertEqual((root / patch.SERVER_SOURCE).read_bytes(), self.server_patched)
+            self.assertEqual((root / patch.GATTS_SOURCE).read_bytes(), self.gatts_patched)
             modified = target.stat().st_mtime_ns
             self.assertFalse(patch.patch_library(root))
             self.assertEqual(target.stat().st_mtime_ns, modified)
@@ -83,6 +92,16 @@ class NimBLEShutdownTests(unittest.TestCase):
                 patch.patch_library(root)
             self.assertEqual(target.read_bytes(), self.original)
             self.assertEqual((root / patch.SERVER_SOURCE).read_bytes(), altered)
+
+    def test_changed_subscription_source_fails_before_any_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            altered = self.gatts_original + b"\n/* unreviewed change */\n"
+            target = self.library(root, gatts=altered)
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                patch.patch_library(root)
+            self.assertEqual(target.read_bytes(), self.original)
+            self.assertEqual((root / patch.SERVER_SOURCE).read_bytes(), self.server_original)
 
     def test_repeat_pairing_keeps_bond_unless_admitted(self):
         # The pristine handler deletes the bond unconditionally; the patched one

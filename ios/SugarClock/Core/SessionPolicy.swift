@@ -10,6 +10,13 @@ enum SessionPolicy {
         let multiplier = UInt64(1 << min(max(count - 1, 0), 4))
         return min(base, 30_000_000_000 / multiplier) * multiplier
     }
+    /// Reading must take over before the clock's 1.5-second quiet period lets it
+    /// pause Bluetooth, or a reply that lost a piece would become unconfirmed.
+    static let pushedReplyTimeout: TimeInterval = 1
+    /// After this many replies in a row without one pushed piece, read for the
+    /// rest of the connection instead of waiting for a push every time.
+    static let unpushedReplyLimit = 2
+    static let subscriptionTimeout: TimeInterval = 3
     static func mailboxDelay(emptyReads: Int, maximum: UInt64) -> UInt64 {
         min(maximum, UInt64(20_000_000) << min(max(emptyReads - 1, 0), 4))
     }

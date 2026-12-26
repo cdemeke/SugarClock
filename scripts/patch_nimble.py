@@ -1,5 +1,6 @@
 """Backport the upstream queued host-timer fix to pinned NimBLE-Arduino 2.5.0,
-and keep its server from deleting an existing bond on an unadmitted repeat pairing.
+keep its server from deleting an existing bond on an unadmitted repeat pairing,
+and require a characteristic's own read security to subscribe to it.
 
 This post configuration hook runs after PlatformIO resolves dependencies but
 before its compilation actions. Only the environment-local library is changed;
@@ -38,6 +39,33 @@ SERVER_EDITS = (
      b"            rc = ble_gap_conn_find(event->repeat_pairing.conn_handle, &peerInfo.m_desc);\n"),
 )
 
+# NimBLE lets any connected phone write a subscription descriptor, encrypted or
+# not. Give it the same ATT security as reading the value it would deliver.
+# Characteristics without read security (such as Service Changed) are unchanged.
+GATTS_SOURCE = Path("src/nimble/nimble/host/src/ble_gatts.c")
+GATTS_ORIGINAL_SHA256 = "5d41a95f285a59910f691723726be91974cc9606f7ab8dd781e32ec0df7c3514"
+GATTS_PATCHED_SHA256 = "2be4c84abd8674fe7743cf6c43a5d4f996c5c87e48eaba321ec5cfbb447ad1cf"
+GATTS_EDITS = (
+    (b"ble_gatts_register_clt_cfg_dsc(uint16_t *att_handle)\n"
+     b"{\n"
+     b"    int rc;\n"
+     b"    rc = ble_att_svr_register(uuid_ccc, perm_flags, 0,\n",
+     b"ble_gatts_register_clt_cfg_dsc(uint16_t *att_handle, uint8_t value_flags)\n"
+     b"{\n"
+     b"    int rc;\n"
+     b"    /* SugarClock: subscribing needs the same security as reading the value. */\n"
+     b"    uint8_t flags = perm_flags;\n"
+     b"    if (value_flags & BLE_ATT_F_READ_ENC) {\n"
+     b"        flags |= BLE_ATT_F_WRITE_ENC;\n"
+     b"    }\n"
+     b"    if (value_flags & BLE_ATT_F_READ_AUTHEN) {\n"
+     b"        flags |= BLE_ATT_F_WRITE_AUTHEN;\n"
+     b"    }\n"
+     b"    rc = ble_att_svr_register(uuid_ccc, flags, 0,\n"),
+    (b"        rc = ble_gatts_register_clt_cfg_dsc(&dsc_handle);\n",
+     b"        rc = ble_gatts_register_clt_cfg_dsc(&dsc_handle, att_flags);\n"),
+)
+
 
 def apply_edits(content, original_sha, patched_sha, edits, label):
     digest = hashlib.sha256(content).hexdigest()
@@ -61,6 +89,10 @@ def patched_source(content):
 
 def server_patched_source(content):
     return apply_edits(content, SERVER_ORIGINAL_SHA256, SERVER_PATCHED_SHA256, SERVER_EDITS, "server")
+
+
+def gatts_patched_source(content):
+    return apply_edits(content, GATTS_ORIGINAL_SHA256, GATTS_PATCHED_SHA256, GATTS_EDITS, "GATT server")
 
 
 def write_atomically(source, result):
@@ -87,7 +119,8 @@ def patch_library(library):
         raise RuntimeError("NimBLE shutdown backport requires pinned NimBLE-Arduino 2.5.0")
     # Verify every file before writing any, so a mismatch leaves the library untouched.
     pending = []
-    for relative, patcher in ((SOURCE, patched_source), (SERVER_SOURCE, server_patched_source)):
+    for relative, patcher in ((SOURCE, patched_source), (SERVER_SOURCE, server_patched_source),
+                              (GATTS_SOURCE, gatts_patched_source)):
         source = library / relative
         original = source.read_bytes()
         result = patcher(original)
@@ -103,7 +136,7 @@ def configure(env):
     changed = patch_library(library)
     action = "Applied" if changed else "Verified"
     print("[NIMBLE BUILD] " + action + " upstream host-stop fix " + UPSTREAM_COMMIT[:12] +
-          " and repeat-pairing admission")
+          ", repeat-pairing admission and subscription security")
 
 
 try:

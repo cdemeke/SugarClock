@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
@@ -93,6 +94,8 @@ class AndroidBluetoothTransport(
         val REQUEST_UUID: UUID = UUID.fromString(CompanionSpec.ProtocolConstants.REQUEST_UUID)
         val RESPONSE_UUID: UUID = UUID.fromString(CompanionSpec.ProtocolConstants.RESPONSE_UUID)
 
+        private val SUBSCRIPTION_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
         fun requiredPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
@@ -140,6 +143,14 @@ class AndroidBluetoothTransport(
     private var connectingCont: CancellableContinuation<Unit>? = null
     private var writingCont: CancellableContinuation<Unit>? = null
     private var readingCont: CancellableContinuation<ByteArray>? = null
+    private var subscribingCont: CancellableContinuation<Boolean>? = null
+    private var pushCont: CancellableContinuation<ByteArray?>? = null
+    private val pushes = ArrayDeque<ByteArray>()
+    private var subscribed = false
+
+    // Android allows one GATT operation at a time. An unanswered subscription blocks
+    // the rest, so do not repeat it after reconnecting.
+    private var subscriptionStalled = false
     private var connectionTimer: Job? = null
     private var operationTimer: Job? = null
 
@@ -424,14 +435,7 @@ class AndroidBluetoothTransport(
                     lifecycle.phase != ConnectionLifecycle.Phase.READY ||
                     characteristic.uuid != REQUEST_UUID
                 ) return@launch
-                operationTimer?.cancel()
-                val cont = writingCont
-                writingCont = null
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    cont?.resume(Unit)
-                } else {
-                    cont?.resumeWithException(gattStatusError(status))
-                }
+                completeWrite(status, generation)
             }
         }
 
@@ -456,6 +460,69 @@ class AndroidBluetoothTransport(
         ) {
             handleReadComplete(g, characteristic, value, status, generation)
         }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            scope.launch {
+                if (gatt !== g || descriptor.uuid != SUBSCRIPTION_UUID ||
+                    descriptor.characteristic?.uuid != RESPONSE_UUID
+                ) return@launch
+                completeSubscription(status == BluetoothGatt.GATT_SUCCESS, generation)
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                // Take the value now: the next notification replaces it.
+                @Suppress("DEPRECATION")
+                handlePushed(g, characteristic, characteristic.value, generation)
+            }
+        }
+
+        override fun onCharacteristicChanged(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            handlePushed(g, characteristic, value, generation)
+        }
+    }
+
+    private fun handlePushed(
+        g: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray?,
+        generation: Long,
+    ) {
+        scope.launch {
+            if (gatt === g && characteristic.uuid == RESPONSE_UUID && value != null) receivePush(value, generation)
+        }
+    }
+
+    // These boundaries hold no radio objects, so tests drive the same path.
+    internal val sessionGeneration: Long get() = lifecycle.generation
+    internal fun beginConnection(id: String) = lifecycle.begin(id)
+
+    internal fun receivePush(value: ByteArray, generation: Long) {
+        if (lifecycle.generation != generation || !subscribed) return
+        val cont = pushCont
+        if (cont != null) {
+            operationTimer?.cancel()
+            pushCont = null
+            cont.resume(value)
+        } else if (pushes.size < Frame.MAXIMUM) { // One reply never needs more pieces than bytes.
+            pushes.addLast(value)
+        }
+    }
+
+    internal fun completeSubscription(enabled: Boolean, generation: Long) {
+        if (lifecycle.generation != generation) return
+        val cont = subscribingCont ?: return
+        operationTimer?.cancel()
+        subscribingCont = null
+        subscribed = enabled
+        cont.resume(enabled)
     }
 
     private fun handleReadComplete(
@@ -470,14 +537,32 @@ class AndroidBluetoothTransport(
                 lifecycle.phase != ConnectionLifecycle.Phase.READY ||
                 characteristic.uuid != RESPONSE_UUID
             ) return@launch
-            operationTimer?.cancel()
-            val cont = readingCont
-            readingCont = null
-            when {
-                status != BluetoothGatt.GATT_SUCCESS -> cont?.resumeWithException(gattStatusError(status))
-                value != null -> cont?.resume(value)
-                else -> cont?.resumeWithException(ClockError.Malformed)
-            }
+            completeRead(value, status, generation)
+        }
+    }
+
+    // The timer belongs to whichever operation is waiting; leave another one's running.
+    internal fun completeWrite(status: Int, generation: Long) {
+        if (lifecycle.generation != generation) return
+        val cont = writingCont ?: return
+        operationTimer?.cancel()
+        writingCont = null
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            cont.resume(Unit)
+        } else {
+            cont.resumeWithException(gattStatusError(status))
+        }
+    }
+
+    internal fun completeRead(value: ByteArray?, status: Int, generation: Long) {
+        if (lifecycle.generation != generation) return
+        val cont = readingCont ?: return
+        operationTimer?.cancel()
+        readingCont = null
+        when {
+            status != BluetoothGatt.GATT_SUCCESS -> cont.resumeWithException(gattStatusError(status))
+            value != null -> cont.resume(value)
+            else -> cont.resumeWithException(ClockError.Malformed)
         }
     }
 
@@ -500,13 +585,17 @@ class AndroidBluetoothTransport(
     }
 
     private fun startOperationTimer(generation: Long) {
+        startTimer(operationTimeoutMs, generation) {
+            fail(ClockError.Timeout)
+            close()
+        }
+    }
+
+    private fun startTimer(durationMs: Long, generation: Long, expired: () -> Unit) {
         operationTimer?.cancel()
         operationTimer = scope.launch {
-            delay(operationTimeoutMs)
-            if (lifecycle.generation == generation) {
-                fail(ClockError.Timeout)
-                close()
-            }
+            delay(durationMs)
+            if (lifecycle.generation == generation) expired()
         }
     }
 
@@ -566,6 +655,68 @@ class AndroidBluetoothTransport(
         return data
     }
 
+    override suspend fun subscribe(): Boolean {
+        val g = gatt ?: throw ClockError.Disconnected
+        val tx = responseChar ?: throw ClockError.Disconnected
+        if (!_connected.value) throw ClockError.Disconnected
+        if (tx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0) return false
+        val descriptor = tx.getDescriptor(SUBSCRIPTION_UUID) ?: return false
+        return awaitSubscription {
+            val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            g.setCharacteristicNotification(tx, true) &&
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeDescriptor(descriptor, enable) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    descriptor.value = enable
+                    @Suppress("DEPRECATION")
+                    g.writeDescriptor(descriptor)
+                }
+        }
+    }
+
+    internal suspend fun awaitSubscription(start: () -> Boolean): Boolean {
+        if (writingCont != null || readingCont != null || subscribingCont != null) throw ClockError.Busy
+        if (subscriptionStalled) return false
+        coroutineContext.ensureActive()
+        val generation = lifecycle.generation
+        val enabled = suspendCancellableCoroutine { cont ->
+            subscribingCont = cont
+            startTimer(SessionPolicy.SUBSCRIPTION_TIMEOUT_MS, generation) {
+                subscriptionStalled = true
+                completeSubscription(false, generation)
+            }
+            if (!start()) completeSubscription(false, generation)
+            cont.invokeOnCancellation {
+                scope.launch { if (lifecycle.generation == generation) close() }
+            }
+        }
+        coroutineContext.ensureActive()
+        return enabled
+    }
+
+    override fun discardPushed() = pushes.clear()
+
+    override suspend fun pushed(timeoutMs: Long): ByteArray? {
+        if (writingCont != null || readingCont != null || pushCont != null) throw ClockError.Busy
+        coroutineContext.ensureActive()
+        pushes.removeFirstOrNull()?.let { return it }
+        if (!subscribed) throw ClockError.Disconnected
+        val generation = lifecycle.generation
+        val data = suspendCancellableCoroutine { cont ->
+            pushCont = cont
+            startTimer(timeoutMs, generation) {
+                pushCont = null
+                cont.resume(null)
+            }
+            cont.invokeOnCancellation {
+                scope.launch { if (lifecycle.generation == generation) close() }
+            }
+        }
+        coroutineContext.ensureActive()
+        return data
+    }
+
     private fun fail(error: Throwable) {
         _connected.value = false
         operationTimer?.cancel()
@@ -573,9 +724,15 @@ class AndroidBluetoothTransport(
         val c1 = connectingCont; connectingCont = null
         val c2 = writingCont; writingCont = null
         val c3 = readingCont; readingCont = null
+        val c4 = subscribingCont; subscribingCont = null
+        val c5 = pushCont; pushCont = null
+        subscribed = false
+        pushes.clear()
         c1?.resumeWithException(error)
         c2?.resumeWithException(error)
         c3?.resumeWithException(error)
+        c4?.resumeWithException(error)
+        c5?.resumeWithException(error)
     }
 
     override fun close() {

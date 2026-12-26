@@ -107,7 +107,9 @@ NimBLEServer* server=&fakeServer;
 scble::Receiver receiver;
 char response[scble::MaxMessage+1]={};
 uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
-bool queued=false,responsePending=false;
+bool queued=false,responsePending=false,subscribed=false,pulled=false;
+uint16_t streamOffset=0;
+std::atomic<bool> streaming{false};
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint32_t> connectedAt{0},lastActivity{0},sessionEpoch{0};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0};
@@ -155,6 +157,7 @@ int main() {
  reset();callbacks.onAuthenticationComplete(peer);
  assert(allowed(peer));assert(connection==peer.handle);
  receiver.used=7;queued=true;responsePending=true;responseLen=9;lastID=3;
+ subscribed=streaming=pulled=true;streamOffset=5;
  now=1200;callbacks.onConnect(server,peer);
  assert(allowed(peer));assert(sessionEpoch==1);assert(connectedAt==1000);
  assert(receiver.used==7 && queued && responsePending && responseLen==9 && lastID==3);
@@ -166,7 +169,7 @@ int main() {
  callbacks.onConnect(server,other);
  callbacks.onDisconnect(server,other,534);
  assert(allowed(peer));assert(!allowed(other));assert(sessionEpoch==1);
- assert(receiver.used==7 && responsePending);
+ assert(receiver.used==7 && responsePending && subscribed && streaming && streamOffset==5);
  assert(fakeServer.rejected==std::vector<uint16_t>({2,2}));
 
  // Handle reuse after disconnect must not reuse authentication or requests.
@@ -174,6 +177,7 @@ int main() {
  assert(Serial.output.find("reason=534 network=0 interval_us=15000 latency=0 timeout_ms=720")!=std::string::npos);
  assert(!secure && connection==BLE_HS_CONN_HANDLE_NONE);
  assert(!receiver.used && !queued && !responsePending && responseLen==0 && lastID==0);
+ assert(!subscribed && !streaming && !pulled && streamOffset==0);
  callbacks.onConnect(server,unencrypted);
  assert(!allowed(peer));assert(sessionEpoch==3);
  callbacks.onAuthenticationComplete(peer);assert(allowed(peer));
