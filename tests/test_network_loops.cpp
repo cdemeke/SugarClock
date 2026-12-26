@@ -33,6 +33,7 @@ void publish_result() {++publications;}
 unsigned long last_poll_ms=0,demo_last_update_ms=0;
 void demo_generate() {demo_last_update_ms=now;}
 scnet::DexcomSchedule dexcom_schedule;
+scnet::ReadingTimer reading_timer;
 void http_init() {dexcom_schedule={};last_poll_ms=0;}
 int last_response_code=0;
 unsigned failure_count=0;
