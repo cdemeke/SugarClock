@@ -259,6 +259,11 @@ void execute(JsonDocument& in,JsonDocument& out) {
   if(wifi_scan_failed()) {out["error"]="scan_failed";return;}
   out["scanning"]=wifi_scan_in_progress();auto a=out["networks"].to<JsonArray>();
   for(int i=0;i<wifi_scan_count();++i) { const auto* e=wifi_scan_get(i);auto n=a.add<JsonObject>();n["ssid"]=e->ssid;n["rssi"]=e->rssi;n["enterprise"]=e->enterprise;n["auth"]=e->enc; }
+  // Opt in so older clients receive the exact same packet(s) as before.
+  if(in["fresh_scan"].is<bool>() && in["fresh_scan"].as<bool>() &&
+     !out.overflowed() && a.size()==size_t(wifi_scan_count()) && wifi_boot_scan_fresh()) {
+   out["fresh_scan"]=true;
+  }
  } else if(!strcmp(op,"wifi.trial")) {
   if(ota_is_busy()) { out["error"]="busy";return; }
   WifiTrialParams p={};

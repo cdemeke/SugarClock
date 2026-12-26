@@ -1670,16 +1670,85 @@ class ClockCoordinator(
         }
     }
 
-    suspend fun loadCachedWiFiNetworks(): List<Map<String, Any?>> {
-        val activeClient = client ?: return _state.value.networks
-        if (!readyForOperationInternal() || _state.value.settingsUpdatePhase != SettingsUpdatePhase.IDLE) {
-            return _state.value.networks
+    suspend fun loadCachedWiFiNetworks(): List<Map<String, Any?>> =
+        loadWiFiSnapshot(firstEntry = false)?.rows ?: _state.value.networks
+
+    internal suspend fun loadSetupWiFiNetworks(
+        firstEntry: Boolean,
+        pollDelayMs: Long = 1_500L,
+        display: (List<NearbyNetwork>) -> Unit,
+    ) {
+        val snapshot = loadWiFiSnapshot(firstEntry) ?: return
+        val cached = NearbyNetwork.sorted(snapshot.rows)
+        if (cached.isNotEmpty()) {
+            display(cached)
+            if (snapshot.fresh) return
         }
-        val response = runCatching { activeClient.request("wifi.results") }.getOrNull() ?: return _state.value.networks
-        val found = response["networks"].asMapListOrNull()?.takeIf { it.isNotEmpty() } ?: return _state.value.networks
-        val merged = mergeWiFiNetworks(found, _state.value.networks)
+        repeat(2) {
+            if (!scanWiFi(pollDelayMs)) return
+            val sorted = NearbyNetwork.sorted(mergeWiFiNetworks(_state.value.networks, snapshot.rows))
+            display(sorted)
+            if (sorted.isNotEmpty()) return
+        }
+    }
+
+    private data class WiFiSnapshot(val rows: List<Map<String, Any?>>, val fresh: Boolean = false)
+
+    // A missing snapshot means the session changed. Don't start a sweep on a different clock.
+    private suspend fun loadWiFiSnapshot(firstEntry: Boolean): WiFiSnapshot? {
+        val activeClient = client ?: return null
+        val before = _state.value
+        val clock = before.selected ?: return null
+        if (!readyForOperationInternal() || !before.canSend || before.hello["device_id"] != clock.id) return null
+        val requestFresh = firstEntry && before.activeLink == ClockLink.Bluetooth
+        val fields = if (requestFresh) mapOf("fresh_scan" to true) else emptyMap()
+        // Reserve the BLE mailbox until the initial read finishes, including fragmented lists.
+        if (requestFresh) _state.update {
+            it.copy(busy = true, scanningWiFi = true, operationTitle = "Finding networks…")
+        }
+        val response = try {
+            activeClient.request("wifi.results", fields)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally {
+            if (requestFresh) {
+                _state.update { it.copy(busy = false, scanningWiFi = false) }
+                if (!_state.value.sessionReady) startReconnect()
+            }
+        }
+        coroutineContext.ensureActive()
+        val current = _state.value
+        if (!readyForOperationInternal() || !current.canSend || client !== activeClient ||
+            current.selected?.id != clock.id || current.selected.peripheral != clock.peripheral
+        ) return null
+        val found = response?.get("networks").asMapListOrNull()
+        if (response == null || found.isNullOrEmpty()) return WiFiSnapshot(current.networks)
+        if (requestFresh && "fresh_scan" in response) {
+            if (response["state"] != "applied" || "error" in response || !validBootNetworks(found)) {
+                return WiFiSnapshot(current.networks)
+            }
+            if (response["fresh_scan"] == true && response["scanning"] == false) {
+                // Only this response is current. Don't promote older phone-only rows.
+                _state.update { it.copy(networks = found, wifiScanMessage = "") }
+                return WiFiSnapshot(found, fresh = true)
+            }
+        }
+        val merged = mergeWiFiNetworks(found, current.networks)
         _state.update { it.copy(networks = merged) }
-        return merged
+        return WiFiSnapshot(merged)
+    }
+
+    private fun validBootNetworks(rows: List<Map<String, Any?>>): Boolean {
+        val seen = mutableSetOf<String>()
+        return rows.size <= 24 && rows.all { row ->
+            val ssid = row["ssid"] as? String ?: return false
+            val rssi = row["rssi"] as? Int ?: return false
+            val auth = row["auth"] as? Int ?: return false
+            ssid.toByteArray().size in 1..32 && '\u0000' !in ssid && seen.add(ssid) &&
+                rssi in -128..0 && auth in 0..9 && row["enterprise"] == (auth == 5 || auth == 9)
+        }
     }
 
     suspend fun scanWiFi(pollDelayMs: Long = 1_500L): Boolean {

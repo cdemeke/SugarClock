@@ -210,6 +210,7 @@ fun OnboardingScreen(
     var customRoom by rememberSaveable { mutableStateOf("") }
 
     // Wi-Fi (password stays in-memory only, never serialized into saved instance state)
+    var wifiSearched by rememberSaveable { mutableStateOf(false) }
     var wifiNetworks by remember { mutableStateOf<List<NearbyNetwork>>(emptyList()) }
     var selectedSSID by rememberSaveable { mutableStateOf("") }
     var selectedNetworkOpen by rememberSaveable { mutableStateOf(false) }
@@ -320,24 +321,13 @@ fun OnboardingScreen(
         }
     }
 
-    suspend fun loadWiFiNetworks() {
+    suspend fun loadWiFiNetworks(force: Boolean = false) {
         wifiError = ""
-        val cachedRaw = coordinator.loadCachedWiFiNetworks()
-        val cachedSorted = NearbyNetwork.sorted(cachedRaw)
-        if (cachedSorted.isNotEmpty()) {
-            wifiNetworks = cachedSorted
-            selectFirstNetworkIfNeeded(cachedSorted)
-        }
-        repeat(2) { attempt ->
-            if (coordinator.scanWiFi()) {
-                val merged = ClockCoordinator.mergeWiFiNetworks(coordinator.state.value.networks, cachedRaw)
-                val sorted = NearbyNetwork.sorted(merged)
-                wifiNetworks = sorted
-                selectFirstNetworkIfNeeded(sorted)
-                if (sorted.isNotEmpty() || attempt == 1) return
-            } else {
-                return
-            }
+        val firstEntry = !force && !wifiSearched
+        wifiSearched = true
+        coordinator.loadSetupWiFiNetworks(firstEntry) { sorted ->
+            wifiNetworks = sorted
+            selectFirstNetworkIfNeeded(sorted)
         }
     }
 
@@ -1333,7 +1323,7 @@ fun OnboardingScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { scope.launch { loadWiFiNetworks() } }
+                                    .clickable { scope.launch { loadWiFiNetworks(force = true) } }
                                     .padding(4.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
