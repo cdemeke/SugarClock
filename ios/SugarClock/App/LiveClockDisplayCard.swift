@@ -22,6 +22,11 @@ import SwiftUI
     private var sessionReady = false
     /// Changes whenever polling stops, so a late reply cannot touch the next target.
     private var generation = 0
+    /// Orders replies, so a slow one cannot undo a newer one from the same clock.
+    private var lastRequest = 0
+    private var lastReply = 0
+    /// Older firmware only: the previous identity check at this address passed.
+    private var addressVerified = false
     private var consecutiveFailures = 0
     private var etag: String?
 
@@ -90,6 +95,7 @@ import SwiftUI
         pollTask?.cancel()
         pollTask = nil
         generation += 1
+        addressVerified = false
         activeHost = nil
         activeIdentity = nil
         consecutiveFailures = 0
@@ -169,12 +175,36 @@ import SwiftUI
     }
 
     private func verifyFrameIdentity(host: String, expectedIdentity: String, response: HTTPURLResponse) async -> Bool {
-        if let headerID = response.value(forHTTPHeaderField: "X-Device-Id")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased(), !headerID.isEmpty {
-            return headerID == expectedIdentity.uppercased()
+        Self.headerIdentity(response) == expectedIdentity.uppercased()
+    }
+
+    private static func headerIdentity(_ response: HTTPURLResponse) -> String? {
+        let id = response.value(forHTTPHeaderField: "X-Device-Id")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return id?.isEmpty == false ? id : nil
+    }
+
+    /// A picture reply that names its clock. Older firmware leaves that out, and
+    /// `/api/debug` is a separate request: the address could change hands in
+    /// between. So its picture counts only between two passing checks, and the
+    /// first one is asked for again. Unnamed replies are treated as another clock's.
+    private func namedReply(for req: URLRequest, host: String, expectedIdentity: String) async throws -> (Data, URLResponse) {
+        let checkedBefore = addressVerified, started = generation
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, [200, 204, 304].contains(http.statusCode),
+              Self.headerIdentity(http) == nil else {
+            if generation == started { addressVerified = false }
+            return (data, response)
         }
-        return await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
+        let matches = await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
+        guard generation == started else { throw CancellationError() }
+        addressVerified = matches
+        guard matches else { return (data, response) }
+        guard checkedBefore else { return try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity) }
+        var headers = http.allHeaderFields as? [String: String] ?? [:]
+        headers["X-Device-Id"] = expectedIdentity
+        return (data, HTTPURLResponse(url: http.url ?? req.url!, statusCode: http.statusCode,
+                                      httpVersion: nil, headerFields: headers) ?? response)
     }
 
     private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
@@ -183,18 +213,20 @@ import SwiftUI
         req.cachePolicy = .reloadIgnoringLocalCacheData
         if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let started = generation
+        lastRequest += 1
+        let request = lastRequest
         do {
-            let (data, response) = try await session.data(for: req)
-            guard !Task.isCancelled, generation == started, let http = response as? HTTPURLResponse else { return 500 }
+            let (data, response) = try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity)
+            guard !Task.isCancelled, generation == started, request > lastReply,
+                  let http = response as? HTTPURLResponse else { return 500 }
+            lastReply = request
             let validStatus = http.statusCode == 204 || http.statusCode == 304 ||
                 (http.statusCode == 200 && data.count == Self.byteCount)
             guard validStatus else {
                 recordFailure()
                 return 1500
             }
-            let verified = await verifyFrameIdentity(host: host, expectedIdentity: expectedIdentity, response: http)
-            guard generation == started else { return 500 }
-            guard verified else {
+            guard await verifyFrameIdentity(host: host, expectedIdentity: expectedIdentity, response: http) else {
                 live = false
                 hasFrame = false
                 etag = nil
@@ -221,7 +253,8 @@ import SwiftUI
                 return 350
             }
         } catch {
-            guard generation == started else { return 500 }
+            guard generation == started, request > lastReply else { return 500 }
+            addressVerified = false
             recordFailure()
             return 1500
         }
