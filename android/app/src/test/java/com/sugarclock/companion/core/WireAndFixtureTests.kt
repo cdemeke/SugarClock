@@ -19,13 +19,17 @@ private class MockClockTransport(override var packetLimit: Int = 20) : ClockTran
     var closed = false
     var time = 0L
     val readTimes = ArrayDeque<Long>()
+    val writeTimes = ArrayDeque<Long>()
+    var readCount = 0
     var readError: Exception = ClockError.Disconnected
 
     override suspend fun write(packet: ByteArray) {
         writes.add(packet)
+        if (writeTimes.isNotEmpty()) time = writeTimes.removeFirst()
     }
 
     override suspend fun read(): ByteArray {
+        readCount += 1
         if (replies.isEmpty()) throw readError
         if (readTimes.isNotEmpty()) time = readTimes.removeFirst()
         return replies.removeFirst()
@@ -35,9 +39,9 @@ private class MockClockTransport(override var packetLimit: Int = 20) : ClockTran
         closed = true
     }
 
-    fun enqueueResponse(obj: Map<String, Any?>, id: Int = 1) {
+    fun enqueueResponse(obj: Map<String, Any?>, id: Int = 1, replyLimit: Int = packetLimit) {
         val bytes = JsonCodec.encodeSorted(obj).toByteArray(Charsets.UTF_8)
-        for (f in Frame.split(bytes, id = id, packetLimit = packetLimit)) {
+        for (f in Frame.split(bytes, id = id, packetLimit = replyLimit)) {
             replies.addLast(Frame(flags = 1, id = id, offset = f.offset, total = f.total, payload = f.payload).toByteArray())
         }
     }
@@ -193,6 +197,49 @@ class WireAndFixtureTests {
             assertEquals(op, !succeeds, t.closed)
             assertEquals(op, succeeds, t.replies.isEmpty())
         }
+    }
+
+    @Test
+    fun smallSettingsReplyRecoversWithLargeWriteLimit() = runTest {
+        val t = MockClockTransport(packetLimit = 180)
+        t.enqueueResponse(mapOf("v" to 1, "id" to 1, "state" to "applied", "value" to 42), replyLimit = 20)
+        t.readTimes.addAll(listOf(5_000L, 10_000L, 18_000L, 21_000L))
+        val client = ClockClient(t, requestTimeoutMs = 15_000L, nowMs = { t.time })
+        assertEquals(42, client.request("settings.get")["value"].asIntOrNull())
+        assertEquals(21_000L, t.time)
+        assertEquals(listOf(0, 2, 2, 2), t.writes.map { Frame.parse(it).flags })
+        assertFalse(t.closed)
+    }
+
+    @Test
+    fun requestWritesCountTowardSettingsCutoff() = runTest {
+        // The third write crosses 30 s, both with and without a fourth fragment waiting.
+        for (fields in listOf(emptyMap(), mapOf("extra" to true))) {
+            val t = MockClockTransport()
+            t.writeTimes.addAll(listOf(11_000L, 22_000L, 33_000L))
+            val client = ClockClient(t, requestTimeoutMs = 15_000L, nowMs = { t.time })
+            assertThrowsSuspend<ClockError.Timeout> { client.request("settings.get", fields) }
+            assertEquals(33_000L, t.time)
+            assertEquals(3, t.writes.size)
+            assertEquals(0, t.readCount)
+            assertTrue(t.closed)
+        }
+    }
+
+    @Test
+    fun slowSettingsAckCannotStartReadPastCutoff() = runTest {
+        val t = MockClockTransport(packetLimit = 180)
+        t.enqueueResponse(mapOf("v" to 1, "id" to 1, "state" to "applied", "value" to 42), replyLimit = 20)
+        t.readTimes.addAll(listOf(5_000L, 10_000L, 21_000L))
+        // One request write and three ACKs. The last ACK takes 12 s.
+        t.writeTimes.addAll(listOf(0L, 5_000L, 10_000L, 33_000L))
+        val client = ClockClient(t, requestTimeoutMs = 15_000L, nowMs = { t.time })
+        assertThrowsSuspend<ClockError.Timeout> { client.request("settings.get") }
+        assertEquals(33_000L, t.time)
+        assertEquals(listOf(0, 2, 2, 2), t.writes.map { Frame.parse(it).flags })
+        assertEquals(3, t.readCount)
+        assertEquals(1, t.replies.size)
+        assertTrue(t.closed)
     }
 
     @Test

@@ -8,17 +8,23 @@ import XCTest
     var closed=false
     var time:TimeInterval=0
     var readTimes:[TimeInterval]=[]
+    var writeTimes:[TimeInterval]=[]
+    var readCount=0
     var readError:Error=ClockError.disconnected
-    func write(_ packet:Data) async throws {writes.append(packet)}
+    func write(_ packet:Data) async throws {
+        writes.append(packet)
+        if !writeTimes.isEmpty {time=writeTimes.removeFirst()}
+    }
     func read() async throws -> Data {
+        readCount+=1
         guard !replies.isEmpty else {throw readError}
         if !readTimes.isEmpty {time=readTimes.removeFirst()}
         return replies.removeFirst()
     }
     func close() {closed=true}
-    func response(_ object:[String:Any],id:UInt16=1) throws {
+    func response(_ object:[String:Any],id:UInt16=1,replyLimit:Int?=nil) throws {
         let data=try JSONSerialization.data(withJSONObject:object,options:.sortedKeys)
-        replies=try Frame.split(data,id:id,packetLimit:packetLimit).map {Frame(flags:1,id:id,offset:$0.offset,total:$0.total,payload:$0.payload).data}
+        replies=try Frame.split(data,id:id,packetLimit:replyLimit ?? packetLimit).map {Frame(flags:1,id:id,offset:$0.offset,total:$0.total,payload:$0.payload).data}
     }
 }
 final class WireTests:XCTestCase {
@@ -88,6 +94,48 @@ final class WireTests:XCTestCase {
             XCTAssertEqual(t.closed,!succeeds,op)
             XCTAssertEqual(t.replies.isEmpty,succeeds,op)
         }
+    }
+    @MainActor func testSmallSettingsReplyRecoversWithLargeWriteLimit() async throws {
+        let t=MockTransport()
+        t.packetLimit=180
+        try t.response(["v":1,"id":1,"state":"applied","value":42],replyLimit:20)
+        t.readTimes=[5,10,18,21]
+        let client=ClockClient(transport:t,timeout:15,now:{t.time})
+        let response=try await client.request("settings.get")
+        XCTAssertEqual(response["value"] as? Int,42)
+        XCTAssertEqual(t.time,21)
+        XCTAssertEqual(try t.writes.map(Frame.init(data:)).map(\.flags),[0,2,2,2])
+        XCTAssertFalse(t.closed)
+    }
+    @MainActor func testRequestWritesCountTowardSettingsCutoff() async throws {
+        // The third write crosses 30 s, both with and without a fourth fragment waiting.
+        for fields in [[:],["extra":true]] {
+            let t=MockTransport()
+            t.writeTimes=[11,22,33]
+            let client=ClockClient(transport:t,timeout:15,now:{t.time})
+            do {_=try await client.request("settings.get",fields:fields);XCTFail()}
+            catch {XCTAssertEqual(error as? ClockError,.timeout)}
+            XCTAssertEqual(t.time,33)
+            XCTAssertEqual(t.writes.count,3)
+            XCTAssertEqual(t.readCount,0)
+            XCTAssertTrue(t.closed)
+        }
+    }
+    @MainActor func testSlowSettingsAckCannotStartReadPastCutoff() async throws {
+        let t=MockTransport()
+        t.packetLimit=180
+        try t.response(["v":1,"id":1,"state":"applied","value":42],replyLimit:20)
+        t.readTimes=[5,10,21]
+        // One request write and three ACKs. The last ACK takes 12 s.
+        t.writeTimes=[0,5,10,33]
+        let client=ClockClient(transport:t,timeout:15,now:{t.time})
+        do {_=try await client.request("settings.get");XCTFail()}
+        catch {XCTAssertEqual(error as? ClockError,.timeout)}
+        XCTAssertEqual(t.time,33)
+        XCTAssertEqual(try t.writes.map(Frame.init(data:)).map(\.flags),[0,2,2,2])
+        XCTAssertEqual(t.readCount,3)
+        XCTAssertEqual(t.replies.count,1)
+        XCTAssertTrue(t.closed)
     }
     @MainActor func testOnlyNewBytesRenewSettingsDeadline() async throws {
         let first=Frame(flags:1,id:1,offset:0,total:48,payload:Data(repeating:1,count:12)).data
