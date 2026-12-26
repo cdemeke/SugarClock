@@ -19,7 +19,9 @@ class NetcheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / "ntp_socket.h").touch()
             # The host harness supplies these transports before including all of net_check.cpp.
-            for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h"):
+            (pathlib.Path(tmp) / "lwip").mkdir()
+            for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h", "esp_heap_caps.h",
+                           "lwip/dns.h", "lwip/tcpip.h"):
                 (pathlib.Path(tmp) / header).touch()
             wifi = (ROOT / "src/wifi_manager.cpp").read_text()
             (pathlib.Path(tmp) / "wifi_event.inc").write_text(
@@ -28,5 +30,16 @@ class NetcheckTests(unittest.TestCase):
             subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                             "-DARDUINO_ARCH_ESP32", "-I" + tmp, "-Itests/engine_stubs",
                             "-Iinclude", "tests/test_netcheck.cpp", "-o", exe],
+                           cwd=ROOT, check=True)
+            subprocess.run([exe], check=True)
+
+    def test_glucose_request_due_before_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = (ROOT / "src/http_client.cpp").read_text()
+            (pathlib.Path(tmp) / "http_due.inc").write_text(
+                source[source.index("bool http_fetch_due_within("):source.index("// Delta tracking")])
+            exe = str(pathlib.Path(tmp) / "fetch-due")
+            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-Iinclude", "-I" + tmp, "tests/test_fetch_due.cpp", "-o", exe],
                            cwd=ROOT, check=True)
             subprocess.run([exe], check=True)

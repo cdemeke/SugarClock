@@ -55,6 +55,22 @@ bool http_dexcom_due_within(uint32_t milliseconds) {
  if(!config_snapshot().glucose_enabled || fetch_running || http_paused || polling_source!=1 || !dexcom_schedule.scheduled) return false;
  return dexcom_schedule.ready(millis()) || dexcom_schedule.deadline-millis()<=milliseconds;
 }
+bool http_fetch_due_within(uint32_t milliseconds) {
+ if(fetch_running || http_paused) return false;
+ int source,poll_seconds;
+ {
+  // Polled every pass while a probe waits, so avoid copying the whole configuration.
+  ConfigGuard guard;
+  const auto& cfg=config_get();
+  if(!cfg.glucose_enabled || cfg.data_source==2 || !config_has_server()) return false;
+  source=cfg.data_source;poll_seconds=max(15,cfg.poll_interval_sec);
+ }
+ if(force_requested) return true;
+ const uint32_t now=millis();
+ if(source==1) return dexcom_schedule.ready(now) || dexcom_schedule.deadline-now<=milliseconds;
+ const uint32_t interval_ms=poll_seconds*1000UL,elapsed=now-uint32_t(last_poll_ms);
+ return !last_poll_ms || elapsed>=interval_ms || interval_ms-elapsed<=milliseconds;
+}
 
 
 // Delta tracking

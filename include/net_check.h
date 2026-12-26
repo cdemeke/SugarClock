@@ -15,7 +15,7 @@ enum NetCheckResult {
 
 void netcheck_init();
 
-// Non-blocking driver: runs at most one probe per call
+// Non-blocking driver: DNS and TLS probes run in other tasks, one at a time
 void netcheck_loop();
 
 // Queue a full run (also happens automatically after every new connection)
