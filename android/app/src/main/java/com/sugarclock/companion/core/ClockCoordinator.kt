@@ -65,6 +65,8 @@ data class ConnectionStatus(
     enum class Level { CONNECTED, CONNECTING, FAILED, IDLE }
 }
 
+private const val MAX_PROGRESSIVE_CLOCKS = 8
+
 sealed interface ClockAvailability {
     data object Checking : ClockAvailability
     data class OnWiFi(val host: String) : ClockAvailability
@@ -1182,12 +1184,17 @@ class ClockCoordinator(
             _state.update { it.copy(availability = avail) }
         }
 
+        // Bound per-reply map copies. Duplicate IDs need the final saved-order tie break.
+        val publishAsVerified = others.size > 1 && current.clocks.size <= MAX_PROGRESSIVE_CLOCKS &&
+            current.clocks.distinctBy { it.id }.size == current.clocks.size
         val found = LinkedHashMap<String, String>()
         coroutineScope {
             others.map { clock ->
                 async {
                     val host = clock.host ?: return@async null
-                    if (net.isAvailable(host, clock.id)) clock.id to host else null
+                    if (!net.isAvailable(host, clock.id)) return@async null
+                    if (publishAsVerified) publishVerifiedHost(clock, host)
+                    clock.id to host
                 }
             }.awaitAll().filterNotNull().forEach { (id, host) -> found[id] = host }
         }
@@ -1219,6 +1226,19 @@ class ClockCoordinator(
             }
         }
         _state.update { it.copy(availability = next) }
+    }
+
+    private suspend fun publishVerifiedHost(clock: SavedClock, host: String) {
+        coroutineContext.ensureActive()
+        val verified = ClockAvailability.OnWiFi(host)
+        _state.update { latest ->
+            if (!latest.foreground || latest.selected?.id == clock.id ||
+                latest.availability[clock.id] == verified ||
+                latest.clocks.size > MAX_PROGRESSIVE_CLOCKS ||
+                latest.clocks.singleOrNull { it.id == clock.id } != clock
+            ) return@update latest
+            latest.copy(availability = latest.availability + (clock.id to verified))
+        }
     }
 
     suspend fun addLocalClock(candidate: LocalClockCandidate) {
