@@ -778,8 +778,7 @@ struct SetupWizardView:View {
             wifiError = detail.isEmpty ? "Couldn’t connect to \(ssid). Check the password and make sure it’s a 2.4 GHz network." : detail
         case .joined:
             wifiStatusText="Connected! Upgrading link to local Wi-Fi…"
-            await model.tryUpgradeToLocalWiFi(after:trialID)
-            guard !Task.isCancelled else {return}
+            guard await model.finishWiFiTrial(trialID), !Task.isCancelled else {return}
             changeExistingWiFi=false
             step = .glucose
         case .unconfirmed:

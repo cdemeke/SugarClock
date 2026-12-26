@@ -209,11 +209,17 @@ private struct EstablishedRoute:@unchecked Sendable {
         let previousDetail:String?
         let sameSSID:Bool
         let generation:UInt32?
+        var confirmed=false
 
-        func matches(_ reply:[String:Any]) -> Bool {
+        struct Superseded:Error {}
+        func matches(_ reply:[String:Any]) throws -> Bool {
             guard let generation else {return reply["trial_id"]==nil}
-            guard let value=reply["trial_id"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else {return false}
-            return value as? UInt32==generation
+            guard let value=reply["trial_id"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                  let observed=value as? UInt32 else {return false}
+            // A queued trial can still see its predecessor. A newer trial from
+            // another setup client permanently replaces ours, even across wrap.
+            if Int32(bitPattern:observed &- generation)>0 {throw Superseded()}
+            return observed==generation
         }
     }
     private var wifiTrial:WiFiTrial?
@@ -1052,7 +1058,7 @@ private struct EstablishedRoute:@unchecked Sendable {
             guard !Task.isCancelled, self.client === client else {return}
             let trial=WiFiTrial(id:id,clockID:clock.id,ssid:ssid,security:patch["wifi_security"] as? Int,
                                 previousDetail:previousDetail,sameSSID:sameSSID,generation:result["trial_id"] as? UInt32)
-            guard trial.matches(result), self.selected?.id==clock.id else {throw ClockError.malformed}
+            guard try trial.matches(result), self.selected?.id==clock.id else {throw ClockError.malformed}
             // Older firmware ignores trial_only. Keep its initial refresh, but
             // never use that first snapshot as confirmation of a fresh trial.
             if trial.generation==nil {try await self.refreshLegacyTrial(trial,client:client)}
@@ -1087,7 +1093,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         try Task.checkCancellation()
         guard self.client === client, selected?.id==trial.clockID, sessionReady, linkConnected,
               full["state"] as? String=="applied", let snapshot=full["status"] as? [String:Any],
-              trial.matches(snapshot) else {throw ClockError.malformed}
+              try trial.matches(snapshot) else {throw ClockError.malformed}
         // Older clocks can omit optional diagnostics. A trial-only reply must
         // never replace the full status snapshot.
         if status["ota"] != nil, !(snapshot["ota"] is [String:Any]) {throw ClockError.malformed}
@@ -1120,9 +1126,19 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
 
     func waitForWiFiTrial(_ id:UUID, sleep:(Duration) async throws -> Void = {try await Task.sleep(for:$0)}) async -> WiFiTrialResult {
-        guard let trial=wifiTrial, trial.id==id, let client, canSend else {return .unconfirmed}
+        guard let trial=wifiTrial, trial.id==id, !trial.confirmed, let client, canSend else {return .unconfirmed}
         busy=true
         defer {busy=false;if !sessionReady {startReconnect()}}
+        let result=await pollWiFiTrial(trial,client:client,sleep:sleep)
+        guard wifiTrial?.id==id else {return .unconfirmed}
+        guard currentTrial(trial) else {wifiTrial=nil;return .unconfirmed}
+        if result == .joined {wifiTrial?.confirmed=true}
+        else {wifiTrial=nil}
+        return result
+    }
+
+    private func pollWiFiTrial(_ trial:WiFiTrial,client:ClockRequesting,
+                               sleep:(Duration) async throws -> Void) async -> WiFiTrialResult {
         let compact=trial.generation != nil
         var sawProgress=false
         // Compact polls cover the firmware's 25 s timeout. Preserve the legacy
@@ -1136,7 +1152,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                 if compact {
                     let probe=try await client.request("status.get",fields:["trial_only":true])
                     guard currentTrial(trial), probe["state"] as? String=="applied",
-                          let sample=probe["status"] as? [String:Any], trial.matches(sample),
+                          let sample=probe["status"] as? [String:Any], try trial.matches(sample),
                           let state=sample["trial"] as? String else {continue}
                     if state.hasPrefix("failed") {return .failed(sample["trial_detail"] as? String ?? "")}
                     guard state=="connected" || state=="succeeded" else {continue}
@@ -1158,6 +1174,8 @@ private struct EstablishedRoute:@unchecked Sendable {
                 if state=="connected" || state=="succeeded" {return .joined}
                 if state=="idle", (status["wifi"] as? String)?.uppercased()=="CONNECTED",
                    !trial.sameSSID || sawProgress {return .joined}
+            } catch is WiFiTrial.Superseded {
+                return .unconfirmed
             } catch {
                 // Retry only reads on this session. Never resend credentials.
                 if !currentTrial(trial) || error is CancellationError {break}
@@ -1364,18 +1382,14 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let response = try? await client.request(op) else {return nil}
         return response["mode"] as? String
     }
-    func tryUpgradeToLocalWiFi(after trialID:UUID?) async {
-        guard let localNetwork,let clock=selected,let client,activeLink == .bluetooth,
-              sessionReady,transport.connected,!Task.isCancelled else {return}
-        let trial=wifiTrial
-        // An older polling task must not initiate an upgrade for a newer trial.
-        guard trialID==trial?.id else {return}
-        func current() -> Bool {
-            !Task.isCancelled && self.client === client && transport.connected && sessionReady &&
-                selected?.id==clock.id && activeLink == .bluetooth && wifiTrial?.id==trial?.id
-        }
+    /// A confirmed join can proceed without a LAN route. A different trial
+    /// or session taking over during discovery must not advance the old setup.
+    @discardableResult func finishWiFiTrial(_ id:UUID) async -> Bool {
+        guard let trial=wifiTrial, trial.id==id, trial.confirmed, currentTrial(trial), let clock=selected else {return false}
+        defer {if wifiTrial?.id==id {wifiTrial=nil}}
+        guard let localNetwork,activeLink == .bluetooth else {return true}
         func trialHost() -> String? {
-            guard let trial,settings["wifi_ssid"] as? String==trial.ssid,
+            guard settings["wifi_ssid"] as? String==trial.ssid,
                   status["trial"] as? String=="connected",status["wifi"] as? String=="CONNECTED",
                   let saved=status["network_saved"] as? NSNumber,CFGetTypeID(saved)==CFBooleanGetTypeID(),saved.boolValue,
                   let detail=status["trial_detail"] as? String,detail != trial.previousDetail else {return nil}
@@ -1383,22 +1397,21 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         if let host=trialHost() {
             let verified=await localNetwork.verifyTrialHost(host,expecting:clock.id)
-            guard current() else {return}
+            guard currentTrial(trial) else {return false}
             if let verified,trialHost()==host {
-                wifiTrial=nil
                 rememberLocalHosts([verified])
                 upgradeIfIdle(clock:clock,host:host)
-                return
+                return true
             }
         }
         let found=await localNetwork.discover()
-        guard current() else {return}
+        guard currentTrial(trial) else {return false}
         if let match=found.first(where:{$0.identity==clock.id}) {
-            wifiTrial=nil
             rememberLocalHosts([match])
             lastUpgrade=nil
             preferLocalNetwork()
         }
+        return true
     }
     func disconnect() {
         stopReconnecting();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil;settingsDurable=false;settingsDurabilityReported=true;selected=nil;settings=[:];status=[:];fields=[];hello=[:];schemaIdentity=nil;networks=[];wifiScanMessage=""

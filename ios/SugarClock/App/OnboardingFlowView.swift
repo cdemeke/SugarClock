@@ -1660,8 +1660,7 @@ struct OnboardingFlowView: View {
         case .failed(let detail):
             wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
         case .joined:
-            await model.tryUpgradeToLocalWiFi(after: trialID)
-            guard !Task.isCancelled else { return }
+            guard await model.finishWiFiTrial(trialID), !Task.isCancelled else { return }
             wifiPassword = ""
             selectedSSID = targetSSID
             withAnimation(.easeOut(duration: 0.2)) { showWiFiPasswordSheet = false }
