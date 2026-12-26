@@ -59,6 +59,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1487,6 +1488,38 @@ fun CountdownSettingsScreen(
 // MARK: - 14. Display Screen
 
 @Composable
+internal fun BrightnessSlider(
+    coordinator: ClockCoordinator,
+    state: ClockState,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    toRaw: (Float) -> Int,
+    modifier: Modifier = Modifier,
+) {
+    val palette = SugarTheme.colors
+    // Recreate Material's gesture state too, so an in-flight drag cannot cross clocks.
+    key(coordinator, state.selected?.id, state.draftSession) {
+        val edit = remember { coordinator.BrightnessEdit(state) }
+        DisposableEffect(edit) {
+            onDispose { edit.dispose() }
+        }
+        Slider(
+            value = value,
+            onValueChange = { edit.change(toRaw(it)) },
+            onValueChangeFinished = edit::finish,
+            valueRange = valueRange,
+            enabled = state.canEditSettingsDraft,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.border,
+            ),
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
 fun DisplaySettingsScreen(
     coordinator: ClockCoordinator,
     state: ClockState,
@@ -1531,19 +1564,12 @@ fun DisplaySettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(16.dp))
-                        Slider(
+                        BrightnessSlider(
+                            coordinator = coordinator,
+                            state = state,
                             value = brightnessPct.toFloat(),
-                            onValueChange = { pct ->
-                                val raw = (pct / 100.0 * 255.0).roundToInt().coerceIn(1, 255)
-                                coordinator.updateDraftInt(raw, "brightness")
-                            },
                             valueRange = 5f..100f,
-                            enabled = state.canEditSettingsDraft,
-                            colors = SliderDefaults.colors(
-                                thumbColor = palette.accent,
-                                activeTrackColor = palette.accent,
-                                inactiveTrackColor = palette.border,
-                            ),
+                            toRaw = { pct -> (pct / 100.0 * 255.0).roundToInt().coerceIn(1, 255) },
                             modifier = Modifier.weight(1f),
                         )
                         Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(22.dp))

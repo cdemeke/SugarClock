@@ -49,8 +49,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -1316,16 +1314,12 @@ fun SettingEditorScreen(
                             val min = (field["min"].asIntOrNull() ?: 1).toFloat()
                             val max = (field["max"].asIntOrNull() ?: 255).toFloat()
                             val current = (text.toFloatOrNull() ?: 40f).coerceIn(min, max)
-                            Slider(
+                            BrightnessSlider(
+                                coordinator = coordinator,
+                                state = state,
                                 value = current,
-                                onValueChange = { coordinator.updateDraftInt(it.roundToInt(), fieldKey) },
                                 valueRange = min..max,
-                                enabled = state.canEditSettingsDraft,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = palette.accent,
-                                    activeTrackColor = palette.accent,
-                                    inactiveTrackColor = palette.border,
-                                ),
+                                toRaw = { it.roundToInt() },
                             )
                         }
                     }
