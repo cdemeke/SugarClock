@@ -32,6 +32,56 @@ bool weather_do_fetch(const AppConfig&,WeatherSnapshot& result) {
 void redraw() {++redraws;}
 #include "weather_worker.inc"
 
+bool glucoseBusy=false;
+void http_loop() {glucoseBusy=true;}
+bool http_is_fetching() {return glucoseBusy;}
+void glucosePass() {
+    // Glucose takes the network in this pass. Even with the lease stub free,
+    // weather must not attempt a new request.
+    glucoseBusy=false;
+    #include "network_pass.inc"
+}
+
+void testPublicationDuringGlucose() {
+    weather_init();
+    cfg.weather_enabled=true;cfg.weather_poll_min=5;fetchOK=true;
+    const unsigned before=tasks;
+    assert(weather_force_fetch());
+    glucosePass();
+    assert(tasks==before && weather_force_pending() && !lease);
+    weather_loop();
+    assert(tasks==before+1 && lease);
+    // A worker signals completion just before relinquishing its result.
+    fetch_complete=true;
+    glucosePass();
+    assert(fetch_complete && weather_force_pending() && !weather_has_data());
+    pendingWorker(nullptr);
+    weather_set_paused(true);
+    glucosePass();
+    assert(weather_last_force_ok() && weather_force_generation()==1 && !weather_force_pending());
+    assert(weather_get_reading().temp==70 && weather_has_data());
+    weather_set_paused(false);
+    now+=300000;
+    glucosePass();
+    assert(tasks==before+1 && !lease && weather_force_generation()==1);
+
+    // A regular poll finishing with a test queued must not consume the test.
+    weather_loop();
+    assert(weather_force_fetch());
+    pendingWorker(nullptr);
+    glucosePass();
+    assert(!fetch_complete && tasks==before+2 && weather_force_pending() && !lease);
+    assert(weather_force_generation()==1);
+    fetchOK=false;
+    weather_loop();
+    pendingWorker(nullptr);
+    glucosePass();
+    glucosePass();
+    assert(tasks==before+3 && acquisitions==releases && !lease);
+    assert(!weather_force_pending() && !weather_last_force_ok() && weather_force_generation()==2);
+    assert(weather_get_last_http_code()==503 && weather_get_reading().temp==70);
+}
+
 int main() {
     weather_init();pre_fetch_cb=redraw;
     weather_set_paused(true);assert(!weather_force_fetch());
@@ -65,4 +115,5 @@ int main() {
     assert(fetch_running && !weather_force_pending() && lease);
     pendingWorker(nullptr);weather_loop();
     assert(!lease && weather_force_generation()==3);
+    testPublicationDuringGlucose();
 }

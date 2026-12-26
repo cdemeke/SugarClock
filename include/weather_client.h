@@ -24,8 +24,8 @@ WeatherSnapshot weather_snapshot();
 // Initialize weather client
 void weather_init();
 
-// Non-blocking polling loop
-void weather_loop();
+// Engine task only. Always collect finished work, even when new starts are blocked.
+void weather_loop(bool allow_start = true);
 
 // Get the latest weather reading
 WeatherReading weather_get_reading();

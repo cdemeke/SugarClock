@@ -146,8 +146,8 @@ void loop() {
     // 2. HTTP polling
     http_loop();
 
-    // 2b. Weather polling
-    if(!http_is_fetching()) weather_loop();
+    // 2b. Glucose has priority for new requests, but a finished result needs no network.
+    weather_loop(!http_is_fetching());
 
     // 3. Time management
     time_loop();

@@ -211,12 +211,16 @@ void weather_init() {
     last_poll_ms=0;force_requested=false;force_inflight=false;
 }
 
-void weather_loop() {
+void weather_loop(bool allow_start) {
     if(fetch_running) return;
-    if(fetch_complete.exchange(false)) {
+    // Only this task consumes results and starts workers. Once the worker has
+    // stopped, the flag cannot be set again until we launch another request.
+    if(fetch_complete) {
+        fetch_complete=false;
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         publish_weather(worker_result);force_inflight=false;
     }
+    if(!allow_start) return;
     if (weather_paused) return;
     const AppConfig cfg=config_snapshot();
     bool forced=force_requested;
