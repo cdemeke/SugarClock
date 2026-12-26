@@ -490,6 +490,15 @@ void test_routine_weather_yields() {
 }
 
 void test_routine_weather_deadline() {
+    // A slow glucose request takes 8 s of the 10 s allowance. The next one
+    // is due at 15 s, so waiting another 2 s would only block it for longer.
+    routine_due(0,0,15);
+    glucoseReply=8000;weatherReply=10000;
+    step(0);assert(glucose::fetch_running);
+    step(glucoseReply);assert(fetch_running);
+    run(10);assert(weatherRequests==1 && glucose::requests==2 && glucose::latest==3000);
+    glucoseReply=2000;
+
     routine_due(0,10000);
     // Keep glucose due but never service it, even across unsigned millis wrap.
     now=0UL-5000;

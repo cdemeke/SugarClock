@@ -277,12 +277,14 @@ void weather_loop() {
             const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
             const unsigned long elapsed=millis()-last_poll_ms;
             if(elapsed<interval_ms) return;
-            // Give imminent glucose work first use of the shared TLS slot. Count
-            // from the original due time so repeated checks cannot extend the wait.
+            // Yield only to glucose work due before our original deadline + 10 s.
+            // Waiting for a later request would just leave it less room to run.
             // Leave the phone's existing grace period and any BLE wait untouched.
             constexpr uint32_t yield_ms=10000;
-            if(!refresh_pending && cfg.weather_city[0] && elapsed-interval_ms<yield_ms &&
-               !ble_is_connected() && !ble_network_is_waiting() && http_request_due_within(yield_ms)) return;
+            const unsigned long overdue=elapsed-interval_ms;
+            if(!refresh_pending && cfg.weather_city[0] && overdue<yield_ms &&
+               !ble_is_connected() && !ble_network_is_waiting() &&
+               http_request_due_within(yield_ms-overdue)) return;
         }
     }
     const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
