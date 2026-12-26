@@ -112,8 +112,16 @@ err_t dns_gethostbyname_addrtype(const char* host, ip_addr_t* address,
     found(host, ok ? &answer : nullptr, arg);
     return ERR_INPROGRESS;
 }
+static void begin_lookup(void*);
+std::function<void()> lwipCall; // Work queued for the lwIP task beside a running TLS probe.
 err_t tcpip_try_callback(void (*run)(void*), void* arg) {
-    assert(!worker && !inWorker);
+    assert(!inWorker);
+    if (run != begin_lookup) {
+        if (taskFails) return ERR_MEM;
+        lwipCall = [run, arg] {run(arg);};
+        return ERR_OK;
+    }
+    assert(!worker);
     ++taskAttempts;
     taskStack = 0;
     if (taskFails) return ERR_MEM;
@@ -121,6 +129,15 @@ err_t tcpip_try_callback(void (*run)(void*), void* arg) {
     ++lookupsStarted;
     worker = [run, arg] {run(arg);};
     return ERR_OK;
+}
+struct tcp_pcb { tcp_pcb* next; ip_addr_t remote_ip; uint16_t remote_port; };
+tcp_pcb* tcp_active_pcbs = nullptr;
+std::string aborted;
+void tcp_abort(tcp_pcb* pcb) {
+    for (tcp_pcb** at = &tcp_active_pcbs; *at; at = &(*at)->next) {
+        if (*at == pcb) {*at = pcb->next;break;}
+    }
+    aborted += std::to_string(pcb->remote_ip.ip4.addr) + ":" + std::to_string(pcb->remote_port) + " ";
 }
 bool memoryRunsOut = false;
 struct WiFiClientSecure {
@@ -805,6 +822,86 @@ void test_repeated_reconnects() {
     assert(!netcheck_running() && netcheck_data() == NC_OK && tasks == before + 3);
 }
 
+void test_tls_time_limit_is_enforced() {
+    // A server that never stops sending outlasts the TLS library's own limit. Only that
+    // connection is aborted, on lwIP's task, and the worker then releases the network.
+    for (bool hurried : {false, true}) {
+        if (hurried) {
+            start_lookup();
+            finish_worker();
+            netcheck_loop();
+            glucoseDue = true;
+            now = step_ready_ms + 120000;
+            netcheck_loop();
+            assert(worker && leases == releases + 1);
+        } else {
+            start_tls();
+        }
+        const uint32_t limit = hurried ? 12000 : 22000;
+        tcp_pcb provider{nullptr, {{providerAddress}}, 443};
+        tcp_pcb page{&provider, {{providerAddress}}, 50000}, other{&page, {{0x01010101}}, 443};
+        tcp_active_pcbs = &other;
+        aborted.clear();
+        const uint32_t began = now;
+        for (; now - began < limit; now += 100) netcheck_while_busy();
+        assert(!lwipCall);
+        taskFails = true; // lwIP's queue is full: try again, but not on every pass.
+        netcheck_while_busy();
+        taskFails = false;
+        netcheck_while_busy();
+        assert(!lwipCall && worker);
+        now += 1000;
+        netcheck_while_busy();
+        assert(lwipCall && worker && leases == releases + 1);
+        lwipCall();
+        lwipCall = nullptr;
+        assert(aborted == std::to_string(providerAddress) + ":443 ");
+        dataOk = false;
+        finish_worker();
+        assert(leases == releases);
+        run_pass();
+        assert(netcheck_data() == NC_FAIL); // Still a useful diagnosis.
+        now += 5000;
+        netcheck_while_busy();
+        assert(!lwipCall); // Nothing left to abort.
+    }
+
+    // The probe ends just before lwIP gets to the request. A glucose request may
+    // already be using the same address, so its connection must be left alone.
+    for (bool nextProbe : {false, true}) {
+        start_tls();
+        now += 22000;
+        netcheck_while_busy();
+        assert(lwipCall);
+        finish_worker();
+        auto late = lwipCall;
+        lwipCall = nullptr;
+        if (nextProbe) start_tls();
+        tcp_pcb glucose{nullptr, {{providerAddress}}, 443};
+        tcp_active_pcbs = &glucose;
+        aborted.clear();
+        late();
+        assert(aborted.empty() && tcp_active_pcbs == &glucose);
+        if (nextProbe) finish_worker();
+        tcp_active_pcbs = nullptr;
+    }
+
+    // A probe that never started leaves nothing to enforce.
+    start_lookup();
+    finish_worker();
+    netcheck_loop();
+    heap.free = 50000;
+    netcheck_loop();
+    heap.free = 83000;
+    assert(!worker && leases == releases);
+    now += 30000;
+    netcheck_while_busy();
+    assert(!lwipCall);
+    now += PROBE_RETRY_MS;
+    finish_probes();
+    assert(!netcheck_running() && leases == releases);
+}
+
 void test_glucose_goes_first() {
     start_lookup();
     finish_worker();
@@ -989,6 +1086,7 @@ int main() {
     test_low_memory();
     test_event_during_the_pass();
     test_repeated_reconnects();
+    test_tls_time_limit_is_enforced();
     test_glucose_goes_first();
     test_lookups_add_no_task();
     test_out_of_memory_is_not_a_network_failure();

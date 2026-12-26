@@ -19,9 +19,9 @@ class NetcheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / "ntp_socket.h").touch()
             # The host harness supplies these transports before including all of net_check.cpp.
-            (pathlib.Path(tmp) / "lwip").mkdir()
+            (pathlib.Path(tmp) / "lwip/priv").mkdir(parents=True)
             for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h", "esp_heap_caps.h",
-                           "lwip/dns.h", "lwip/tcpip.h"):
+                           "lwip/dns.h", "lwip/tcpip.h", "lwip/priv/tcp_priv.h"):
                 (pathlib.Path(tmp) / header).touch()
             wifi = (ROOT / "src/wifi_manager.cpp").read_text()
             (pathlib.Path(tmp) / "wifi_event.inc").write_text(

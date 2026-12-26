@@ -11,6 +11,7 @@
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <lwip/dns.h>
+#include <lwip/priv/tcp_priv.h>
 #include <lwip/tcpip.h>
 #include <atomic>
 
@@ -106,8 +107,11 @@ static struct {
 static uint32_t current_run = 0;
 static uint32_t probe_failed_ms = 0;
 static uint32_t probe_backoff_ms = 0;
+// Number of the TLS probe that may have a connection open, or 0.
+static std::atomic<uint32_t> tls_probe{0};
+static uint32_t tls_deadline_ms = 0;
 
-// A probe cannot be cancelled. Its result is ignored once the run has moved on.
+// Moving on does not stop a probe. Its result is ignored instead.
 static void abandon_run() {
     cancel_ntp();
     ++current_run;
@@ -213,9 +217,32 @@ static void tls_worker(void*) {
     Serial.printf("[NETCHK MEM] end usable=%u min=%u stack_unused=%u\n", usable_heap(),
                   unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    tls_probe = 0;
     ble_release_network();
     probe_state = PROBE_DONE;
     vTaskDelete(nullptr);
+}
+
+// Runs in the lwIP task, so the connection cannot be closed or reused meanwhile. The
+// worker sees a dropped connection and cleans up as usual.
+static void abort_tls_probe(void* number) {
+    if (tls_probe != uint32_t(uintptr_t(number))) return;  // it ended, and a glucose request may be next
+    for (tcp_pcb* pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+        if (pcb->remote_port == 443 && ip_2_ip4(&pcb->remote_ip)->addr == probe.address) {
+            tcp_abort(pcb);
+            return;
+        }
+    }
+}
+
+// The TLS library checks its time limit only when it has nothing left to read, so a
+// server that never stops sending could keep glucose requests and Bluetooth waiting.
+static void enforce_tls_limit() {
+    const uint32_t number = tls_probe, now = millis();
+    if (!number || int32_t(now - tls_deadline_ms) < 0) return;
+    tls_deadline_ms = now + 1000;  // in case this attempt cannot be queued
+    Serial.println("[NETCHK] TLS probe is over its time limit; closing it");
+    tcpip_try_callback(abort_tls_probe, reinterpret_cast<void*>(uintptr_t(number)));
 }
 
 static bool start_tls_worker() {
@@ -273,8 +300,16 @@ static NetCheckResult run_probe(Step wanted, const char* host) {
     probe.run = current_run;
     snprintf(probe.host, sizeof(probe.host), "%s", host);
     probe_state = PROBE_RUNNING;
+    if (data) {
+        static uint32_t started = 0;
+        tls_deadline_ms = millis() + (probe.hurried ? HURRIED_PROBE_MAX_MS : TLS_PROBE_MAX_MS);
+        tls_probe = ++started;
+    }
     if (data ? start_tls_worker() : tcpip_try_callback(begin_lookup, nullptr) == ERR_OK) return NC_UNKNOWN;
-    if (data) ble_release_network();
+    if (data) {
+        tls_probe = 0;
+        ble_release_network();
+    }
     probe_state = PROBE_IDLE;
     return postpone_probe();
 }
@@ -292,9 +327,11 @@ static bool send_ntp() {
 }
 
 // Keep the socket lifetime bounded even if a network worker holds the gate
-// for minutes. Leave provider evidence and publication to the next normal
-// pass, which may need to discard this run or resume a skipped DNS/TLS stage.
+// for minutes, and stop the TLS probe holding it for longer than its limit.
+// Leave provider evidence and publication to the next normal pass, which may
+// need to discard this run or resume a skipped DNS/TLS stage.
 void netcheck_while_busy() {
+    enforce_tls_limit();
     if (!ntp_pending) return;
     if (configuration_changed || !wifi_is_connected()) {
         configuration_changed = true;
