@@ -501,6 +501,12 @@ public enum LocalClockSchema {
     public func isAvailable(host: String, identity: String) async -> Bool {
         await Self.probe(host: host, http: probeHTTP)?.identity == identity
     }
+    /// `discover()` for someone watching the screen: `onFound` hears about each
+    /// clock as soon as its identity is verified, not once every silent address
+    /// has timed out. Nothing is reported after the calling task is cancelled.
+    @discardableResult func search(onFound: @escaping @MainActor @Sendable (LocalClockCandidate) -> Void) async -> [LocalClockCandidate] {
+        await LocalSearchObserver.$onFound.withValue({ if !Task.isCancelled { onFound($0) } }) { await discover() }
+    }
 
     nonisolated static func probe(host: String, http: LocalHTTP) async -> LocalClockCandidate? {
         func get(_ path: String, timeout: TimeInterval) async -> [String: Any]? {
@@ -517,7 +523,61 @@ public enum LocalClockSchema {
               let debug = await get("/api/debug", timeout: 4), let mac = debug["mac"] as? String,
               let identity = LocalClockIdentity.identity(fromMAC: mac) else { return nil }
         let deviceName = LocalClockIdentity.normalizedDeviceName(status["device_name"] as? String)
-        return LocalClockCandidate(host: host, identity: identity, firmware: firmware, deviceName: deviceName)
+        let candidate = LocalClockCandidate(host: host, identity: identity, firmware: firmware, deviceName: deviceName)
+        await LocalSearchObserver.onFound?(candidate)
+        return candidate
+    }
+}
+
+/// Task-local, so only the probes of the search that set it report to it.
+/// Background sweeps and single-address checks stay silent.
+private enum LocalSearchObserver {
+    @TaskLocal static var onFound: (@MainActor @Sendable (LocalClockCandidate) -> Void)?
+}
+
+/// The "Found on your Wi-Fi" list and its highlighted row, filled in while a
+/// search is still running.
+@MainActor final class LocalClockPicker: ObservableObject {
+    @Published private(set) var rows: [LocalClockCandidate] = []
+    @Published private(set) var searching = false
+    @Published var selectedID: String?
+    private var running: Task<Void, Never>?
+
+    /// The clock Add would connect to. A selection can outlive its row; it is
+    /// kept in case that clock answers, but there is nothing to add until then.
+    var selected: LocalClockCandidate? { rows.first { $0.identity == selectedID } }
+
+    func show(_ candidate: LocalClockCandidate) { rows = [candidate]; selectedID = candidate.identity }
+
+    /// Replaces any search still running, which then can't touch the rows or
+    /// end the spinner. `savedIDs` is fixed for the whole search, so a clock
+    /// added partway keeps its row.
+    @discardableResult func search(_ network: LocalClockNetwork, savedIDs: Set<String>,
+                                   onFound: @escaping @MainActor @Sendable (LocalClockCandidate) -> Void) -> Task<Void, Never> {
+        running?.cancel()
+        searching = true
+        let task = Task {
+            let found = await network.search { candidate in
+                onFound(candidate)
+                if !savedIDs.contains(candidate.identity) { self.add(candidate) }
+            }
+            guard !Task.isCancelled else { return }
+            // Clocks already in My Clocks are listed only when nothing is new.
+            let unadded = found.filter { !savedIDs.contains($0.identity) }
+            rows = unadded.isEmpty ? found : unadded
+            if selected == nil { selectedID = rows.first?.identity }
+            searching = false
+        }
+        running = task
+        return task
+    }
+
+    /// Mid-search, rows are only added (or given a new address) and the
+    /// highlight stays where it is.
+    private func add(_ candidate: LocalClockCandidate) {
+        rows = (rows.filter { $0.identity != candidate.identity } + [candidate])
+            .sorted { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
+        if selectedID == nil { selectedID = candidate.identity }
     }
 }
 
