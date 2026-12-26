@@ -2,10 +2,15 @@
 // test_long_uptime.py slices the sources and narrows unsigned long to 32 bits,
 // as on the ESP32; the host's 64-bit type would hide every millis() wrap.
 #include <Arduino.h>
+#include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <climits>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
-#include <algorithm>
+#include <cstring>
+#include <initializer_list>
 #include "config_manager.h"
 #include "alarm_pattern.h"
 #include "http_client.h"

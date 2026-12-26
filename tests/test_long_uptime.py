@@ -63,6 +63,9 @@ class LongUptimeTests(unittest.TestCase):
                 (Path(tmp) / directory / name).write_text(esp32((ROOT / directory / name).read_text()))
             main = Path(tmp) / 'boot.cpp'
             main.write_text(r'''
+#include <cassert>
+#include <cstdint>
+#include <initializer_list>
 #define main engine_regression_main
 #include "tests/test_low_glucose.cpp"
 #undef main
