@@ -25,3 +25,5 @@ window.fleet = {
   },
 };
 document.querySelectorAll('[data-time]').forEach(element => { I18n.text(element, fleet.date(element.dataset.time), false); });
+// Populated candidate rows contain clock data only. Keep authored copy outside them.
+I18n.dataList = document.getElementById('candidate-clocks') || document.getElementById('candidate-devices');

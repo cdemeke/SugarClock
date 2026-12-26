@@ -1,1 +1,1 @@
-{"private":true,"scripts":{"test":"node --test i18n.cjs"},"devDependencies":{"playwright":"1.62.1"}}
+{"private":true,"scripts":{"test":"node --test i18n.cjs fleet-candidate-languages.cjs"},"devDependencies":{"jsdom":"26.1.0","playwright":"1.62.1"}}

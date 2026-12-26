@@ -67,7 +67,9 @@
   // A page with a large data-only subtree can opt out of scanning it. Keep
   // explicit text() bindings independent and look up fresh targets on each pass.
   function targets(selector) {
-    const skip = document.getElementById('i18n-skip');
+    // Dynamic lists can shrink back to a translated loading or empty state.
+    const list = window.I18n.dataList;
+    const skip = list?.childElementCount >= 100 ? list : document.getElementById('i18n-skip');
     if (!skip) return document.querySelectorAll(selector);
     const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT, {
       acceptNode: node => node === skip ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
