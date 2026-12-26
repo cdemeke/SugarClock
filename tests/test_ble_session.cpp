@@ -101,7 +101,11 @@ struct {bool sm_sc_only=true;} ble_hs_cfg;
 uint32_t now=1000;
 uint32_t millis() {return now;}
 uint32_t esp_random() {return 123456;}
-struct Guard {~Guard() {}};
+bool locked=false;
+struct Guard {
+ Guard() {assert(!locked);locked=true;}
+ ~Guard() {locked=false;}
+};
 NimBLEServer fakeServer;
 NimBLEServer* server=&fakeServer;
 scble::Receiver receiver;
@@ -127,6 +131,74 @@ void reset() {
  savedOrder.clear();orderWrites=0;working=false;
  clearMailbox();
 }
+#ifdef TEST_BLE_LOOP
+#include <ArduinoJson.h>
+namespace loopTest {
+// Run the complete firmware loop with an authenticated phone and idle radio.
+bool enabled=true,suspended=false;
+uint32_t networkReleasedAt=0,workEpoch=0;
+uint16_t workID=0,workLen=0;
+uint8_t lastHash[32]={};
+void ble_init() {assert(false);}
+void ble_pairing_window() {assert(false);}
+bool ble_is_connected() {return connection!=BLE_HS_CONN_HANDLE_NONE;}
+bool config_has_wifi() {return true;}
+bool ota_is_busy() {return false;}
+struct NimBLEDevice : ::NimBLEDevice {
+ static NimBLEDevice* getAdvertising() {assert(false);return nullptr;}
+ bool isAdvertising() {return true;}
+ static void startAdvertising() {assert(false);}
+ static void stopAdvertising() {assert(false);}
+};
+struct Attribute {std::string getValue() {return {};} void setValue(const char*) {assert(false);}};
+Attribute* tx=nullptr;
+void pushReply() {}
+// The test requests fit in 32 bytes, so compare them directly for replay.
+void mbedtls_sha256_ret(const uint8_t* data,size_t n,uint8_t* hash,int) {
+ assert(n<=32);memset(hash,0,32);memcpy(hash,data,n);
+}
+NimBLEConnInfo peer;
+int executions=0;
+void execute(JsonDocument& in,JsonDocument& out) {
+ assert(!locked && working && !queued && in["id"]==workID);
+ ++executions;
+ if(workID==2) {
+  callbacks.onDisconnect(server,peer,534);
+  callbacks.onAuthenticationComplete(peer);
+  assert(working && allowed(peer) && receiver.used==workLen && receiver.bytes[0]=='{');
+ }
+ out["id"]=workID;
+}
+#include "ble_loop.inc"
+void request(uint16_t id) {
+ const std::string json="{\"v\":1,\"id\":"+std::to_string(id)+",\"op\":\"hello\"}";
+ uint8_t packet[scble::MaxPacket];
+ scble::header(packet,0,id,0,json.size());
+ memcpy(packet+scble::Header,json.data(),json.size());
+ assert(receiver.accept(packet,scble::Header+json.size(),millis())==scble::Result::Complete);
+ queued=true;ble_loop();
+ assert(!working && !queued && !receiver.used && !receiver.total && !receiver.id && !receiver.touched);
+ for(auto byte:receiver.bytes) assert(!byte);
+}
+}
+int main() {
+ using namespace loopTest;
+ reset();callbacks.onAuthenticationComplete(peer);
+ request(1);
+ assert(executions==1 && responsePending && responseID==1 && responseLen);
+ const std::string first(response,responseLen);
+ // Rewind the saved reply without re-executing the duplicate.
+ responseOffset=responseLen;
+ request(1);
+ assert(executions==1 && !responseOffset && fakeServer.rejected.empty());
+ assert(first==std::string(response,responseLen));
+ // Reconnect during execution. The new session can start again at ID 1.
+ request(2);
+ assert(executions==2 && !responsePending && !responseLen && !responseID && !lastID);
+ request(1);
+ assert(executions==3 && responseID==1 && responsePending);
+}
+#else
 int main() {
  NimBLEConnInfo peer;
  reset();
@@ -257,3 +329,4 @@ int main() {
 
  puts("BLE session callbacks: event ordering, mailbox preservation, peer isolation, reconnect and security checks passed");
 }
+#endif

@@ -27,13 +27,27 @@ class BLEHostTests(unittest.TestCase):
                 subprocess.run([exe],cwd=ROOT,check=True)
 
     def test_actual_connection_callbacks(self):
+        self.run_session_test()
+
+    def test_loop_releases_request_on_completion_replay_and_reconnect(self):
+        library=ROOT/'.pio/libdeps/esp32dev/ArduinoJson/src'
+        if not library.exists():
+            self.skipTest('Run pio pkg install or pio run first for pinned ArduinoJson headers')
+        self.run_session_test(library)
+
+    def run_session_test(self,library=None):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/ble_manager.cpp').read_text()
             callbacks=source[source.index('bool windowOpen()'):source.index('class Characteristics:')]
             (pathlib.Path(tmp)/'ble_session.inc').write_text(callbacks)
+            flags=[]
+            if library:
+                loop=source[source.index('void ble_loop()'):source.index('void ble_render()')]
+                (pathlib.Path(tmp)/'ble_loop.inc').write_text(loop)
+                flags=['-DTEST_BLE_LOOP','-I'+str(library)]
             exe=str(pathlib.Path(tmp)/'ble-session')
             subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',
-                            '-Iinclude','-I'+tmp,'tests/test_ble_session.cpp','-o',exe],cwd=ROOT,check=True)
+                            '-Iinclude','-I'+tmp,*flags,'tests/test_ble_session.cpp','-o',exe],cwd=ROOT,check=True)
             subprocess.run([exe],cwd=ROOT,check=True)
 
     def test_protocol_and_configuration(self):
