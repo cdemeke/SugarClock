@@ -2,12 +2,15 @@ package com.sugarclock.companion.core
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -16,10 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
@@ -938,6 +943,7 @@ class ClockCoordinator(
         }
 
         // Concurrent Wi-Fi search + Bluetooth connect race
+        var triedHost = savedHost(id)
         searchForLocalHost(id, net)
         val interval = localWatchIntervalMs
         val route = coroutineScope {
@@ -960,7 +966,9 @@ class ClockCoordinator(
             }
             val wifiDeferred = async {
                 while (isActive) {
-                    delay(interval)
+                    // Don't wait out the interval once the search has found the clock at a new address.
+                    withTimeoutOrNull(interval) { _state.first { savedHost(id) != triedHost } }
+                    triedHost = savedHost(id)
                     connectToKnownLocalHost(id, quiet = true)?.let { (c, greeting) ->
                         return@async EstablishedRoute(c, greeting, ClockLink.LocalNetwork(c.host))
                     }
@@ -1021,19 +1029,36 @@ class ClockCoordinator(
     }
 
     private fun searchForLocalHost(id: String, net: LocalClockNetwork) {
-        if (hostSearch != null || !net.shouldSweep()) return
+        if (hostSearch?.isActive == true || !net.shouldSweep()) return
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return
+        startHostSearch(net, expected) { preferLocalNetwork() }
+    }
+
+    private fun savedHost(id: String): String? = _state.value.clocks.firstOrNull { it.peripheral == id }?.host
+
+    /**
+     * Sweeps in the background, remembering each saved clock's address as it answers. The result is ready
+     * as soon as [expected] is verified, or null if the sweep ends without it. The sweep itself stops once
+     * every saved clock has answered.
+     */
+    private fun startHostSearch(
+        net: LocalClockNetwork,
+        expected: String,
+        onMatch: () -> Unit = {},
+    ): Deferred<LocalClockCandidate?> {
+        val match = CompletableDeferred<LocalClockCandidate?>()
+        val unseen = _state.value.clocks.mapTo(HashSet()) { it.id }.apply { add(expected) }
+        hostSearch?.cancel()
         hostSearch = scope.launch {
-            try {
-                val found = net.discover()
-                if (!isActive) return@launch
-                rememberLocalHosts(found)
-                if (found.any { it.identity == expected }) preferLocalNetwork()
-            } finally {
-                hostSearch = null
+            net.discover { candidate ->
+                rememberLocalHosts(listOf(candidate))
+                if (candidate.identity == expected && match.complete(candidate)) onMatch()
+                unseen.remove(candidate.identity)
+                if (unseen.isEmpty()) this@launch.cancel()
             }
-        }
+        }.also { it.invokeOnCompletion { match.complete(null) } }
+        return match
     }
 
     private fun preferLocalNetwork() {
@@ -1072,10 +1097,12 @@ class ClockCoordinator(
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return null
         if (!net.shouldSweep()) return null
-        val found = net.discover()
-        coroutineContext.ensureActive()
-        rememberLocalHosts(found)
-        val match = found.firstOrNull { it.identity == expected } ?: return null
+        val match = try {
+            startHostSearch(net, expected).await()
+        } catch (e: CancellationException) {
+            hostSearch?.cancel()
+            throw e
+        } ?: return null
         return net.connect(match.host, expecting = expected)
     }
 
@@ -1194,7 +1221,7 @@ class ClockCoordinator(
 
         val missing = others.filter { !found.containsKey(it.id) }
         val lastSweep = lastAvailabilitySweepMs
-        if (missing.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
+        if (missing.isNotEmpty() && hostSearch?.isActive != true && net.shouldSweep() &&
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
             lastAvailabilitySweepMs = nowMs()
@@ -1805,9 +1832,7 @@ class ClockCoordinator(
         val net = localNetwork ?: return
         val clock = _state.value.selected ?: return
         if (_state.value.activeLink != ClockLink.Bluetooth) return
-        val found = net.discover()
-        rememberLocalHosts(found)
-        if (found.any { it.identity == clock.id }) {
+        if (startHostSearch(net, clock.id).await() != null) {
             lastUpgradeMs = null
             preferLocalNetwork()
         }
