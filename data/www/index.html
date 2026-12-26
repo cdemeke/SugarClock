@@ -997,6 +997,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
         function switchTab(id) {
             const validId = document.getElementById('tab-' + id) ? id : 'glucose';
+            const wifiTabChanged = (activeTab === 'connection') !== (validId === 'connection');
             activeTab = validId;
             document.querySelectorAll('.tab-btn').forEach(b => {
                 b.classList.toggle('active', b.dataset.tab === validId);
@@ -1013,7 +1014,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             I18n.text(document.getElementById('config-page-title'), sectionName ? sectionName + ' Configuration' : 'Configuration');
             history.replaceState(null, '', validId === 'glucose' ? location.pathname : '#' + validId);
             setNavOpen(false);
-            if (validId === 'connection') { pollWifiStatus(); loadWifiScan(); }
+            if (wifiTabChanged) syncWifiPolling();
             if (validId === 'display' || validId === 'weather') updateCurrentMode();
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -1237,6 +1238,50 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         // ---- On-device WiFi setup ----
         let wifiCaPresent = false;
         let wifiScanPoll = null;
+        let wifiScanRequest = null;
+        let wifiStatusPoll = null;
+        let wifiStatusRequest = null;
+        let wifiJoinPending = false;
+
+        function wifiTabVisible() {
+            return activeTab === 'connection' && !document.hidden;
+        }
+
+        function needsWifiStatus() {
+            return !document.hidden && (activeTab === 'connection' || wifiTrialActive);
+        }
+
+        function stopWifiScan() {
+            clearTimeout(wifiScanPoll);
+            if (wifiScanRequest) wifiScanRequest.abort();
+            wifiScanRequest = null;
+        }
+
+        function stopWifiStatus() {
+            clearTimeout(wifiStatusPoll);
+            wifiStatusPoll = null;
+            if (wifiStatusRequest) wifiStatusRequest.abort();
+            wifiStatusRequest = null;
+        }
+
+        function syncWifiPolling() {
+            if (wifiTabVisible()) loadWifiScan();
+            else stopWifiScan();
+            if (!needsWifiStatus()) stopWifiStatus();
+            else if (wifiStatusPoll === null) pollWifiStatus();
+        }
+
+        async function wifiRequest(url, controller, options = {}) {
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            try {
+                const response = await fetch(url, {cache: 'no-store', ...options, signal: controller.signal});
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Could not start connection');
+                return data;
+            } finally {
+                clearTimeout(timeout);
+            }
+        }
 
         function onSecurityChange() {
             const enterprise = document.getElementById('wifi_security').value === '1';
@@ -1283,38 +1328,41 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             onSecurityChange();
         }
 
-        async function loadWifiScan() {
+        async function loadWifiScan(refresh = false) {
+            if (!wifiTabVisible() || wifiScanRequest) return;
+            clearTimeout(wifiScanPoll);
+            const request = new AbortController();
+            wifiScanRequest = request;
+            let retry = 1000;
             try {
-                const response = await fetch('/api/wifi/scan', {cache: 'no-store'});
-                const data = await response.json();
+                if (refresh) {
+                    await wifiRequest('/api/wifi/scan/refresh', request, {method: 'POST'});
+                    return;
+                }
+                const data = await wifiRequest('/api/wifi/scan', request);
+                if (wifiScanRequest !== request || !wifiTabVisible()) return;
                 renderNetworks(data.networks || []);
                 const button = document.getElementById('wifi-refresh-btn');
                 button.disabled = !!data.scanning;
                 I18n.text(button, data.scanning ? 'Scanning…' : 'Refresh');
-                if (data.scanning) {
-                    clearTimeout(wifiScanPoll);
-                    wifiScanPoll = setTimeout(loadWifiScan, 1000);
-                }
+                if (!data.scanning) retry = 0;
             } catch (error) {
-                // The AP and STA share one radio. A scan can briefly make this
-                // page unreachable, so retry instead of presenting a hard error.
-                clearTimeout(wifiScanPoll);
-                wifiScanPoll = setTimeout(loadWifiScan, 1500);
+                // A radio scan can drop the connection. Retry only the cached GET.
+                if (!refresh) retry = 1500;
+            } finally {
+                if (wifiScanRequest === request) {
+                    wifiScanRequest = null;
+                    if (retry && wifiTabVisible()) wifiScanPoll = setTimeout(loadWifiScan, retry);
+                }
             }
         }
 
-        async function refreshScan() {
+        function refreshScan() {
+            stopWifiScan();
             const button = document.getElementById('wifi-refresh-btn');
             button.disabled = true;
             I18n.text(button, 'Scanning…');
-            try {
-                await fetch('/api/wifi/scan/refresh', {method: 'POST'});
-            } catch (error) {
-                // Losing the request during a radio scan is expected; the
-                // cached endpoint will answer again when the phone reconnects.
-            }
-            clearTimeout(wifiScanPoll);
-            wifiScanPoll = setTimeout(loadWifiScan, 1000);
+            return loadWifiScan(true);
         }
 
         function setCaState(present) {
@@ -1400,21 +1448,36 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             I18n.text(document.getElementById('chk-summary'), checks.summary || '', false);
         }
 
-        async function pollWifiStatus() {
+        async function pollWifiStatus(afterJoinPost = false) {
+            clearTimeout(wifiStatusPoll);
+            wifiStatusPoll = null;
+            if (!needsWifiStatus() || wifiStatusRequest || wifiJoinPending) return;
+            const request = new AbortController();
+            wifiStatusRequest = request;
             try {
-                const response = await fetch('/api/wifi/status', {cache: 'no-store'});
-                const data = await response.json();
+                const data = await wifiRequest('/api/wifi/status', request);
+                if (wifiStatusRequest !== request || !needsWifiStatus()) return;
+                // The POST queues a join. Until wifi_loop starts it, the first
+                // status can still be idle or report the previous trial's result.
+                if (afterJoinPost && data.trial !== 'associating' && data.trial !== 'authenticating') return;
                 renderWifiStatus(data);
             } catch (error) {
+                if (wifiStatusRequest !== request || !needsWifiStatus()) return;
                 const progress = document.getElementById('wifi-progress');
-                if (!progress.hidden) {
+                if (wifiTrialActive && !progress.hidden) {
                     progress.className = 'wifi-progress active';
                     I18n.text(progress, 'The clock changed WiFi channels. Reconnecting and checking the attempt again…');
+                }
+            } finally {
+                if (wifiStatusRequest === request) {
+                    wifiStatusRequest = null;
+                    if (needsWifiStatus()) wifiStatusPoll = setTimeout(pollWifiStatus, 2000);
                 }
             }
         }
 
         async function joinNetwork() {
+            if (wifiTrialActive) return;
             const security = parseInt(document.getElementById('wifi_security').value, 10);
             const ssid = document.getElementById('wifi_ssid').value.trim();
             const identity = document.getElementById('wifi_identity').value.trim();
@@ -1435,6 +1498,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             progress.hidden = false;
             progress.className = 'wifi-progress active';
             I18n.text(progress, 'Starting connection attempt…');
+            stopWifiStatus();
+            wifiJoinPending = true;
             wifiTrialActive = true;
             document.getElementById('wifi-join-btn').disabled = true;
 
@@ -1449,20 +1514,19 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             };
 
             try {
-                const response = await fetch('/api/wifi/connect', {
+                await wifiRequest('/api/wifi/connect', new AbortController(), {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(body)
                 });
-                const data = await response.json();
-                if (!response.ok) throw new Error(data.error || 'Could not start connection');
                 I18n.text(progress, trialMessages.associating);
             } catch (error) {
                 // A channel change can drop the response after the firmware has
                 // accepted it. Status polling is authoritative and will recover.
                 I18n.text(progress, I18n.message("{0} Checking the clock for progress…", [error.message || 'Connection interrupted']));
             }
-            pollWifiStatus();
+            wifiJoinPending = false;
+            pollWifiStatus(true);
         }
 
         // Keep these aligned with the theme defaults in config_set_defaults().
@@ -2060,10 +2124,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         });
 
         loadConfig();
-        if (activeTab === 'connection') { loadWifiScan(); pollWifiStatus(); }
-        setInterval(() => {
-            if (!document.hidden && (activeTab === 'connection' || wifiTrialActive)) pollWifiStatus();
-        }, 2000);
+        document.addEventListener('visibilitychange', syncWifiPolling);
 
         function toggleTheme(){
             const d=document.documentElement;

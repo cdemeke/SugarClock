@@ -2,6 +2,8 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +59,12 @@ class ConfigurationUITests(unittest.TestCase):
         self.assertIn('weatherKeySaved = c.has_weather_api_key === true', source)
         for event, target in (('change', 'weather_enabled'), ('input', 'weather_api_key')):
             self.assertIn(f"getElementById('{target}').addEventListener('{event}', updateWeatherKeyState)", source)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required for Wi-Fi polling tests')
+    def test_wifi_polling(self):
+        result = subprocess.run(['node', '--test', 'tests/test_wifi_polling.cjs'],
+                                cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_installer_web_assets_match_device(self):
         bundled = ROOT / 'onboarding/TC001Setup/TC001Setup/Resources/WebUI/www'
