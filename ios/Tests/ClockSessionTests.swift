@@ -1983,6 +1983,7 @@ extension LocalNetworkSessionTests {
         defer {model.suspend()}
         let oldStatus=model.status
         let newID=await model.startWiFiTrial(["wifi_ssid":"Home"])
+        XCTAssertNotNil(newID)
         model.status=oldStatus
         await model.tryUpgradeToLocalWiFi(after:oldID)
         XCTAssertTrue(server.requests.isEmpty)
@@ -2204,28 +2205,66 @@ extension ClockSessionTests {
         XCTAssertEqual(radio.operations,["wifi.trial","status.get","settings.get","status.get","settings.get"])
     }
 
-    func testLegacyJoinNeedsProgressForSameSSIDAndNeverResendsCredentials() async throws {
+    func testLegacyRejoinAcceptsFastSuccessButRequiresProgressForIdle() async throws {
+        for (states,expected) in [
+            (["connected","connected"],ClockModel.WiFiTrialResult.joined),
+            (["succeeded","succeeded"],.joined),
+            (["connected","idle","failed_auth"],.failed("Denied")),
+            (["connected","idle","authenticating","idle"],.joined),
+            (["connected","failed_auth"],.failed("Denied"))
+        ] {
+            let (model,radio,_,id)=fixture()
+            radio.storedSettings["wifi_ssid"]="Home"
+            await model.connect(id)
+            defer {model.suspend()}
+            let legacy:[String:Any]=["trial":"connected","wifi":"CONNECTED","trial_detail":"","data_received":true,"ota":["state":"idle"]]
+            model.status=legacy
+            radio.operations=[]
+            var remaining=states
+            radio.customReply={request,reply in
+                if request["op"] as? String=="status.get" {
+                    XCTAssertNil(request["trial_only"])
+                    let state=remaining.isEmpty ? "idle":remaining.removeFirst()
+                    var status=legacy
+                    status["trial"]=state
+                    if state=="failed_auth" {status["trial_detail"]="Denied"}
+                    reply["status"]=status
+                }
+            }
+            let accepted=await model.startWiFiTrial(["wifi_ssid":"Home"])
+            let trial=try XCTUnwrap(accepted)
+            XCTAssertEqual(radio.operations,["wifi.trial","settings.get","status.get"])
+            let result=await model.waitForWiFiTrial(trial) {XCTAssertEqual($0,.milliseconds(1500))}
+            XCTAssertEqual(result,expected)
+            XCTAssertTrue(remaining.isEmpty)
+            XCTAssertEqual(radio.operations,["wifi.trial"]+states.flatMap {_ in ["settings.get","status.get"]})
+        }
+    }
+
+    func testLegacyRejoinSkipsIncompleteRefreshAndStopsAfterSixteenPolls() async throws {
         let (model,radio,_,id)=fixture()
         radio.storedSettings["wifi_ssid"]="Home"
         await model.connect(id)
         defer {model.suspend()}
-        radio.operations=[]
-        var states=["connected","idle","authenticating","connected","connected"]
-        let full=joinedStatus(generation:nil)
-        radio.customReply={request,reply in
-            if request["op"] as? String=="status.get" {
-                XCTAssertNil(request["trial_only"])
-                var status=full
-                status["trial"]=states.isEmpty ? "idle":states.removeFirst()
-                reply["status"]=status
-            }
-        }
         let accepted=await model.startWiFiTrial(["wifi_ssid":"Home"])
         let trial=try XCTUnwrap(accepted)
-        let result=await model.waitForWiFiTrial(trial) {XCTAssertEqual($0,.milliseconds(750))}
-        XCTAssertEqual(result,.joined)
-        XCTAssertTrue(states.isEmpty)
-        XCTAssertEqual(radio.operations,["wifi.trial","status.get","status.get","status.get","status.get","settings.get","status.get"])
+        let initialRefresh=model.lastSettingsRefresh
+        radio.operations=[]
+        var reads=0
+        radio.customReply={request,reply in
+            if request["op"] as? String=="settings.get" {
+                reads+=1
+                if reads==1 {reply["settings"]=["wifi_ssid":"Home"]}
+            } else {
+                reply["status"]=["trial":"connected"]
+            }
+        }
+        let result=await model.waitForWiFiTrial(trial) {XCTAssertEqual($0,.milliseconds(1500))}
+        XCTAssertEqual(result,.unconfirmed)
+        XCTAssertEqual(reads,16)
+        XCTAssertFalse(radio.operations.contains("wifi.trial"))
+        XCTAssertEqual(model.lastSettingsRefresh,initialRefresh)
+        XCTAssertNil(model.status["trial"])
     }
 
     func testJoinStopsOnBusyRejectionCancellationReplacementOrDisconnect() async throws {
