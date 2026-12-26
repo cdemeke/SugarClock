@@ -915,6 +915,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var canAttemptConnection:Bool {transport.isPoweredOn || localNetwork != nil}
     private func closeLink() {transport.close();activeLink=nil}
     var canSend:Bool {readyForOperation && settingsUpdatePhase == .idle}
+    var wifiJoinUnavailableReason:String? {
+        if scanningWiFi {return "Scanning for networks…"}
+        if !sessionReady || !linkConnected {return "Reconnect to the clock to join Wi-Fi."}
+        return canSend ? nil : "Waiting for the clock…"
+    }
+    func canSubmitWiFi(ssid:String, joining:Bool) -> Bool {
+        !joining && !ssid.isEmpty && wifiJoinUnavailableReason == nil
+    }
     var canChooseAnotherClock:Bool {updateMonitor==nil && !updatingClock && settingsUpdatePhase != .sending && !localPersistenceFailed && (!busy || reconnecting || settingsUpdatePhase == .waiting)}
     /// Add Clock owns discovery; an unrelated saved clock must not monopolize it.
     func prepareToAddClock() async -> Bool {

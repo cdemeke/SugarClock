@@ -278,6 +278,29 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             model.suspend()
         }
     }
+    func testWiFiJoinWaitsForScanAndDoesNotReusePreviousFailure() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        defer {model.suspend()}
+        model.status=["trial":"failed","trial_detail":"Previous password error"]
+        radio.operations=[]
+        let scan=Task {await model.scanWiFi(pollDelay:10_000_000)}
+        await settle {model.scanningWiFi}
+        XCTAssertEqual(model.wifiJoinUnavailableReason,"Scanning for networks…")
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+        let completed=await scan.value
+        XCTAssertTrue(completed)
+        XCTAssertEqual(radio.operations,["wifi.scan","wifi.results","wifi.results"])
+        XCTAssertNil(model.wifiJoinUnavailableReason)
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"", joining:false))
+        // The clock is available again during the onboarding poll, but Join is still in flight.
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:true))
+        XCTAssertTrue(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+        await model.command("wifi.trial",fields:["patch":["wifi_ssid":"Cafe"]])
+        XCTAssertEqual(radio.operations.suffix(3),["wifi.trial","settings.get","status.get"])
+        radio.close()
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+    }
     func testWiFiScanWaitsForCompletedResultsWithoutSavingSettings() async {
         let (model,radio,_,id)=fixture()
         await model.connect(id)

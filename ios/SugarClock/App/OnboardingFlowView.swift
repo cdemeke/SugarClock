@@ -704,13 +704,14 @@ struct OnboardingFlowView: View {
                         wifiError = ""
                     }
                 }
+                .disabled(joiningWiFi)
                 HStack(spacing: 6) {
                     Text("Don't see yours? SugarClock needs a 2.4 GHz network.")
                         .font(.footnote)
                         .foregroundStyle(SugarTheme.secondary)
                         .multilineTextAlignment(.center)
                 }
-                if !model.scanningWiFi {
+                if model.canSend && !joiningWiFi {
                     Button {
                         Task { await loadWiFiNetworks() }
                     } label: {
@@ -1032,8 +1033,16 @@ struct OnboardingFlowView: View {
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
 
             case .wifi:
-                Button("Continue") {
-                    if chooseOtherNetwork || !selectedNetworkOpen {
+                let opensSheet = chooseOtherNetwork || !selectedNetworkOpen
+                if !opensSheet && !wifiError.isEmpty {
+                    Text(wifiError).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                }
+                if !joiningWiFi, let reason = model.wifiJoinUnavailableReason,
+                   !model.scanningWiFi || !wifiNetworks.isEmpty {
+                    Text(reason).font(.footnote).foregroundStyle(SugarTheme.secondary)
+                }
+                Button(joiningWiFi && !opensSheet ? "Joining…" : "Continue") {
+                    if opensSheet {
                         wifiError = ""
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                             showWiFiPasswordSheet = true
@@ -1043,7 +1052,8 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
-                .disabled(!chooseOtherNetwork && selectedSSID.isEmpty)
+                .disabled(opensSheet ? joiningWiFi || (!chooseOtherNetwork && selectedSSID.isEmpty)
+                                     : !model.canSubmitWiFi(ssid: selectedSSID, joining: joiningWiFi))
 
             case .source:
                 Button {
@@ -1175,6 +1185,10 @@ struct OnboardingFlowView: View {
         .ignoresSafeArea(edges: .bottom)
     }
 
+    private var targetSSID: String {
+        chooseOtherNetwork ? manualSSID.trimmingCharacters(in: .whitespacesAndNewlines) : selectedSSID
+    }
+
     private var wifiPasswordSheetContent: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 16) {
@@ -1209,6 +1223,9 @@ struct OnboardingFlowView: View {
                     )
                 }
 
+                if !joiningWiFi, let reason = model.wifiJoinUnavailableReason {
+                    Text(reason).font(.footnote).foregroundStyle(SugarTheme.secondary)
+                }
                 if !wifiError.isEmpty {
                     Text(wifiError)
                         .font(.footnote)
@@ -1225,7 +1242,7 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
-                .disabled(joiningWiFi || (chooseOtherNetwork && manualSSID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(!model.canSubmitWiFi(ssid: targetSSID, joining: joiningWiFi))
                 .padding(.top, 4)
             }
             .padding(.horizontal, 24)
@@ -1630,8 +1647,9 @@ struct OnboardingFlowView: View {
     }
 
     private func joinSelectedWiFi() async {
-        let targetSSID = chooseOtherNetwork ? manualSSID.trimmingCharacters(in: .whitespacesAndNewlines) : selectedSSID
-        guard !targetSSID.isEmpty else { return }
+        let targetSSID = self.targetSSID
+        // Recheck on the main actor before dispatch. A scan can start after the tap.
+        guard model.canSubmitWiFi(ssid: targetSSID, joining: joiningWiFi) else { return }
         joiningWiFi = true
         wifiError = ""
         defer { joiningWiFi = false }
@@ -1686,7 +1704,7 @@ struct OnboardingFlowView: View {
                 return
             }
         }
-        wifiError = "Still trying to connect to \(targetSSID). Check your password and try again."
+        wifiError = "Couldn't confirm that the clock joined \(targetSSID). Check the clock’s Wi-Fi before trying again."
     }
 
     private func connectDemoAndFinishSource() async {

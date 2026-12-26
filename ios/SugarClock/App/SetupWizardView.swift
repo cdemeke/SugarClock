@@ -421,6 +421,9 @@ struct SetupWizardView:View {
                         isSavedOnClock:wifiPasswordSavedOnClock
                     )
 
+                    if !wifiConnecting, let reason = model.wifiJoinUnavailableReason {
+                        Text(reason).font(.footnote).foregroundStyle(SugarTheme.secondary)
+                    }
                     if !wifiStatusText.isEmpty {
                         HStack(spacing:8) {
                             if wifiConnecting {SugarSpinner()}
@@ -439,7 +442,7 @@ struct SetupWizardView:View {
                         }
                     }
                     .buttonStyle(SugarButtonStyle())
-                    .disabled(wifiConnecting || selectedSSID.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !model.canSend)
+                    .disabled(!model.canSubmitWiFi(ssid:selectedSSID.trimmingCharacters(in:.whitespacesAndNewlines), joining:wifiConnecting))
                 }
 
                 Button("Skip for now") {step = .glucose}
@@ -751,7 +754,7 @@ struct SetupWizardView:View {
 
     private func connectWiFi() async {
         let ssid = selectedSSID.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !ssid.isEmpty else {return}
+        guard model.canSubmitWiFi(ssid:ssid, joining:wifiConnecting) else {return}
         wifiConnecting=true;wifiError="";wifiStatusText="Sending Wi-Fi credentials…"
         defer {wifiConnecting=false}
 
@@ -804,7 +807,7 @@ struct SetupWizardView:View {
                 return
             }
         }
-        wifiError="Still trying to connect to \(ssid). Check your 2.4 GHz password and try again."
+        wifiError="Couldn't confirm that the clock joined \(ssid). Check the clock’s Wi-Fi before trying again."
         wifiStatusText=""
     }
 

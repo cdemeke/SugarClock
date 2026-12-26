@@ -217,6 +217,17 @@ data class ClockState(
     val canSend: Boolean
         get() = readyForOperation && settingsUpdatePhase == SettingsUpdatePhase.IDLE
 
+    val wifiJoinUnavailableReason: String?
+        get() = when {
+            scanningWiFi -> "Scanning for networks…"
+            !sessionReady -> "Reconnect to the clock to join Wi-Fi."
+            !canSend -> "Waiting for the clock…"
+            else -> null
+        }
+
+    fun canSubmitWiFi(ssid: String, joining: Boolean): Boolean =
+        !joining && ssid.isNotEmpty() && wifiJoinUnavailableReason == null
+
     val canChooseAnotherClock: Boolean
         get() = !updateMonitorActive && !updatingClock &&
             settingsUpdatePhase != SettingsUpdatePhase.SENDING &&
@@ -1548,9 +1559,12 @@ class ClockCoordinator(
         }
     }
 
-    suspend fun command(op: String, fields: Map<String, Any?> = emptyMap()) {
+    /** False means perform skipped the command. An attempted command can still fail. */
+    suspend fun command(op: String, fields: Map<String, Any?> = emptyMap()): Boolean {
+        var attempted = false
         _state.update { it.copy(operationTitle = "Updating clock…") }
         perform {
+            attempted = true
             val activeClient = client ?: throw ClockError.Disconnected
             val result = activeClient.request(op, fields)
             val msg = if (result["state"] == "queued") {
@@ -1570,6 +1584,7 @@ class ClockCoordinator(
                 refresh()
             }
         }
+        return attempted
     }
 
     private fun monitorUpdate(clock: SavedClock, expected: String?) {
