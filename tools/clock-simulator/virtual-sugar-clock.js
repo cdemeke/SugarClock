@@ -3,6 +3,20 @@ import { DEVICE_GEOMETRY as geometry } from "./device-geometry.js";
 
 const BACKGROUND = "#07090a";
 
+// A transform or effect can carry paint outside an LED's cell. Don't reuse
+// pixels from either side of a frame drawn with non-default canvas state.
+function canReusePixels(ctx) {
+  return (
+    ctx.globalAlpha === 1 &&
+    ctx.globalCompositeOperation === "source-over" &&
+    (!ctx.filter || ctx.filter === "none") &&
+    !ctx.shadowBlur &&
+    !ctx.shadowOffsetX &&
+    !ctx.shadowOffsetY &&
+    ctx.getTransform?.().isIdentity
+  );
+}
+
 /** Reusable 32 × 8 display. Set .state; listen for bubbling `clock-button` events. */
 export class VirtualSugarClock extends HTMLElement {
   constructor() {
@@ -117,29 +131,50 @@ export class VirtualSugarClock extends HTMLElement {
   paint(frame, alpha) {
     const { width, height } = this.canvas;
     const ctx = this.ctx;
-    const last = this.lastPaint;
-    if (
+    const reusable = canReusePixels(ctx);
+    const last = reusable && this.lastPaint;
+    const previous =
       last &&
+      last.ctx === ctx &&
       last.alpha === alpha &&
       last.width === width &&
       last.height === height &&
       // reset() and even same-size canvas resizes reset fillStyle to black.
-      ctx.fillStyle === BACKGROUND &&
-      frame.every((color, i) => color === last.frame[i])
-    )
-      return;
+      ctx.fillStyle === BACKGROUND
+        ? last.frame
+        : null;
+    if (previous && frame.every((color, i) => color === previous[i])) return;
 
     const pitch = width / geometry.columns;
     const fill = pitch * geometry.pixelFillFraction;
     const inset = (pitch - fill) / 2;
+    // Integer cell boundaries and a pixel of padding keep antialiasing local.
+    const partial =
+      previous &&
+      Number.isInteger(pitch) &&
+      height === geometry.rows * pitch &&
+      inset >= 1;
+    this.lastPaint = null;
     ctx.fillStyle = BACKGROUND;
-    ctx.fillRect(0, 0, width, height);
+    if (partial) {
+      // Restore the opaque background before applying LED brightness, even
+      // for lit-to-lit changes. Otherwise the old color bleeds through.
+      for (let i = 0; i < frame.length; i++) {
+        if (frame[i] === previous[i]) continue;
+        const x = (i % geometry.columns) * pitch;
+        const y = Math.floor(i / geometry.columns) * pitch;
+        ctx.fillRect(x, y, pitch, pitch);
+      }
+    } else {
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.save();
     ctx.globalAlpha = alpha;
-    for (let i = 0; i < 256; i++) {
+    for (let i = 0; i < frame.length; i++) {
       const color = frame[i];
-      const x = (i % 32) * pitch + inset;
-      const y = Math.floor(i / 32) * pitch + inset;
+      if (partial && color === previous[i]) continue;
+      const x = (i % geometry.columns) * pitch + inset;
+      const y = Math.floor(i / geometry.columns) * pitch + inset;
       if (!color) {
         ctx.fillStyle = "#0b0e10";
         ctx.fillRect(x, y, fill, fill);
@@ -168,7 +203,8 @@ export class VirtualSugarClock extends HTMLElement {
       ctx.fill();
     }
     ctx.restore();
-    this.lastPaint = { frame, alpha, width, height };
+    if (reusable)
+      this.lastPaint = { ctx, frame: frame.slice(), alpha, width, height };
   }
 }
 customElements.define("virtual-sugar-clock", VirtualSugarClock);
