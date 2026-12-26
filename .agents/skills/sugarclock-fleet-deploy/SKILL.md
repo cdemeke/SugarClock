@@ -74,7 +74,8 @@ thread is **USB test clock**, installation
 IP addresses and USB paths are transient and must be rediscovered.
 
 Create a candidate deployment for the selected installation only. Read back the
-assignment. Prefer normal Fleet delivery. A user-requested immediate manual
+assignment (`rollout.target_installation_ids` in the `fleet_deploy_candidate`
+reply). Prefer normal Fleet delivery. A user-requested immediate manual
 install on the test clock may use the clock's supported install action, after
 verifying assignment; do not force public clocks or bypass their auto-update
 preferences or maintenance windows. Serial inspection can reset the device.

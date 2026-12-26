@@ -161,6 +161,7 @@ Agents can inspect fleet status, synchronize signed releases, and manage rollout
    python3 -m fleet.mcp_server --url https://fleet.sugarclock.com --profile prod
    ```
    By default this exposes read, release-sync, and candidate tools only. Pass `--read-only` to expose only inspection tools, or `--enable-stable` to also register fleet-wide stable rollout tools (which still require a `rollouts:stable` token scope on the server).
+   Rollout write tools reply with counts, outcomes, and the stage summary rather than one row per clock; use `fleet_list_rollouts` with `include_targets=true` for per-clock rows.
 5. **Try it against the local synthetic demo:**
    ```bash
    python3 -m fleet.demo --demo-token-file /tmp/sugarclock-demo.token
