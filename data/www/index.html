@@ -1827,7 +1827,83 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         document.getElementById('weather_enabled').addEventListener('change', updateWeatherKeyState);
         document.getElementById('weather_api_key').addEventListener('input', updateWeatherKeyState);
 
-        // Test Weather API
+        // Test Weather API and Test Connection
+        async function testRequest(url, {
+            method = 'GET', timeout, abortAfter, timeoutMessage = 'Network error', readError = 'Network error'
+        }) {
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const options = { method };
+            if (controller) options.signal = controller.signal;
+
+            // Only retry a slow read after fetch (including its body) actually rejects.
+            // Without working cancellation the hard deadline still frees the button.
+            const slowTimer = controller && abortAfter < timeout
+                ? setTimeout(() => controller.abort(), abortAfter) : null;
+            let timer;
+            const limit = new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                    reject(new Error(timeoutMessage));
+                    if (controller) controller.abort();
+                }, timeout);
+            });
+            async function read() {
+                const response = await fetch(url, options);
+                if (!response.ok && method === 'GET') throw new Error(readError);
+                const data = await response.json();
+                if (!response.ok) throw new Error((data && data.error) || readError);
+                return { status: response.status, data };
+            }
+            try {
+                return await Promise.race([read(), limit]);
+            } finally {
+                clearTimeout(timer);
+                clearTimeout(slowTimer);
+            }
+        }
+
+        async function runQueuedTest(url, timeoutMessage, readError) {
+            const start = Date.now();
+            const { status, data } = await testRequest(url, {
+                method: 'POST', timeout: 30000, timeoutMessage, readError
+            });
+            if (status !== 202) {
+                if (!data || typeof data.ok !== 'boolean') throw new Error(readError);
+                return data;
+            }
+            if (!data || data.queued !== true || !Number.isFinite(data.after_generation)) throw new Error(readError);
+
+            // Give slow LANs headroom. After one transport failure use the remaining
+            // budget, even if the retry finds the test still pending.
+            const abortAfter = Math.max(5000, 2 * (Date.now() - start));
+            const deadline = Date.now() + 60000;
+            let retried = false;
+            while (Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, Math.min(1000, deadline - Date.now())));
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                let result;
+                try {
+                    const response = await testRequest(url + '/result', {
+                        timeout: remaining, timeoutMessage, readError, abortAfter: retried ? remaining : abortAfter
+                    });
+                    result = response.data;
+                } catch (e) {
+                    if (retried || !['TypeError', 'AbortError', 'TimeoutError', 'NetworkError'].includes(e.name)) throw e;
+                    retried = true;
+                    continue;
+                }
+                if (Date.now() >= deadline) break;
+                if (!result || !Number.isFinite(result.generation) || typeof result.pending !== 'boolean') {
+                    throw new Error(readError);
+                }
+                if (!result.pending && result.generation > data.after_generation) {
+                    if (typeof result.ok !== 'boolean') throw new Error(readError);
+                    return result;
+                }
+            }
+            throw new Error(timeoutMessage);
+        }
+
         document.getElementById('test-weather-btn').addEventListener('click', async function() {
             const btn = this;
             const res = document.getElementById('test-weather-result');
@@ -1836,20 +1912,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             res.className = 'test-result';
             I18n.text(res, '', false);
             try {
-                const r = await fetch('/api/test/weather', { method: 'POST' });
-                let d = await r.json();
-                if (r.status === 202 && d.queued) {
-                    const generation = d.after_generation;
-                    const deadline = Date.now() + 60000;
-                    do {
-                        await new Promise(resolve => setTimeout(resolve, 1000));
-                        const result = await fetch('/api/test/weather/result');
-                        if (!result.ok) throw new Error('Could not read weather result');
-                        d = await result.json();
-                        if (!d.pending && d.generation > generation) break;
-                    } while (Date.now() < deadline);
-                    if (d.pending || !(d.generation > generation)) throw new Error('Weather test timed out');
-                }
+                const d = await runQueuedTest('/api/test/weather',
+                    'Weather test timed out', 'Could not read weather result');
                 if (d.ok) {
                     I18n.text(res, I18n.message("{0}° {1} (Humidity: {2}%)", [Math.round(d.temp), d.description, d.humidity]));
                     res.className = 'test-result test-success';
@@ -1874,26 +1938,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             res.className = 'test-result';
             I18n.text(res, '', false);
             try {
-                const r = await fetch('/api/test/glucose', { method: 'POST' });
-                let d = await r.json();
-                if (r.status === 202 && d.queued) {
-                    const generation = d.after_generation;
-                    const deadline = Date.now() + 60000;
-                    do {
-                        await new Promise(resolve => setTimeout(resolve, 1000));
-                        const result = await fetch('/api/test/glucose/result');
-                        if (!result.ok) throw new Error('Could not read connection result');
-                        d = await result.json();
-                        if (!d.pending && d.generation > generation) break;
-                    } while (Date.now() < deadline);
-                    if (d.pending || !(d.generation > generation)) throw new Error('Connection test timed out');
-                }
-                if (document.getElementById('data_source').value === '3') {
-                    const configResponse = await fetch('/api/config');
-                    const saved = await configResponse.json();
-                    librePeopleEmail = saved.libre_email || '';
-                    if (document.getElementById('libre_email').value.trim() === librePeopleEmail) updateLibrePeople(saved);
-                }
+                const d = await runQueuedTest('/api/test/glucose',
+                    'Connection test timed out', 'Could not read connection result');
                 if (d.ok) {
                     const useMmol = document.getElementById('use_mmol').value === '1';
                     if (useMmol && Number.isFinite(d.glucose)) {
@@ -1905,6 +1951,15 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 } else {
                     I18n.text(res, d.error || I18n.message("HTTP {0}", [d.http_code]));
                     res.className = 'test-result test-error';
+                }
+                if (document.getElementById('data_source').value === '3') {
+                    try {
+                        const { data: saved } = await testRequest('/api/config', { timeout: 5000 });
+                        librePeopleEmail = saved.libre_email || '';
+                        if (document.getElementById('libre_email').value.trim() === librePeopleEmail) updateLibrePeople(saved);
+                    } catch (e) {
+                        // Refreshing the people list is optional. Keep the test outcome visible.
+                    }
                 }
             } catch (e) {
                 I18n.text(res, e.message || 'Network error');

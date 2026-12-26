@@ -1,4 +1,5 @@
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -52,9 +53,16 @@ class ReviewRegressionTests(unittest.TestCase):
         routes=(ROOT/'src/web_server.cpp').read_text()
         for page in ['data/www/index.html','onboarding/TC001Setup/TC001Setup/Resources/WebUI/www/index.html']:
             ui=(ROOT/page).read_text()
-            for path in ['/api/test/glucose/result','/api/test/weather/result']:
-                self.assertIn("fetch('"+path+"')",ui)
-                self.assertIn('server.on("'+path+'", HTTP_GET',routes)
+            for path in ['/api/test/glucose','/api/test/weather']:
+                self.assertIn("runQueuedTest('"+path+"',",ui)
+                self.assertIn('server.on("'+path+'", HTTP_POST',routes)
+                self.assertIn('server.on("'+path+'/result", HTTP_GET',routes)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required for web behavior tests')
+    def test_web_test_requests(self):
+        result = subprocess.run(['node', '--test', 'tests/test_web_test_requests.cjs'],
+                                cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_forced_weather_fetch_is_queued_through_the_network_lease(self):
         source=(ROOT/'src/weather_client.cpp').read_text()
