@@ -38,7 +38,6 @@ SemaphoreHandle_t mutex;
 struct Guard { Guard(){xSemaphoreTake(mutex,portMAX_DELAY);} ~Guard(){xSemaphoreGive(mutex);} };
 scble::Receiver receiver;
 char response[scble::MaxMessage+1]={};
-char work[scble::MaxMessage+1]={};
 uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
 uint8_t lastHash[32]={};
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
@@ -69,7 +68,13 @@ bool allowed(NimBLEConnInfo& c) {
  return secure && connection==c.getConnHandle() && peerAuthorized(c);
 }
 void disconnect() { uint16_t c=connection;if(server && c!=BLE_HS_CONN_HANDLE_NONE) server->disconnect(c); }
-void clearMailbox() { receiver.reset();memset(response,0,sizeof(response));responseID=responseLen=responseOffset=lastID=0;queued=false;responsePending=false; }
+// Both helpers run under Guard. Only the loop may release an active request,
+// even if the phone disconnects and a new session starts during execution.
+void finishWork() { receiver.reset();working=false; }
+void clearMailbox() {
+ if(!working) receiver.reset();
+ memset(response,0,sizeof(response));responseID=responseLen=responseOffset=lastID=0;queued=false;responsePending=false;
+}
 void rejectPeer(NimBLEConnInfo& c,const char* reason) {
  Serial.printf("[BLE] Rejecting handle=%u reason=%s\n",unsigned(c.getConnHandle()),reason);
  if(server) server->disconnect(c.getConnHandle());
@@ -382,21 +387,21 @@ void ble_loop() {
   if(!ota_is_busy() && !NimBLEDevice::getAdvertising()->isAdvertising()) NimBLEDevice::startAdvertising();
  }
  if(ota_is_busy()) NimBLEDevice::stopAdvertising();
- // Copy bounded work while locked, then release before configuration or network queues.
- { Guard g;if(!queued || working) return;working=true;queued=false;workID=receiver.id;workLen=receiver.total;workEpoch=sessionEpoch;
-   memcpy(work,receiver.bytes,receiver.total+1);receiver.reset(); }
- uint8_t hash[32];mbedtls_sha256_ret(reinterpret_cast<const unsigned char*>(work),workLen,hash,0);
- { Guard g;if(workID<=lastID) { working=false;memset(work,0,sizeof(work));if(workID!=lastID || memcmp(hash,lastHash,32)!=0) disconnect();else responseOffset=0;return; } }
+ // onWrite refuses new commands while working. Borrow the completed bytes
+ // without holding the mailbox lock across parsing or execution.
+ { Guard g;if(!queued || working) return;working=true;queued=false;workID=receiver.id;workLen=receiver.total;workEpoch=sessionEpoch; }
+ const uint8_t* work=receiver.bytes;
+ uint8_t hash[32];mbedtls_sha256_ret(work,workLen,hash,0);
+ { Guard g;if(workID<=lastID) { finishWork();if(workID!=lastID || memcmp(hash,lastHash,32)!=0) disconnect();else responseOffset=0;return; } }
  JsonDocument in,out;
  auto err=deserializeJson(in,work,workLen,DeserializationOption::NestingLimit(6));
  if(err || memchr(work,0,workLen)) {out["v"]=1;out["id"]=workID;out["error"]="invalid_json";}
  else execute(in,out);
  if(!out["error"].isNull()) out["state"]="failed";
- { Guard g;if(workEpoch!=sessionEpoch) {working=false;memset(work,0,sizeof(work));return;}
+ { Guard g;if(workEpoch!=sessionEpoch) {finishWork();return;}
    responseOffset=0;responseID=lastID=workID;memcpy(lastHash,hash,32);
    if(measureJson(out)>scble::MaxMessage) {out.clear();out["v"]=1;out["id"]=workID;out["state"]="failed";out["error"]="response_too_large";}
-   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;working=false;lastActivity=millis(); }
- memset(work,0,sizeof(work));
+   responseLen=serializeJson(out,response,sizeof(response));responsePending=true;finishWork();lastActivity=millis(); }
 }
 void ble_render() {
  if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
