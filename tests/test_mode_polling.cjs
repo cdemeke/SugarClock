@@ -13,14 +13,20 @@ const stall = signal => new Promise((_, reject) => {
 
 function boot(status, { tab = 'display', hidden = false, legacy = false } = {}) {
   const calls = [], nodes = {}, weather = [], timers = new Map();
-  let now = 0, tick, interval;
+  let now = 0, tick, interval, visibilityChanged;
   const ctx = vm.createContext({
     activeTab: tab, weatherHasData: true, AbortController: legacy ? undefined : AbortController,
-    document: { hidden, getElementById: id => nodes[id] ??= { addEventListener() {} } },
+    document: {
+      hidden, getElementById: id => nodes[id] ??= { addEventListener() {} },
+      addEventListener(event, fn) {
+        assert.equal(event, 'visibilitychange');
+        visibilityChanged = fn;
+      },
+    },
     I18n: { text: (node, text) => { node.textContent = text; } },
     showToast: msg => { ctx.toast = msg; },
     updateWeatherKeyState: () => weather.push(ctx.weatherHasData),
-    setInterval(fn, ms) { tick = fn; interval = ms; },
+    setInterval(fn, ms) { assert.equal(tick, undefined); tick = fn; interval = ms; },
     setTimeout(fn, ms) { timers.set(fn, now + ms); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     fetch(url, options = {}) {
@@ -42,7 +48,11 @@ function boot(status, { tab = 'display', hidden = false, legacy = false } = {}) 
       await flush();
     }
   }
-  return { ctx, calls, nodes, weather, timers, advance };
+  function hide(value) {
+    ctx.document.hidden = value;
+    visibilityChanged();
+  }
+  return { ctx, calls, nodes, weather, timers, advance, hide };
 }
 
 test('initial read is forced, then only visible Display and Weather poll', async () => {
@@ -147,5 +157,175 @@ test('slow status cannot undo navigation or a lock response, even without abort 
       if (!locked) await advance(3000);
     }
     assert.deepEqual(weather, [false, false]);
+  }
+});
+
+const lockedStatus = { state: 'GLUCOSE', glucose_display_locked: true, weather_temp: 0 };
+
+test('only visible Display and Weather resume immediately, including the lock and weather warning', async () => {
+  for (const tab of ['display', 'weather', 'glucose', 'time', 'connection', 'ambient', 'integrations', 'danger']) {
+    let state = { state: 'TIME' };
+    const { calls, nodes, weather, advance, hide } = boot(() => reply(state), { tab });
+    await advance(100);
+    hide(true);
+    state = lockedStatus;
+    await advance(60000);
+    assert.equal(calls.length, 1);
+    hide(false);
+    await flush();
+    const applies = tab === 'display' || tab === 'weather';
+    assert.equal(calls.length, applies ? 2 : 1, tab);
+    assert.equal(nodes['current-mode'].textContent, applies ? 'Blood sugar (locked)' : 'TIME');
+    for (const direction of ['prev', 'next']) assert.equal(nodes['display-' + direction + '-btn'].disabled, applies);
+    assert.deepEqual(weather, applies ? [false, true] : [false]);
+  }
+});
+
+test('a dropped resume read still retries on the original three-second tick', async () => {
+  let reads = 0;
+  const { hide, advance, nodes, calls } = boot(() => {
+    if (++reads === 2) return Promise.reject(Error('drop'));
+    return reply(reads === 1 ? { state: 'TIME' } : lockedStatus);
+  });
+  await advance(100);
+  hide(true);
+  await advance(11800);
+  hide(false);
+  await advance(99);
+  assert.equal(calls.length, 2);
+  assert.equal(nodes['current-mode'].textContent, 'TIME');
+  await advance(1);
+  assert.equal(calls.length, 3);
+  assert.equal(nodes['display-next-btn'].disabled, true);
+});
+
+test('pre-hide headers or body cannot publish stale data or release a slow replacement', async () => {
+  for (const legacy of [false, true]) {
+    for (const body of [false, true]) {
+      let completeOld, completeNew;
+      const old = new Promise(resolve => { completeOld = resolve; });
+      const fresh = new Promise(resolve => { completeNew = resolve; });
+      let first = true;
+      const { hide, advance, calls, nodes, weather, ctx } = boot(() => {
+        if (!first) return fresh;
+        first = false;
+        return body ? { ok: true, json: () => old } : old;
+      }, { legacy });
+      await advance(100);
+      hide(true);
+      if (!legacy) assert(calls[0].signal.aborted);
+      hide(false);
+      assert.equal(calls.length, 2);
+      const stale = { state: 'WEATHER' };
+      completeOld(body ? stale : reply(stale));
+      await advance(3000);
+      ctx.updateCurrentMode();
+      assert.equal(calls.length, 2);
+      assert.deepEqual(weather, []);
+      completeNew(reply(lockedStatus));
+      await flush();
+      assert.equal(nodes['display-prev-btn'].disabled, true);
+      assert.deepEqual(weather, [true]);
+    }
+  }
+});
+
+test('a hidden startup read cannot overwrite a fresh lock even when abort is ignored', async () => {
+  let finish;
+  const { hide, advance, nodes, weather } = boot(() => finish ? reply(lockedStatus)
+    : new Promise(resolve => { finish = resolve; }), { hidden: true });
+  await advance(50);
+  hide(false);
+  await flush();
+  assert.equal(nodes['display-next-btn'].disabled, true);
+  finish(reply({ state: 'TIME' }));
+  await flush();
+  assert.equal(nodes['current-mode'].textContent, 'Blood sugar (locked)');
+  assert.deepEqual(weather, [true]);
+});
+
+test('rapid returns coalesce, and hiding or leaving the tab cancels delayed work', async () => {
+  for (const end of ['visible', 'hidden', 'other', 'tab entry']) {
+    const { hide, advance, calls, ctx } = boot(() => reply({ state: 'TIME' }));
+    await advance(100);
+    for (let i = 0; i < 100; i++) {
+      hide(true);
+      hide(false);
+      await advance(5);
+    }
+    assert.equal(calls.length, 2);
+    if (end === 'hidden') hide(true);
+    if (end === 'other') ctx.activeTab = 'glucose';
+    if (end === 'tab entry') await ctx.updateCurrentMode();
+    await advance(500);
+    assert.equal(calls.length, end === 'visible' || end === 'tab entry' ? 3 : 2);
+  }
+});
+
+test('repeated resumes with abort-resistant stalls cannot accumulate unlimited reads', async () => {
+  const { hide, advance, calls, timers } = boot(() => new Promise(() => {}));
+  for (let i = 0; i < 60; i++) {
+    hide(true);
+    hide(false);
+    await advance(1000);
+  }
+  assert.equal(calls.length, 2);
+  assert(calls.every(call => call.signal.aborted));
+  assert.equal(timers.size, 0);
+});
+
+test('navigation wins over resumed status and an older, aborted body', async () => {
+  for (const locked of [false, true]) {
+    const bodies = [];
+    const { ctx, nodes, weather, hide, advance } = boot(() => ({
+      ok: true, json: () => new Promise(resolve => bodies.push(resolve)),
+    }));
+    await advance(100);
+    hide(true);
+    hide(false);
+    await flush();
+    ctx.navigation = reply({ mode: 'TIME', locked, error: 'Locked' }, !locked);
+    await ctx.displayControl(locked ? 'prev' : 'next');
+    bodies[1]({ state: 'WEATHER', glucose_display_locked: !locked, weather_temp: 0 });
+    await flush();
+    bodies[0]({ state: 'STALE', glucose_display_locked: !locked });
+    await flush();
+    assert.equal(nodes['current-mode'].textContent, locked ? 'Blood sugar (locked)' : 'TIME');
+    assert.equal(nodes['display-next-btn'].disabled, locked);
+    assert.deepEqual(weather, [true]);
+  }
+});
+
+test('30 resume phases show the new lock in one round trip and retain the polling cadence', async () => {
+  for (const [lag, expectedReads] of [[30, 61], [100, 60], [150, 59]]) {
+    let current;
+    const { hide, advance, calls, nodes, ctx } = boot(() => {
+      if (!current) return reply({ state: 'TIME' });
+      const snapshot = current;
+      return new Promise(resolve => ctx.setTimeout(() => resolve(reply(snapshot)), lag));
+    });
+    let now = 0;
+    async function until(time) {
+      await advance(time - now);
+      now = time;
+    }
+    await until(200);
+    for (let i = 0; i < 30; i++) {
+      hide(true);
+      const locked = i % 2 === 0;
+      current = locked ? lockedStatus : { state: 'TIME' };
+      const cycle = (i + 1) * 9000;
+      const resume = cycle + 50 + i * 100;
+      await until(resume);
+      hide(false);
+      await until(resume + lag - 1);
+      assert.equal(nodes['display-next-btn'].disabled, !locked);
+      await until(resume + lag);
+      assert.equal(nodes['current-mode'].textContent, locked ? 'Blood sugar (locked)' : 'TIME');
+      assert.equal(nodes['display-next-btn'].disabled, locked);
+      assert.equal(nodes['display-prev-btn'].disabled, locked);
+      await until(cycle + 3150);
+    }
+    assert.equal(calls.length, expectedReads);
   }
 });

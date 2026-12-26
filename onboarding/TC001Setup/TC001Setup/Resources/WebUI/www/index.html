@@ -1934,28 +1934,63 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         document.getElementById('display-next-btn').addEventListener('click', () => displayControl('next'));
 
         // Periodically update current mode display
-        async function updateCurrentMode(force) {
+        async function updateCurrentMode(force, resumed = false) {
             if (!force && typeof activeTab !== 'undefined' && (document.hidden || (activeTab !== 'display' && activeTab !== 'weather'))) return;
-            if (modeRequest) return;
+            // Allow one replacement if a pre-hide fetch ignores abort. Never
+            // accumulate more abandoned reads, even without AbortController.
+            if (modeRequest || pendingModeReads >= 2) return;
+            // Coalesce rapid returns without moving the regular retry tick.
+            // A poll or tab-entry read also satisfies a queued refresh.
+            if (resumed && resumeCooldown) {
+                resumeQueued = true;
+                return;
+            }
+            resumeQueued = false;
+            if (resumed) {
+                resumeCooldown = true;
+                setTimeout(() => {
+                    resumeCooldown = false;
+                    if (resumeQueued) updateCurrentMode(false, true);
+                }, 1000);
+            }
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timeout = controller && setTimeout(() => controller.abort(), 5000);
-            modeRequest = { displayChanged: false };
+            const request = { controller, timeout, displayChanged: false, startedHidden: document.hidden };
+            modeRequest = request;
+            pendingModeReads++;
             try {
                 const r = await fetch('/api/status', controller ? { signal: controller.signal } : {});
+                if (request !== modeRequest || !r.ok) return;
                 const d = await r.json();
-                if (!r.ok || (controller && controller.signal.aborted) || typeof d.state !== 'string') return;
-                if (!modeRequest.displayChanged) updateDisplayControls(d.state, d.glucose_display_locked);
+                if (request !== modeRequest || (controller && controller.signal.aborted) || typeof d.state !== 'string') return;
+                if (!request.displayChanged) updateDisplayControls(d.state, d.glucose_display_locked);
                 weatherHasData = d.weather_temp !== undefined;
                 updateWeatherKeyState();
             } catch (e) {
                 // Keep the last good state until the next visible poll.
             } finally {
-                if (controller) clearTimeout(timeout);
-                modeRequest = null;
+                pendingModeReads--;
+                if (request === modeRequest) {
+                    if (controller) clearTimeout(timeout);
+                    modeRequest = null;
+                }
             }
         }
         let modeRequest = null;
+        let pendingModeReads = 0;
+        let resumeCooldown = false;
+        let resumeQueued = false;
         setInterval(updateCurrentMode, 3000);
+        document.addEventListener('visibilitychange', () => {
+            resumeQueued = false;
+            if (modeRequest && (document.hidden || modeRequest.startedHidden)) {
+                const { controller, timeout } = modeRequest;
+                modeRequest = null;
+                clearTimeout(timeout);
+                if (controller) controller.abort();
+            }
+            if (!document.hidden) updateCurrentMode(false, true);
+        });
         updateCurrentMode(true);
 
         // Mock weather animation trigger
