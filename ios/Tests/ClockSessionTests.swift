@@ -1646,6 +1646,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
     @MainActor private final class DelayedProbes:LocalHTTP {
         let server:FakeClockServer
         var slow=true
+        var responsiveHosts:Set<String> = ["192.0.2.1"]
         var started=[String]()
         var cancelled=0
         init(_ server:FakeClockServer) {self.server=server}
@@ -1653,12 +1654,31 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             let host=request.url!.host!
             started.append(host)
             if slow {
-                // Let the first clock respond while its neighbours are still waiting.
-                do {try await Task.sleep(nanoseconds:host=="192.0.2.1" ? 10_000_000:500_000_000)}
+                do {try await Task.sleep(nanoseconds:responsiveHosts.contains(host) ? 10_000_000:2_000_000_000)}
                 catch {cancelled+=1;throw error}
             }
             return try await server.send(request)
         }
+    }
+    func testWiFiRecoverySkipsWrongClockBeforeLateMatch() async {
+        let server=FakeClockServer(["192.0.2.1":.init(mac:"88:57:21:17:79:0C"),
+                                    "192.0.2.65":.init(mac:FakeClockServer.officeMAC)])
+        let probes=DelayedProbes(server)
+        // The wrong clock must complete both reads before the target can be scheduled.
+        probes.responsiveHosts.insert("192.0.2.65")
+        let (model,radio,_,id)=fixture(server:server,hosts:(1...65).map {"192.0.2.\($0)"},probeHTTP:probes,minimumSweepInterval:30)
+        radio.isPoweredOn=false
+        let opening=Task {await model.connect(id)}
+        await settle {model.sessionReady}
+        XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.65"))
+        XCTAssertEqual(model.hello["device_id"] as? String,office)
+        XCTAssertEqual(server.requests.filter {$0.hasPrefix("GET 192.0.2.1/")},
+                       ["GET 192.0.2.1/api/status","GET 192.0.2.1/api/debug"])
+        let slowRequests=probes.started.filter {!probes.responsiveHosts.contains($0)}
+        XCTAssertFalse(slowRequests.isEmpty)
+        XCTAssertEqual(probes.cancelled,slowRequests.count)
+        model.suspend()
+        await opening.value
     }
     func testWiFiRecoveryCancelsOutstandingProbesAndCanResumeForAnotherSavedClock() async throws {
         let kitchenMAC="88:57:21:17:79:0C"
@@ -1732,7 +1752,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         let server=officeServer()
         let debug="GET 192.168.1.81/api/debug"
         server.replace(after:debug,with:.init(mac:"88:57:21:17:79:0C"))
-        let (model,radio,_,id)=fixture(server:server,minimumSweepInterval:30)
+        let (model,radio,defaults,id)=fixture(server:server,minimumSweepInterval:30)
         radio.isPoweredOn=false
         let opening=Task {await model.connect(id)}
         await settle {server.requests.filter {$0==debug}.count>=2}
@@ -1740,6 +1760,40 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         await opening.value
         XCTAssertFalse(server.requests.contains("GET 192.168.1.81/api/config"))
         XCTAssertTrue(model.hello.isEmpty)
+        XCTAssertNil(model.clocks.first?.host)
+        XCTAssertNil(model.selected?.host)
+        XCTAssertNil(defaults.data(forKey:"clocks.v1"))
+    }
+    func testWiFiRecoveryRetriesDroppedGreetingWithoutSavingOrRescanning() async {
+        let server=officeServer(),probes=officeServer()
+        server.offline=true
+        let saved=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.168.1.50")
+        let (model,radio,_,id)=fixture(server:server,clock:saved,probeHTTP:probes,minimumSweepInterval:30)
+        radio.isPoweredOn=false
+        let opening=Task {await model.connect(id)}
+        await settle {server.requests.filter {$0=="GET 192.168.1.81/api/debug"}.count>=2}
+        XCTAssertEqual(model.clocks.first?.host,saved.host)
+        XCTAssertFalse(model.sessionReady)
+        server.offline=false
+        await settle {model.sessionReady}
+        XCTAssertEqual(model.clocks.first?.host,"192.168.1.81")
+        XCTAssertEqual(probes.requests.filter {$0=="GET 192.168.1.81/api/debug"}.count,1)
+        model.suspend()
+        await opening.value
+    }
+    func testCancelledAvailabilityDoesNotSaveAnIncompleteDiscovery() async {
+        let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC)])
+        let probes=DelayedProbes(server)
+        let (model,_,_,_)=fixture(server:server,hosts:(1...65).map {"192.0.2.\($0)"},probeHTTP:probes,minimumSweepInterval:30)
+        model.selected=nil
+        let refresh=Task {await model.refreshAvailability()}
+        // Only the office clock can free a slot for probe 65.
+        await settle {probes.started.contains("192.0.2.65")}
+        refresh.cancel()
+        await refresh.value
+        XCTAssertNil(model.clocks.first?.host)
+        XCTAssertTrue(model.localNetwork?.candidates.isEmpty == true)
+        XCTAssertEqual(model.availability[office],.checking)
     }
     func testCancellingWiFiRecoveryDrainsProbesWithoutPublishingOrConnecting() async throws {
         let server=officeServer(),probes=DelayedProbes(server)
