@@ -1,4 +1,5 @@
 #include "ble_manager.h"
+#include "http_client.h"
 #include "weather_client.h"
 #include "config_manager.h"
 #include "wifi_manager.h"
@@ -7,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <atomic>
+#include <math.h>
 
 // Only a completed snapshot is exposed to renderers and web handlers. The
 // HTTPS worker owns its result until the main loop publishes it.
@@ -20,13 +22,24 @@ static std::atomic<bool> fetch_running{false},fetch_complete{false};
 static WeatherSnapshot worker_result;
 static AppConfig worker_config;
 static bool worker_ok=false,worker_holds_network=false;
+// Settings are saved on other tasks. Numbering each change means one made during
+// a request is never mistaken for the change that request already covers.
+static std::atomic<unsigned> refresh_wanted{0},city_version{0}; // 0: no refresh
+static std::atomic<unsigned long> settings_changed_ms{0};
+static unsigned refresh_done=0,worker_city=0;
+static unsigned long last_refresh_ms=0;
 
 WeatherSnapshot weather_snapshot() {
     portENTER_CRITICAL(&weather_mux);auto snapshot=published;portEXIT_CRITICAL(&weather_mux);
     return snapshot;
 }
-static void publish_weather(const WeatherSnapshot& result) {
-    portENTER_CRITICAL(&weather_mux);published=result;portEXIT_CRITICAL(&weather_mux);
+// False, changing nothing, if the city changed after the request started.
+static bool publish_weather(const WeatherSnapshot& result) {
+    portENTER_CRITICAL(&weather_mux);
+    const bool current=worker_city==city_version;
+    if(current) published=result;
+    portEXIT_CRITICAL(&weather_mux);
+    return current;
 }
 
 // Detect whether the location string looks like a zip/postal code.
@@ -156,6 +169,7 @@ static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
         }
 
         current_weather.temp = doc["main"]["temp"] | 0.0f;
+        current_weather.use_f = cfg.weather_use_f;
         current_weather.humidity = doc["main"]["humidity"] | 0;
 
         const char* desc = doc["weather"][0]["main"] | "Unknown";
@@ -207,15 +221,48 @@ static void weather_worker(void*) {
 }
 
 void weather_init() {
+    refresh_wanted=0;last_refresh_ms=0;worker_city=city_version;
     publish_weather(WeatherSnapshot{});
     last_poll_ms=0;force_requested=false;force_inflight=false;
 }
 
+void weather_settings_changed(bool new_city,bool fetch) {
+    static unsigned version=0; // Callers hold the configuration lock.
+    portENTER_CRITICAL(&weather_mux);
+    if(new_city) {
+        ++city_version;
+        auto& reading=published.reading;
+        reading.temp=NAN;reading.humidity=0;reading.condition_id=0;reading.description[0]='\0';
+    }
+    portEXIT_CRITICAL(&weather_mux);
+    settings_changed_ms=millis();
+    refresh_wanted=fetch ? ++version : 0;
+}
+
+// Wait 2 s for further edits, which also lets a new glucose source go first, and
+// 30 s between refreshes. Starting would drop a connected phone, so wait for it
+// to leave or for a glucose request to pause Bluetooth anyway.
+static bool refresh_may_start() {
+    const unsigned long changed=settings_changed_ms,now=millis();
+    return now-changed>=2000UL && (!last_refresh_ms || now-last_refresh_ms>=30000UL) &&
+        !weather_paused && wifi_is_connected() && !ble_network_is_busy() && !ble_is_connected() &&
+        !http_request_due_within(20000);
+}
+
 void weather_loop() {
     if(fetch_running) return;
+    // Read before the settings, so a change in between counts as a later one.
+    const unsigned refresh=refresh_wanted,city=city_version;
+    // Make the regular poll due now, so a refresh gets the same checks and, if it
+    // fails, the same schedule.
+    if(refresh && refresh!=refresh_done && refresh_may_start()) {
+        last_poll_ms=0;last_refresh_ms=millis();
+    }
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
-        publish_weather(worker_result);force_inflight=false;
+        // Repeat a web test whose city changed while it ran.
+        if(!publish_weather(worker_result) && force_inflight) force_requested=true;
+        force_inflight=false;
     }
     if (weather_paused) return;
     const AppConfig cfg=config_snapshot();
@@ -231,6 +278,7 @@ void weather_loop() {
     worker_config=cfg;worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
+    refresh_done=refresh;worker_city=city;
     if(xTaskCreate(weather_worker,"weather_https",12288,nullptr,1,nullptr)!=pdPASS) {
         if(needs_network) ble_release_network();
         fetch_running=false;
@@ -260,9 +308,11 @@ void weather_set_pre_fetch_callback(WeatherPreFetchCallback cb) {
 
 void weather_set_mock(float temp, const char* desc, int condition_id) {
     const char* label = desc ? desc : "";
+    const bool use_f = config_get().weather_use_f;
     portENTER_CRITICAL(&weather_mux);
     auto& current_weather=published.reading;
     current_weather.temp = temp;
+    current_weather.use_f = use_f;
     strncpy(current_weather.description, label, sizeof(current_weather.description) - 1);
     current_weather.description[sizeof(current_weather.description) - 1] = '\0';
     current_weather.condition_id = condition_id;

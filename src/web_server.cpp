@@ -112,7 +112,7 @@ static void handle_status(AsyncWebServerRequest* request) {
     // Weather
     if (weather_has_data()) {
         const WeatherReading& wx = weather_get_reading();
-        doc["weather_temp"] = wx.temp;
+        doc["weather_temp"] = weather_temperature(wx, cfg.weather_use_f);
         doc["weather_desc"] = wx.description;
         doc["weather_humidity"] = wx.humidity;
     }
@@ -605,7 +605,7 @@ static void handle_test_weather_result(AsyncWebServerRequest* request) {
 
     if (ok) {
         const WeatherReading& wx = snapshot.reading;
-        doc["temp"] = wx.temp;
+        doc["temp"] = weather_temperature(wx, config_get().weather_use_f);
         doc["description"] = wx.description;
         doc["humidity"] = wx.humidity;
     } else {

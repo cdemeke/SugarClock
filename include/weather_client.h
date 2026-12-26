@@ -8,7 +8,14 @@ struct WeatherReading {
     int condition_id;
     unsigned long received_at_ms;
     bool valid;
+    bool use_f = false;         // unit of temp, as set when it was fetched
 };
+
+// The temperature in the unit wanted now, whichever unit it was fetched in.
+inline float weather_temperature(const WeatherReading& reading, bool use_f) {
+    if (reading.use_f == use_f) return reading.temp;
+    return use_f ? reading.temp * 9.0f / 5.0f + 32.0f : (reading.temp - 32.0f) * 5.0f / 9.0f;
+}
 
 // Coherent data/diagnostic snapshot, copied under the publication lock.
 struct WeatherSnapshot {
@@ -27,7 +34,12 @@ void weather_init();
 // Non-blocking polling loop
 void weather_loop();
 
-// Get the latest weather reading
+// Call after saving a changed city, key or on/off switch. A new city blanks the
+// old city's weather at once; fetch asks for one request as soon as is polite.
+void weather_settings_changed(bool new_city, bool fetch);
+
+// Get the latest weather reading. Its temperature is NAN while a new city waits
+// for its first result. Read it through weather_temperature().
 WeatherReading weather_get_reading();
 
 // Check if weather data has been received

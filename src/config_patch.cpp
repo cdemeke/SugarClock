@@ -188,3 +188,8 @@ bool config_source_changed(const AppConfig& a,const AppConfig& b) {
   strcmp(a.libre_email,b.libre_email) || strcmp(a.libre_password,b.libre_password) || strcmp(a.libre_patient_id,b.libre_patient_id) ||
   strcmp(a.server_url,b.server_url) || strcmp(a.auth_token,b.auth_token);
 }
+// Changes that need a new weather request. Readings are converted between units.
+bool config_weather_changed(const AppConfig& a,const AppConfig& b) {
+ return a.weather_enabled!=b.weather_enabled || strcmp(a.weather_city,b.weather_city) ||
+  strcmp(a.weather_api_key,b.weather_api_key);
+}
