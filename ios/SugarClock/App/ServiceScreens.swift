@@ -6,20 +6,11 @@ private extension ClockModel {
     func draftBool(_ key: String, fallback: Bool = false) -> Bool {
         settingsDraft.booleans[key] ?? (settings[key] as? Bool ?? fallback)
     }
-    func draftInt(_ key: String, fallback: Int) -> Int {
-        if let s = settingsDraft.text[key], let n = Double(s.replacingOccurrences(of: ",", with: ".")) {
-            return Int(n.rounded())
-        }
-        return settings[key] as? Int ?? fallback
-    }
     func draftText(_ key: String, fallback: String = "") -> String {
         settingsDraft.text[key] ?? (settings[key] as? String ?? fallback)
     }
     func updateDraftBool(_ value: Bool, key: String) {
         var d = settingsDraft; d.setBool(value, key: key); setDraft(d)
-    }
-    func updateDraftInt(_ value: Int, key: String) {
-        var d = settingsDraft; d.setText(String(value), key: key); setDraft(d)
     }
     func updateDraftText(_ value: String, key: String) {
         var d = settingsDraft; d.setText(value, key: key); setDraft(d)
@@ -1304,10 +1295,10 @@ struct CountdownSettingsView: View {
 struct DisplaySettingsView: View {
     @EnvironmentObject var model: ClockModel
 
-    private var rawBrightness: Int { model.draftInt("brightness", fallback: 100) }
-    private var brightnessPct: Int {
-        max(5, min(100, Int((Double(rawBrightness) / 255.0 * 100.0).rounded())))
-    }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var brightness = BrightnessSliderEdit()
+
+    private var brightnessPct: Int { brightness.percent(in: model) }
     private var autoBright: Bool { model.draftBool("auto_brightness", fallback: true) }
     private var rotate: Bool { model.draftBool("auto_cycle_enabled", fallback: true) }
     private var rotateSec: Int { model.draftInt("auto_cycle_sec", fallback: 10) }
@@ -1336,17 +1327,21 @@ struct DisplaySettingsView: View {
                             Image(systemName: "sun.min")
                                 .font(.system(size: 15))
                                 .foregroundStyle(SugarTheme.secondary)
+                            let session = model.draftSessionID
                             Slider(
                                 value: Binding(
                                     get: { Double(brightnessPct) },
-                                    set: { pct in
-                                        let raw = max(1, min(255, Int((pct / 100.0 * 255.0).rounded())))
-                                        model.updateDraftInt(raw, key: "brightness")
-                                    }
+                                    set: { brightness.set($0, session: session, model: model) }
                                 ),
                                 in: 5...100,
-                                step: 1
+                                step: 1,
+                                onEditingChanged: { brightness.editingChanged($0, session: session, model: model) }
                             )
+                            .onChange(of: scenePhase) { _, phase in
+                                if phase != .active { brightness.finish(session: session, model: model) }
+                            }
+                            .onDisappear { brightness.finish(session: session, model: model) }
+                            .id(session)
                             .tint(SugarTheme.accent)
                             .disabled(!model.canEditSettingsDraft)
                             Image(systemName: "sun.max")

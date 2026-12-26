@@ -150,3 +150,69 @@ struct SettingsCategory:Identifiable {
             ("Countdown",["countdown_enabled","countdown_name","countdown_target"])])
     ]
 }
+
+extension ClockModel {
+    func draftInt(_ key: String, fallback: Int) -> Int {
+        if let s = settingsDraft.text[key], let n = Double(s.replacingOccurrences(of: ",", with: ".")) {
+            return Int(n.rounded())
+        }
+        return settings[key] as? Int ?? fallback
+    }
+    func updateDraftInt(_ value: Int, key: String) {
+        var d = settingsDraft; d.setText(String(value), key: key); setDraft(d)
+    }
+}
+
+/// Only the displayed percentage is transient. Never hold a copy of the draft
+/// across a drag, since other fields can change before the user lifts a finger.
+@MainActor struct BrightnessSliderEdit {
+    private var drag: (session: UUID, percent: Int?)?
+
+    func percent(in model: ClockModel) -> Int {
+        if let drag, drag.session == model.draftSessionID, let percent = drag.percent {
+            return percent
+        }
+        let raw = model.draftInt("brightness", fallback: 100)
+        return max(5, min(100, Int((Double(raw) / 255.0 * 100.0).rounded())))
+    }
+
+    mutating func editingChanged(_ editing: Bool, session: UUID, model: ClockModel) {
+        if editing {
+            guard session == model.draftSessionID, model.canEditSettingsDraft else { return }
+            if drag?.session != session { drag = (session, nil) }
+        } else {
+            finish(session: session, model: model)
+        }
+    }
+
+    mutating func set(_ value: Double, session: UUID, model: ClockModel) {
+        guard session == model.draftSessionID, model.canEditSettingsDraft else { return }
+        let percent = Int(max(5, min(100, value)).rounded())
+        if drag?.session == session {
+            drag?.percent = percent
+        } else {
+            // Accessibility adjustments can arrive without a drag.
+            commit(percent, model: model)
+        }
+    }
+
+    mutating func finish(session: UUID, model: ClockModel) {
+        guard let current = drag, current.session == session else { return }
+        drag = nil
+        guard session == model.draftSessionID, let percent = current.percent else { return }
+        commit(percent, model: model)
+    }
+
+    private func commit(_ percent: Int, model: ClockModel) {
+        guard model.canEditSettingsDraft,
+              model.fields.contains(where: { $0["key"] as? String == "brightness" }) else { return }
+        // Several raw values display as the same percentage. Returning to it
+        // should preserve the exact value, including on a failed save retry.
+        if percent == self.percent(in: model) {
+            if !model.draftStorageMessage.isEmpty { model.setDraft(model.settingsDraft) }
+            return
+        }
+        let raw = Int((Double(percent) / 100.0 * 255.0).rounded())
+        model.updateDraftInt(raw, key: "brightness")
+    }
+}

@@ -1326,6 +1326,155 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
     }
 }
 
+extension ClockSessionTests {
+    func testBrightnessDragPreviewsLocallyAndCommitsToLatestDraftOnce() async throws {
+        let store = FailingLocalSettingsStore()
+        let (model, radio, _, id) = fixture(store: store)
+        radio.storedSettings["brightness"] = 13
+        radio.extraSchemaFields = [["key": "auto_brightness", "type": "bool"]]
+        await model.connect(id)
+        defer { model.suspend() }
+        var slider = BrightnessSliderEdit()
+        let session = model.draftSessionID
+        let before = store.saveCount
+        var notifications = 0
+        let subscription = model.objectWillChange.sink { notifications += 1 }
+        defer { subscription.cancel() }
+
+        slider.editingChanged(true, session: session, model: model)
+        for percent in 6...100 {
+            slider.set(Double(percent), session: session, model: model)
+            XCTAssertEqual(slider.percent(in: model), percent)
+        }
+        XCTAssertEqual(notifications, 0)
+        XCTAssertEqual(store.saveCount, before)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "13")
+        var draft = model.settingsDraft
+        draft.setBool(true, key: "auto_brightness")
+        model.setDraft(draft)
+        slider.editingChanged(false, session: session, model: model)
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(store.saveCount, before + 2) // Toggle and final brightness.
+        let saved = try XCTUnwrap(store.load(clockID: "clock-a"))
+        XCTAssertEqual(saved.draft, model.settingsDraft)
+        XCTAssertEqual(saved.draft.changed, ["brightness", "auto_brightness"])
+        XCTAssertEqual(saved.draft.text["brightness"], "255")
+        XCTAssertFalse(radio.operations.contains("settings.patch"))
+    }
+
+    func testBrightnessDirectAdjustmentsBoundariesAndEmptyDrag() async {
+        let store = FailingLocalSettingsStore()
+        let (model, radio, _, id) = fixture(store: store)
+        radio.storedSettings["brightness"] = 1
+        await model.connect(id)
+        defer { model.suspend() }
+        var slider = BrightnessSliderEdit()
+        let session = model.draftSessionID
+        let before = store.saveCount
+        XCTAssertEqual(slider.percent(in: model), 5)
+        slider.editingChanged(true, session: session, model: model)
+        slider.editingChanged(false, session: session, model: model)
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(60, session: session, model: model)
+        slider.set(5, session: session, model: model)
+        slider.editingChanged(false, session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "1")
+        XCTAssertEqual(store.saveCount, before)
+
+        // A binding write without editing callbacks must be durable immediately.
+        slider.set(100, session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "255")
+        slider.set(100, session: session, model: model)
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(55, session: session, model: model)
+        slider.set(100, session: session, model: model)
+        slider.editingChanged(false, session: session, model: model)
+        XCTAssertEqual(store.saveCount, before + 1)
+        slider.set(5, session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "13")
+        XCTAssertEqual(store.saveCount, before + 2)
+    }
+
+    func testInterruptedBrightnessDragFinishesOnceEvenAfterSuspendAndRetriesFailedSave() async throws {
+        let store = FailingLocalSettingsStore()
+        let (model, _, _, id) = fixture(store: store)
+        await model.connect(id)
+        var slider = BrightnessSliderEdit()
+        let session = model.draftSessionID
+        let before = store.saveCount
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(50, session: session, model: model)
+        model.suspend()
+        slider.finish(session: session, model: model) // Scene inactive or view disappears.
+        slider.editingChanged(false, session: session, model: model)
+        XCTAssertEqual(store.saveCount, before + 1)
+        XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "128")
+
+        store.failSave = true
+        slider.set(60, session: session, model: model)
+        XCTAssertFalse(model.canChooseAnotherClock)
+        store.failSave = false
+        slider.set(60, session: session, model: model)
+        XCTAssertTrue(model.canChooseAnotherClock)
+        XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "153")
+    }
+
+    func testBrightnessDragCannotReintroduceAnUnavailableField() async {
+        let store = FailingLocalSettingsStore()
+        let (model, radio, _, id) = fixture(store: store)
+        radio.durable = nil // Older firmware without a durability flag.
+        await model.connect(id)
+        defer { model.suspend() }
+        let before = store.saveCount
+        var slider = BrightnessSliderEdit()
+        let session = model.draftSessionID
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(80, session: session, model: model)
+        model.fields.removeAll { $0["key"] as? String == "brightness" }
+        slider.finish(session: session, model: model)
+        XCTAssertTrue(model.canEditSettingsDraft)
+        XCTAssertEqual(model.pendingChangeCount, 0)
+        XCTAssertEqual(store.saveCount, before)
+        XCTAssertEqual(slider.percent(in: model), 30)
+    }
+
+    func testStaleBrightnessCallbacksCannotFollowSelectionOrEndANewDrag() async throws {
+        let store = FailingLocalSettingsStore()
+        let (model, radio, _, id) = fixture(store: store)
+        await model.connect(id)
+        defer { model.suspend() }
+        var slider = BrightnessSliderEdit()
+        let first = model.draftSessionID
+        slider.editingChanged(true, session: first, model: model)
+        slider.set(90, session: first, model: model)
+
+        let second = SavedClock(id: "clock-b", peripheral: UUID(), nickname: "Kitchen")
+        model.clocks.append(second)
+        radio.identity = second.id
+        radio.storedSettings["brightness"] = 51
+        await model.connect(second.peripheral)
+        XCTAssertEqual(slider.percent(in: model), 20)
+        let current = model.draftSessionID
+        let before = store.saveCount
+        slider.set(91, session: first, model: model)
+        slider.editingChanged(true, session: current, model: model)
+        slider.set(40, session: current, model: model)
+        slider.finish(session: first, model: model)
+        XCTAssertEqual(store.saveCount, before)
+        XCTAssertEqual(slider.percent(in: model), 40)
+        slider.editingChanged(false, session: current, model: model)
+        XCTAssertEqual(try store.load(clockID: second.id)?.draft.text["brightness"], "102")
+
+        radio.identity = "clock-a"
+        radio.storedSettings["brightness"] = 77
+        await model.connect(id)
+        slider.set(92, session: first, model: model)
+        slider.editingChanged(false, session: first, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "77")
+        XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "77")
+    }
+}
+
 /// The coordinator prefers the clock's Wi-Fi web API and falls back to Bluetooth.
 @MainActor final class LocalNetworkSessionTests:XCTestCase {
     private let office=FakeClockServer.officeIdentity
