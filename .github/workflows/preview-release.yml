@@ -32,6 +32,14 @@ jobs:
           cache-dependency-path: |
             requirements-build.txt
             fleet/requirements.txt
+      - name: Cache PlatformIO toolchain and pinned TLS sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            .pio/tls-source
+          key: platformio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platformio.ini', 'requirements-build.txt', 'scripts/build_tls.py') }}
       - run: pip install -r requirements-build.txt -r fleet/requirements.txt
       - name: Verify preview inputs and test
         env:
