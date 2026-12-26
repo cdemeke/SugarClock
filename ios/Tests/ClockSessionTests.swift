@@ -1337,11 +1337,12 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTFail("Session did not settle")
     }
     private func fixture(server:FakeClockServer,hosts:[String]=["192.168.1.10","192.168.1.81","192.168.1.99"],
-                         clock:SavedClock?=nil,includeNetwork:Bool=true)->(ClockModel,SessionTransport,UserDefaults,UUID) {
+                         clock:SavedClock?=nil,includeNetwork:Bool=true,probeHTTP:LocalHTTP?=nil,
+                         minimumSweepInterval:TimeInterval=0)->(ClockModel,SessionTransport,UserDefaults,UUID) {
         let radio=SessionTransport(),id=clock?.peripheral ?? UUID()
         radio.identity=clock?.id ?? office
         let defaults=UserDefaults(suiteName:"SugarClockTests."+UUID().uuidString)!
-        let network=LocalClockNetwork(http:server,probeHTTP:server,hosts:{hosts},minimumSweepInterval:0)
+        let network=LocalClockNetwork(http:server,probeHTTP:probeHTTP ?? server,hosts:{hosts},minimumSweepInterval:minimumSweepInterval)
         let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:0,
                              localSettingsStore:MemoryLocalSettingsStore(),localNetwork:includeNetwork ? network:nil)
         model.localWatchInterval=5_000_000
@@ -1641,6 +1642,121 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(model.hello["device_id"] as? String,office)
         XCTAssertNil(radio.waiting)
         model.suspend()
+    }
+    @MainActor private final class DelayedProbes:LocalHTTP {
+        let server:FakeClockServer
+        var slow=true
+        var started=[String]()
+        var cancelled=0
+        init(_ server:FakeClockServer) {self.server=server}
+        func send(_ request:URLRequest) async throws -> (Data,Int) {
+            let host=request.url!.host!
+            started.append(host)
+            if slow {
+                // Let the first clock respond while its neighbours are still waiting.
+                do {try await Task.sleep(nanoseconds:host=="192.0.2.1" ? 10_000_000:500_000_000)}
+                catch {cancelled+=1;throw error}
+            }
+            return try await server.send(request)
+        }
+    }
+    func testWiFiRecoveryCancelsOutstandingProbesAndCanResumeForAnotherSavedClock() async throws {
+        let kitchenMAC="88:57:21:17:79:0C"
+        let kitchen=try XCTUnwrap(LocalClockIdentity.identity(fromMAC:kitchenMAC))
+        let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC),
+                                    "192.0.2.224":.init(mac:kitchenMAC),
+                                    "192.0.2.254":.init(mac:"00:01:02:03:04:05")])
+        let probes=DelayedProbes(server)
+        let first=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.0.2.254")
+        let second=SavedClock(id:kitchen,peripheral:UUID(),nickname:"Kitchen",host:"192.0.2.253")
+        let (model,radio,_,id)=fixture(server:server,hosts:(1...253).map {"192.0.2.\($0)"},clock:first,
+                                      probeHTTP:probes,minimumSweepInterval:30)
+        model.clocks.append(second)
+        radio.isPoweredOn=false
+        let network=try XCTUnwrap(model.localNetwork)
+        await model.connect(id)
+        XCTAssertTrue(model.sessionReady)
+        XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.1"))
+        XCTAssertEqual(model.settings["brightness"] as? Int,40)
+        XCTAssertEqual(model.status["glucose"] as? Int,112)
+        XCTAssertGreaterThan(probes.cancelled,0)
+        XCTAssertLessThanOrEqual(Set(probes.started).count,64)
+        XCTAssertFalse(network.searching);XCTAssertFalse(network.searched);XCTAssertTrue(network.candidates.isEmpty)
+        XCTAssertFalse(network.shouldSweep())
+        let before=probes.started
+        _=await network.recover(until:office)
+        XCTAssertEqual(probes.started,before,"The same identity remains throttled")
+
+        probes.slow=false
+        let switching=Task {await model.connect(second.peripheral)}
+        await settle {model.sessionReady && model.selected?.id==kitchen}
+        XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.224"))
+        XCTAssertFalse(probes.started.dropFirst(before.count).contains("192.0.2.1"))
+        XCTAssertEqual(radio.attempts,0)
+        model.suspend()
+        await switching.value
+    }
+    func testBackgroundSearchFinishesInterruptedSweepForOtherSavedClocks() async throws {
+        let first=SavedClock(id:office,peripheral:try XCTUnwrap(LocalClockIdentity.peripheralID(for:office)),nickname:"Office")
+        let kitchen=SavedClock(id:"0C7917215788",peripheral:UUID(),nickname:"Kitchen")
+        let desk=SavedClock(id:"03020165B7A0",peripheral:UUID(),nickname:"Desk")
+        for checkAvailability in [true,false] {
+            let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC),
+                                        "192.0.2.2":.init(mac:"88:57:21:17:79:0C"),
+                                        "192.0.2.3":.init(mac:"A0:B7:65:01:02:03")])
+            let probes=DelayedProbes(server)
+            let (model,radio,_,id)=fixture(server:server,hosts:["192.0.2.1","192.0.2.2","192.0.2.3"],
+                                          clock:first,probeHTTP:probes,minimumSweepInterval:30)
+            model.clocks += [kitchen,desk]
+            await model.connect(id)
+            XCTAssertNil(model.clocks[1].host)
+            probes.slow=false
+            radio.holdConnection=true
+            if checkAvailability {
+                await model.refreshAvailability()
+                XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.1"))
+                model.suspend()
+            } else {
+                let switching=Task {await model.connect(kitchen.peripheral)}
+                await settle {model.sessionReady && model.selected?.id==kitchen.id}
+                XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.2"))
+                model.suspend()
+                await switching.value
+            }
+            XCTAssertEqual(model.clocks[1].host,"192.0.2.2")
+            XCTAssertEqual(model.clocks[2].host,"192.0.2.3")
+            XCTAssertEqual(probes.started.filter {$0=="192.0.2.1"}.count,2,"Only the original status and debug probes")
+        }
+    }
+    func testWiFiRecoveryRechecksIdentityWhenTheAddressChangesAfterProbe() async {
+        let server=officeServer()
+        let debug="GET 192.168.1.81/api/debug"
+        server.replace(after:debug,with:.init(mac:"88:57:21:17:79:0C"))
+        let (model,radio,_,id)=fixture(server:server,minimumSweepInterval:30)
+        radio.isPoweredOn=false
+        let opening=Task {await model.connect(id)}
+        await settle {server.requests.filter {$0==debug}.count>=2}
+        model.suspend()
+        await opening.value
+        XCTAssertFalse(server.requests.contains("GET 192.168.1.81/api/config"))
+        XCTAssertTrue(model.hello.isEmpty)
+    }
+    func testCancellingWiFiRecoveryDrainsProbesWithoutPublishingOrConnecting() async throws {
+        let server=officeServer(),probes=DelayedProbes(server)
+        let (model,radio,_,id)=fixture(server:server,probeHTTP:probes,minimumSweepInterval:30)
+        radio.isPoweredOn=false
+        let opening=Task {await model.connect(id)}
+        await settle {!probes.started.isEmpty}
+        model.suspend()
+        await opening.value
+        XCTAssertEqual(probes.cancelled,probes.started.count)
+        XCTAssertTrue(server.requests.isEmpty)
+        let network=try XCTUnwrap(model.localNetwork)
+        XCTAssertFalse(network.shouldSweep())
+        XCTAssertFalse(network.shouldSweep(for:office))
+        XCTAssertTrue(network.shouldSweep(for:"0C7917215788"))
+        XCTAssertFalse(network.searched);XCTAssertTrue(network.candidates.isEmpty)
+        XCTAssertFalse(model.sessionReady)
     }
     func testBluetoothEventsDoNotEndAWiFiSession() async {
         let (model,radio,_,id)=fixture(server:officeServer())

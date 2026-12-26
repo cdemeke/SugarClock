@@ -372,6 +372,39 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         let printer = await network.probe(host: "192.168.1.10")
         XCTAssertNil(printer)
     }
+    func testMissingIdentityExhaustsSubnetAndThrottlesFurtherRecovery() async {
+        let server = officeServer()
+        server.place(.init(mac: ""), at: "192.168.1.2")
+        let hosts = (1...100).map { "192.168.1.\($0)" }
+        let network = LocalClockNetwork(http: server, probeHTTP: server, hosts: { hosts })
+        let found = await network.recover(until: "AAAAAAAAAAAA")
+        XCTAssertEqual(found.map(\.identity), [FakeClockServer.officeIdentity])
+        XCTAssertEqual(server.requests.filter { $0.hasSuffix("/api/status") }.count, hosts.count)
+        XCTAssertFalse(network.shouldSweep())
+        XCTAssertTrue(network.shouldSweep(now: Date().addingTimeInterval(31)))
+        let requests = server.requests
+        _ = await network.recover(until: "BBBBBBBBBBBB")
+        XCTAssertEqual(server.requests, requests)
+        XCTAssertTrue(network.candidates.isEmpty)
+        XCTAssertFalse(network.searched)
+    }
+    func testTargetedRecoveryLeavesLastCompleteDiscoveryIntact() async {
+        let server = officeServer()
+        server.place(.init(mac: "88:57:21:17:79:0C"), at: "192.168.1.1")
+        let network = LocalClockNetwork(http: server, probeHTTP: server,
+                                        hosts: { (1...100).map { "192.168.1.\($0)" } }, minimumSweepInterval: 0)
+        let initial = await network.discover()
+        XCTAssertEqual(initial.map(\.host), ["192.168.1.1", "192.168.1.81"])
+        server.move(from: "192.168.1.81", to: "192.168.1.100")
+        let recovered = await network.recover(until: FakeClockServer.officeIdentity)
+        XCTAssertEqual(recovered.first { $0.identity == FakeClockServer.officeIdentity }?.host, "192.168.1.100")
+        XCTAssertEqual(network.candidates, initial)
+        XCTAssertTrue(network.searched)
+        XCTAssertFalse(network.searching)
+        let updated = await network.discover()
+        XCTAssertEqual(updated.map(\.host), ["192.168.1.1", "192.168.1.100"])
+        XCTAssertEqual(network.candidates, updated)
+    }
     func testConnectRejectsADifferentClockAtTheSavedAddress() async {
         let network = LocalClockNetwork(http: officeServer(), probeHTTP: officeServer(), hosts: { [] })
         let wrong = await network.connect(host: "192.168.1.81", expecting: "AAAAAAAAAAAA")

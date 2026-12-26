@@ -658,10 +658,10 @@ private struct EstablishedRoute:@unchecked Sendable {
         return nil
     }
     private func searchForLocalHost(_ id:UUID,network:LocalClockNetwork) {
-        guard hostSearch==nil,network.shouldSweep(),
-              let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity else {return}
+        guard hostSearch==nil,let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity,
+              network.shouldSweep(for:expected) else {return}
         hostSearch=Task { [weak self] in
-            let found=await network.discover()
+            let found=await network.recover()
             guard let self,!Task.isCancelled else {return}
             self.hostSearch=nil
             self.rememberLocalHosts(found)
@@ -688,9 +688,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// Rate-limited subnet search for this clock's identity, covering a first
     /// Wi-Fi connection and DHCP address changes.
     private func searchLocalNetwork(_ id:UUID,network:LocalClockNetwork) async throws -> (LocalNetworkClockClient,[String:Any])? {
-        guard let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity,
-              network.shouldSweep() else {return nil}
-        let found=await network.discover()
+        guard let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity else {return nil}
+        let found=await network.recover(until:expected)
         try Task.checkCancellation()
         rememberLocalHosts(found)
         guard let match=found.first(where:{$0.identity==expected}) else {return nil}
@@ -788,11 +787,12 @@ private struct EstablishedRoute:@unchecked Sendable {
             }
             for await (id,host) in group {if let host {found[id]=host}}
         }
-        if found.count < checkedIDs.count,hostSearch==nil,localNetwork.shouldSweep(),
-           lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
+        if found.count < checkedIDs.count,hostSearch==nil,
+           lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true,
+           localNetwork.shouldSweep() || checkedIDs.contains(where:{found[$0]==nil && localNetwork.canResumeSweep(for:$0)}) {
             lastAvailabilitySweep=Date()
             let missing=checkedIDs.subtracting(found.keys)
-            let candidates=await localNetwork.discover()
+            let candidates=await localNetwork.recover()
             rememberLocalHosts(candidates)
             for candidate in candidates where missing.contains(candidate.identity) {found[candidate.identity]=candidate.host}
         }
