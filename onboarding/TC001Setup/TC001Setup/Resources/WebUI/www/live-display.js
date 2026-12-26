@@ -33,8 +33,8 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
                 if (!stopped && !document.hidden) setStatus('Waiting for a fresh display frame…');
                 return;
             }
-            if (response.status === 304 && etag) {
-                if (stopped || document.hidden) return;
+            if (response.status === 304) {
+                if (stopped || document.hidden || !etag) return;
                 canvas.setAttribute('aria-label', 'Live display from your clock');
                 const mode = response.headers.get('X-Display-Mode');
                 if (mode) onMode(mode);
@@ -76,6 +76,9 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
         } else refresh();
     }
 
+    // Restoration clears the bitmap even if the device's frame is unchanged.
+    function contextRestored() { etag = null; }
+    if (canvas.addEventListener) canvas.addEventListener('contextrestored', contextRestored);
     document.addEventListener('visibilitychange', visibilityChanged);
     refresh();
     return {
@@ -84,6 +87,7 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
             stopped = true;
             clearTimeout(timer);
             if (controller) controller.abort();
+            if (canvas.removeEventListener) canvas.removeEventListener('contextrestored', contextRestored);
             document.removeEventListener('visibilitychange', visibilityChanged);
         }
     };
