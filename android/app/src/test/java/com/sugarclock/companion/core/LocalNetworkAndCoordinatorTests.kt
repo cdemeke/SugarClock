@@ -44,6 +44,121 @@ private class StubConnectionTransport(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalNetworkAndCoordinatorTests {
+    private val office = SavedClock("88572117790C", "p1", "Office", "192.168.1.1")
+    private val bedroom = SavedClock("88572117790D", "p2", "Bedroom", "192.168.1.2")
+
+    private fun probeReply(request: LocalHttpRequest, mac: String): LocalHttpResponse {
+        val body = if (request.url.endsWith("/api/status")) {
+            """{"firmware_version":"0.3.7","glucose":112}"""
+        } else {
+            """{"mac":"$mac"}"""
+        }
+        return LocalHttpResponse(200, body.toByteArray())
+    }
+
+    @Test
+    fun availabilityShowsVerifiedClockWhileAnotherSavedHostIsSlow() = runTest {
+        val verify = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val http = StubLocalHTTP { request ->
+            if (request.url.startsWith("http://${office.host}/")) {
+                if (request.url.endsWith("/api/debug")) verify.await()
+                probeReply(request, "0c:79:17:21:57:88")
+            } else {
+                finish.await()
+                probeReply(request, "0d:79:17:21:57:88")
+            }
+        }
+        val net = LocalClockNetwork(probeHttp = http, hosts = { emptyList() })
+        val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope)
+        model.applyPreviewState { it.copy(clocks = listOf(bedroom, office)) }
+        val refresh = launch { model.refreshAvailability() }
+        testScheduler.runCurrent()
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[office.id])
+        verify.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals("Connected", model.state.value.listStatus(office)?.second)
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[bedroom.id])
+        finish.complete(Unit)
+        refresh.join()
+        assertEquals("Connected", model.state.value.listStatus(bedroom)?.second)
+        assertFalse(net.searched.value)
+        assertEquals(4, http.requests.size)
+    }
+
+    @Test
+    fun availabilityKeepsReassignedAddressPendingAndSavesNewHostOnlyAfterSweep() = runTest {
+        val finish = CompletableDeferred<Unit>()
+        val prefs = MemoryPreferencesStore()
+        val http = StubLocalHTTP { request ->
+            when (request.url.substringAfter("http://").substringBefore('/')) {
+                office.host -> probeReply(request, "0c:79:17:21:57:88")
+                bedroom.host -> probeReply(request, "aa:79:17:21:57:88")
+                else -> {
+                    finish.await()
+                    probeReply(request, "0d:79:17:21:57:88")
+                }
+            }
+        }
+        val net = LocalClockNetwork(probeHttp = http, hosts = { listOf("192.168.1.3") })
+        val model = ClockCoordinator(StubConnectionTransport(), net, prefs, scope = backgroundScope)
+        val missing = SavedClock("88572117790E", "p3", "Kitchen")
+        model.applyPreviewState { it.copy(clocks = listOf(missing, office, bedroom)) }
+        val refresh = launch { model.refreshAvailability() }
+        testScheduler.runCurrent()
+        assertTrue(net.searching.value)
+        assertEquals("Connected", model.state.value.listStatus(office)?.second)
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[bedroom.id])
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[missing.id])
+        assertNull(prefs.getString("clocks.v1"))
+        finish.complete(Unit)
+        refresh.join()
+        assertEquals(ClockAvailability.NotFound, model.state.value.availability[missing.id])
+        assertEquals(ClockAvailability.OnWiFi("192.168.1.3"), model.state.value.availability[bedroom.id])
+        assertEquals("192.168.1.3", model.state.value.clocks.last().host)
+        assertTrue(prefs.getString("clocks.v1")!!.contains("192.168.1.3"))
+        assertEquals(6, http.requests.size)
+    }
+
+    @Test
+    fun availabilitySkipsEarlyUpdatesForStaleRepliesAndBatchedLists() = runTest {
+        suspend fun checkPending(
+            clocks: List<SavedClock> = listOf(office, bedroom),
+            change: (ClockCoordinator) -> Unit = {},
+        ) {
+            val verify = CompletableDeferred<Unit>()
+            val slow = CompletableDeferred<Unit>()
+            val http = StubLocalHTTP { request ->
+                if (request.url.startsWith("http://${bedroom.host}/")) slow.await()
+                if (request.url.endsWith("/api/debug")) verify.await()
+                probeReply(request, "0c:79:17:21:57:88")
+            }
+            val net = LocalClockNetwork(probeHttp = http, hosts = { emptyList() })
+            val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope)
+            model.applyPreviewState { it.copy(clocks = clocks) }
+            val refresh = launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            change(model)
+            val before = model.state.value
+            verify.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(before, model.state.value)
+            refresh.cancel()
+            refresh.join()
+            assertEquals(before, model.state.value)
+            assertFalse(net.searched.value)
+        }
+
+        checkPending { model -> model.applyPreviewState { it.copy(selected = office) } }
+        checkPending { model -> model.remove(office) }
+        checkPending { model ->
+            model.applyPreviewState { it.copy(clocks = listOf(office.copy(host = "192.168.1.4"), bedroom)) }
+        }
+        checkPending { model -> model.suspend() }
+        checkPending(listOf(office, bedroom, office.copy(host = null)))
+        checkPending(listOf(office, bedroom) + List(7) { SavedClock("id$it", "p$it", "Clock $it") })
+    }
+
     @Test
     fun identityNormalizationAndSubnetOrdering() {
         assertEquals("88572117790C", LocalClockIdentity.identityFromMAC("0c:79:17:21:57:88"))
