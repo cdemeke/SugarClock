@@ -7,11 +7,13 @@ using std::max;
 uint32_t now=100000;
 bool configLocked=false;
 uint32_t millis() {assert(!configLocked);return now;}
+unsigned configCopies=0,unlockedServerChecks=0;
 struct Config {
  int data_source=1,poll_interval_sec=60;
  bool glucose_enabled=true;
  Config()=default;
- Config(const Config&)=delete;
+ Config(const Config& other):data_source(other.data_source),poll_interval_sec(other.poll_interval_sec),
+    glucose_enabled(other.glucose_enabled) {++configCopies;}
  Config& operator=(const Config&)=delete;
 } config;
 using AppConfig=Config;
@@ -21,7 +23,8 @@ struct ConfigGuard {
 };
 Config& config_get() {assert(configLocked);return config;}
 bool server=true;
-bool config_has_server() {assert(configLocked);return server;}
+Config config_snapshot() {return config;}
+bool config_has_server() {if(!configLocked) ++unlockedServerChecks;return server;}
 uint32_t dexcom_fallback_seconds=60;
 uint32_t wifi_generation=10,fetch_wifi_generation=0;
 uint32_t wifi_connection_generation() {assert(!configLocked);return wifi_generation;}
@@ -126,6 +129,25 @@ int main() {
  failure_count=0;local_request_pending=true;failTask=true;next_attempt_ms=now;fleet_loop();
  assert(local_request_failed && !local_request_pending && !lease && !worker_running);
  failTask=false;local_request_failed=false;failure_count=0;
+ // Measure the scheduler separately from diagnostics that may take a snapshot.
+ worker_running=false;lease=false;http_paused=false;fetch_running=false;
+ config.data_source=1;configuration_changed=true;http_loop();
+ assert(fetch_running && taskSource==1 && polling_source==1);
+ // A shorter interval, changed source and restored credentials apply immediately.
+ fetch_running=false;lease=false;config.data_source=3;now+=15000;
+ http_loop();assert(!fetch_running && polling_source==3);
+ config.poll_interval_sec=15;server=false;http_loop();assert(!fetch_running && !lease);
+ force_requested=true;http_loop();assert(force_requested && !lease);
+ server=true;http_loop();assert(fetch_running && !force_requested && taskSource==3);
+ fetch_running=false;lease=false;config.data_source=0;config.poll_interval_sec=60;
+ now+=15000;http_loop();assert(!fetch_running);
+ config.poll_interval_sec=15;http_loop();assert(fetch_running && taskSource==0);
+ fetch_running=false;lease=false;online=false;server=false;config.data_source=2;
+ unsigned generation=fetch_generation;
+ http_loop();assert(!lease && !fetch_running && fetch_generation==generation+1);
+ assert(!configCopies && !unlockedServerChecks);
+ online=true;server=true;config.poll_interval_sec=60;
+
  // Disabled sources neither generate demo data nor acquire a network lease.
  worker_running=false;lease=false;http_paused=false;fetch_running=false;
  config.glucose_enabled=false;
@@ -139,17 +161,5 @@ int main() {
  fetch_complete=true;http_loop();assert(publications==readsBefore);
  config.glucose_enabled=true;config.data_source=1;configuration_changed=true;
  http_loop();assert(glucoseTasks==tasksBefore+1 && fetch_running);
- assert(taskSource==1 && polling_source==1);
- // A shorter interval, changed source and restored credentials apply immediately.
- fetch_running=false;lease=false;config.data_source=3;now+=15000;
- http_loop();assert(!fetch_running && polling_source==3);
- config.poll_interval_sec=15;server=false;http_loop();assert(!fetch_running && !lease);
- force_requested=true;http_loop();assert(force_requested && !lease);
- server=true;http_loop();assert(fetch_running && !force_requested && taskSource==3);
- fetch_running=false;lease=false;config.data_source=0;config.poll_interval_sec=60;
- now+=15000;http_loop();assert(!fetch_running);
- config.poll_interval_sec=15;http_loop();assert(fetch_running && taskSource==0);
- fetch_running=false;lease=false;online=false;server=false;config.data_source=2;
- unsigned generation=fetch_generation;
- http_loop();assert(!lease && !fetch_running && fetch_generation==generation+1);
+
 }
