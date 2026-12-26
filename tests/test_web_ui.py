@@ -2,6 +2,8 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,3 +66,7 @@ class ConfigurationUITests(unittest.TestCase):
             if asset.is_file() and not asset.name.startswith('.'):
                 with self.subTest(asset=asset.name):
                     self.assertEqual(asset.read_bytes(), (bundled / asset.name).read_bytes())
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required for notification page tests')
+    def test_notification_sends(self):
+        subprocess.run(['node', '--test', 'tests/test_notify.cjs'], cwd=ROOT, check=True)
