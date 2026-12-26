@@ -164,6 +164,10 @@ void config_init();
 // Save current config to NVS
 bool config_save();
 
+// Install a validated settings candidate. Only exact repeats of a successful
+// settings transaction can reuse that result. Other writers use config_save().
+bool config_save_settings(const AppConfig& candidate);
+
 // Serialize short configuration transactions; never hold across network I/O.
 void config_lock();
 void config_unlock();

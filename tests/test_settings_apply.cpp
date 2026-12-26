@@ -13,7 +13,8 @@ bool displayedTime=false;
 void config_lock() {}
 void config_unlock() {}
 AppConfig& config_get() {return active;}
-bool config_save() {
+bool config_save_settings(const AppConfig& candidate) {
+    active=candidate;
     auto outcome=config_transaction([] {return failure!=1;},[] {return failure!=2;},[] {return failure!=3;});
     if(outcome==ConfigCommit::Rejected) active=committed;
     if(outcome!=ConfigCommit::Rejected) committed=active;
@@ -44,6 +45,10 @@ int main() {
     // A successful cosmetic edit must not provoke an extra provider fetch.
     failure=0;refreshes=networkRefreshes=0;AppConfig candidate=active;candidate.brightness=40;
     assert(settings_apply(candidate));assert(refreshes==0 && networkRefreshes==0);
+    // A duplicate still reconciles runtime state, without a provider refresh.
+    brightness=-1;rebuilds=0;
+    assert(settings_apply(candidate));
+    assert(brightness==40 && rebuilds==1 && refreshes==0 && networkRefreshes==0);
 
     // A saved zone change changes local time immediately without changing UTC.
     rtc_available=true;

@@ -18,6 +18,8 @@ static Preferences prefs;
 static bool config_loaded = false;
 static AppConfig committed;
 static bool durable=false;
+// A durable load can include defaults, migrations or clamps never written back.
+static bool settings_saved=false;
 bool config_is_durable() {return durable;}
 void config_lock() { config_libre_mutex().lock(); }
 void config_unlock() { config_libre_mutex().unlock(); }
@@ -252,7 +254,7 @@ static void config_check_littlefs_overlay() {
 }
 
 void config_init() {
-
+    settings_saved=false;
     prefs.begin(CONFIG_NAMESPACE, false);
 
     // Check if config exists
@@ -446,6 +448,7 @@ void config_init() {
 
 bool config_save() {
     ConfigGuard guard;
+    settings_saved=false;
     DisplayFlashGuard display_guard;
     auto result=config_transaction(
       [] {return prefs.putBytes("pending_v2",&config,sizeof(config))==sizeof(config);},
@@ -608,6 +611,22 @@ bool config_save() {
     }
     Serial.println("[CONFIG] Saved to NVS");
     return true;
+}
+
+bool config_save_settings(const AppConfig& candidate) {
+    ConfigGuard guard;
+    // Compare both snapshots. RAM can contain edits that have not been saved.
+    // Differences in padding or unused string bytes just force a normal save.
+    if(settings_saved && durable && committed.magic==CONFIG_MAGIC &&
+       memcmp(&candidate,&committed,sizeof(committed))==0 &&
+       memcmp(&config,&committed,sizeof(committed))==0 &&
+       prefs.getUInt("magic",0)==CONFIG_MAGIC &&
+       !prefs.isKey("pending_v2") && !prefs.isKey("pending_v1")) {
+        return true;
+    }
+    config=candidate;
+    settings_saved=config_save();
+    return settings_saved;
 }
 
 bool config_bond_reset_pending() {ConfigGuard guard;return prefs.getBool("ble_reset",false);}

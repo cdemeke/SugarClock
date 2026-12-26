@@ -9,8 +9,7 @@
 bool settings_apply(const AppConfig& candidate) {
     ConfigGuard guard;
     const bool sourceChanged=config_source_changed(config_get(),candidate);
-    config_get()=candidate;
-    const bool saved=config_save();
+    const bool saved=config_save_settings(candidate);
     // Rejection can restore the committed config; a pending journal retains the
     // candidate. Use the actual outcome, never the pre-save candidate, for effects.
     const AppConfig& active=config_get();
