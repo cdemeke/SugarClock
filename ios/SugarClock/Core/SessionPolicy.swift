@@ -15,6 +15,55 @@ enum SessionPolicy {
     }
 }
 
+/// Where the live picture may be read right now.
+struct LivePreviewSource: Equatable {
+    /// Nil while the session runs over Bluetooth: there is no address to read.
+    let host: String?
+    let identity: String
+    /// False while the session is still connecting. `host` is then only the
+    /// saved address, which DHCP may have given to another clock.
+    let sessionReady: Bool
+}
+
+extension ClockModel {
+    /// Nil when polling must stop. While a session connects, the saved address
+    /// may be polled early because the poller checks the clock's identity on
+    /// every reply. The periodic health check only reads, so polling continues
+    /// through it; saves, commands and updates still stop it.
+    var livePreviewSource: LivePreviewSource? {
+        guard let selected, settingsUpdatePhase == .idle else { return nil }
+        if sessionReady {
+            guard !busy || checkingConnection else { return nil }
+            return LivePreviewSource(host: activeLink?.host, identity: selected.id, sessionReady: true)
+        }
+        guard reconnecting, let host = selected.host else { return nil }
+        return LivePreviewSource(host: host, identity: selected.id, sessionReady: false)
+    }
+}
+
+/// Adjusts the wait the poller chose after a reply, once per polling run.
+struct LivePreviewPacing {
+    static let notReady = 250, missed = 1500, quickRetry = 50, longestWait = 30_000
+    /// The clock answers "not ready" until its next drawn frame, usually within
+    /// one retry. Two quick ones, then the ordinary pace.
+    private var quickRetries = 2
+    private var misses = 0
+
+    mutating func wait(_ milliseconds: Int, sessionReady: Bool) -> Int {
+        guard milliseconds >= Self.missed else {
+            misses = 0
+            guard milliseconds == Self.notReady, quickRetries > 0 else { return milliseconds }
+            quickRetries -= 1
+            return Self.quickRetry
+        }
+        // A saved address that is dead or belongs to another clock stays that
+        // way until the session finds the right one, so ask it less and less.
+        guard !sessionReady else { return milliseconds }
+        misses = min(misses + 1, 6)
+        return min(milliseconds << (misses - 1), Self.longestWait)
+    }
+}
+
 /// Only schema metadata is cached, never settings, status or credentials. A
 /// verified hello must match the same device, boot and firmware before reuse.
 /// Older firmware without a boot identity simply reloads its schema.

@@ -117,6 +117,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test --package-path ios
+      - run: ./ios/check_live_preview.sh
       - run: xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
   localization-browser:
