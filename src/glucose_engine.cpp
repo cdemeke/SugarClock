@@ -132,6 +132,26 @@ static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
 static volatile bool toggle_rebuild_pending = false;
+static int pending_sysmon_slot = -1;
+
+// Only add the missing screen. A full rebuild here could also select pending
+// weather or drop another screen. Leave expiry to the usual periodic rebuild.
+static void admit_sysmon(const AppConfig& cfg) {
+    const int slot = pending_sysmon_slot;
+    if (slot < 0 || !cfg.sysmon_enabled || !sysmon_has_data()) return;
+    pending_sysmon_slot = -1;
+
+    if (slot == 0 && toggle_order[0] == STATE_TIME_DISPLAY) {
+        // Time precedes System Monitor, so this can only be the empty-list fallback.
+        toggle_order[0] = user_mode = STATE_SYSMON_DISPLAY;
+    } else {
+        // Only Countdown can follow this slot. Keep the current selection.
+        for (int i = toggle_count; i > slot; --i) toggle_order[i] = toggle_order[i - 1];
+        toggle_order[slot] = STATE_SYSMON_DISPLAY;
+        if (toggle_index >= slot) ++toggle_index;
+        ++toggle_count;
+    }
+}
 
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
@@ -159,7 +179,11 @@ void engine_rebuild_toggle_order() {
     if (cfg.ambient_enabled) toggle_order[toggle_count++] = STATE_AMBIENT_CREATURE_DISPLAY;
     if (cfg.timer_enabled) toggle_order[toggle_count++] = STATE_TIMER_DISPLAY;
     if (cfg.stopwatch_enabled) toggle_order[toggle_count++] = STATE_STOPWATCH_DISPLAY;
-    if (cfg.sysmon_enabled && sysmon_has_data()) toggle_order[toggle_count++] = STATE_SYSMON_DISPLAY;
+    pending_sysmon_slot = -1;
+    if (cfg.sysmon_enabled) {
+        if (sysmon_has_data()) toggle_order[toggle_count++] = STATE_SYSMON_DISPLAY;
+        else pending_sysmon_slot = toggle_count;
+    }
     if (cfg.countdown_enabled) toggle_order[toggle_count++] = STATE_COUNTDOWN_DISPLAY;
 
     if (!toggle_count) toggle_order[toggle_count++] = STATE_TIME_DISPLAY;
@@ -989,8 +1013,10 @@ void engine_loop() {
         engine_rebuild_toggle_order();
     }
 
-    // Auto-cycle display modes
     AppConfig& cfg = config_get();
+    admit_sysmon(cfg);
+
+    // Auto-cycle display modes
     const bool low_glucose_active = engine_low_glucose_lock_active();
     if (low_glucose_active) {
         // Preserve the selected screen, and give it a full cycle after recovery.

@@ -15,6 +15,7 @@ bool connection_info_visible=false,state_forced=false;
 DisplayState forced_state=STATE_GLUCOSE_DISPLAY,default_mode=STATE_GLUCOSE_DISPLAY,user_mode=STATE_GLUCOSE_DISPLAY;
 bool weather_startup_pending=false;
 DisplayState toggle_order[12];int toggle_count=0,toggle_index=0;
+int pending_sysmon_slot=-1;
 char message_buf[64]{};
 struct GlucoseReading {bool valid=true;int glucose=40,force_mode=-1;char message[64]{};} reading;
 GlucoseReading http_get_reading() {return reading;}

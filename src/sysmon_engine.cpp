@@ -1,5 +1,6 @@
 #include "sysmon_engine.h"
 #include <Arduino.h>
+#include <atomic>
 #include <string.h>
 
 #define SYSMON_STALE_MS 30000  // 30 seconds
@@ -7,7 +8,8 @@
 static char label[8] = "CPU";
 static int value = 0;
 static int max_val = 100;
-static unsigned long last_push_ms = 0;
+// The web task publishes the timestamp after storing the sample.
+static std::atomic<unsigned long> last_push_ms{0};
 
 void sysmon_init() {
     label[0] = '\0';
@@ -30,8 +32,8 @@ void sysmon_push(const char* lbl, int val, int mx) {
 }
 
 bool sysmon_has_data() {
-    if (last_push_ms == 0) return false;
-    return (millis() - last_push_ms) < SYSMON_STALE_MS;
+    const unsigned long pushed = last_push_ms.load();
+    return pushed != 0 && millis() - pushed < SYSMON_STALE_MS;
 }
 
 const char* sysmon_get_label() {
