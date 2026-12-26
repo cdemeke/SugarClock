@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include "weather_client.h"
+bool ble_is_connected() {return false;}
+bool ble_network_is_busy() {return false;}
+void ble_cancel_network_wait() {}
+bool http_request_due_within(uint32_t) {return false;}
 using std::max;
 using portMUX_TYPE=int;
 constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1;
@@ -26,11 +30,6 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
     if(taskFails) return 0;
     ++tasks;pendingWorker=worker;return pdPASS;
 }
-struct ConfigGuard {~ConfigGuard() {}};
-bool ble_is_connected() {return false;}
-bool ble_network_is_busy() {return lease;}
-void ble_cancel_network_wait() {}
-bool http_request_due_within(uint32_t) {return false;}
 bool weather_do_fetch(const AppConfig&,WeatherSnapshot& result) {
     assert(lease);++fetches;result.http_code=fetchOK ? 200:503;
     if(fetchOK) {result.reading.temp=70;result.reading.valid=true;result.ever_received=true;}

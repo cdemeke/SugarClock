@@ -33,8 +33,13 @@ WeatherSnapshot weather_snapshot() {
     portENTER_CRITICAL(&weather_mux);auto snapshot=published;portEXIT_CRITICAL(&weather_mux);
     return snapshot;
 }
-static void publish_weather(const WeatherSnapshot& result) {
-    portENTER_CRITICAL(&weather_mux);published=result;portEXIT_CRITICAL(&weather_mux);
+// False, publishing nothing, if the city changed after the request started.
+static bool publish_weather(const WeatherSnapshot& result) {
+    portENTER_CRITICAL(&weather_mux);
+    const bool current=worker_city==city_version;
+    if(current) published=result;
+    portEXIT_CRITICAL(&weather_mux);
+    return current;
 }
 
 // Detect whether the location string looks like a zip/postal code.
@@ -217,7 +222,7 @@ static void weather_worker(void*) {
 
 void weather_init() {
     refresh_wanted=0;last_refresh_ms=held_poll_ms=0;
-    publish_weather(WeatherSnapshot{});
+    worker_city=city_version;publish_weather(WeatherSnapshot{});
     last_poll_ms=0;force_requested=false;force_inflight=false;
 }
 
@@ -244,15 +249,6 @@ static bool refresh_may_start() {
         !http_request_due_within(20000);
 }
 
-// False, publishing nothing, if the city changed after the request started. City
-// changes hold the settings lock, so none can slip in between check and publish.
-static bool publish_if_current() {
-    ConfigGuard guard;
-    if(worker_city!=city_version) return false;
-    publish_weather(worker_result);
-    return true;
-}
-
 void weather_loop() {
     if(fetch_running) return;
     // Read before the settings, so a change in between counts as a later one.
@@ -266,7 +262,7 @@ void weather_loop() {
     if(fetch_complete.exchange(false)) {
         if(force_inflight) {worker_result.force_ok=worker_ok;++worker_result.force_generation;}
         // Repeat a web test whose city changed while it ran.
-        if(!publish_if_current() && force_inflight) force_requested=true;
+        if(!publish_weather(worker_result) && force_inflight) force_requested=true;
         force_inflight=false;
     }
     if (weather_paused) return;
@@ -292,7 +288,7 @@ void weather_loop() {
         worker_result.http_code=-1000;
         snprintf(worker_result.response,sizeof(worker_result.response),"Could not start weather request");
         if(forced) {worker_result.force_ok=false;++worker_result.force_generation;}
-        publish_if_current();force_inflight=false;
+        publish_weather(worker_result);force_inflight=false;
     }
 }
 
