@@ -343,6 +343,7 @@ fun WiFiScreen(
     }
 
     fun join() {
+        if (testing) return
         val patch = LinkedHashMap<String, Any?>()
         patch["wifi_ssid"] = ssid
         patch["wifi_security"] = security
@@ -360,10 +361,14 @@ fun WiFiScreen(
         action.applyTo(patch, if (security == 1) "wifi_eap_password" else "wifi_password")
         testing = true
         scope.launch {
-            coordinator.command("wifi.trial", mapOf("patch" to patch))
-            password = ""
-            secretAction = 0
-            testing = false
+            try {
+                if (coordinator.command("wifi.trial", mapOf("patch" to patch))) {
+                    password = ""
+                    secretAction = 0
+                }
+            } finally {
+                testing = false
+            }
         }
     }
 
@@ -504,6 +509,9 @@ fun WiFiScreen(
             }
         }
 
+        if (!testing) state.wifiJoinUnavailableReason?.let {
+            Text(it, fontSize = 13.sp, color = palette.secondary)
+        }
         OperationFeedbackBanner(coordinator = coordinator, state = state)
     }
 

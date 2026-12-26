@@ -831,6 +831,9 @@ struct WiFiView: View {
                 }
             }
 
+            if !testing, let reason = model.wifiJoinUnavailableReason {
+                Text(reason).font(.footnote).foregroundStyle(SugarTheme.secondary)
+            }
             OperationFeedback()
         } actions: {
             if security == 0 {
@@ -917,6 +920,7 @@ struct WiFiView: View {
     }
 
     private func join() {
+        guard !testing else { return }
         var patch: [String: Any] = ["wifi_ssid": ssid, "wifi_security": security]
         if security == 1 {
             patch["wifi_eap_method"] = eap
@@ -928,10 +932,12 @@ struct WiFiView: View {
         action.apply(to: &patch, key: security == 1 ? "wifi_eap_password" : "wifi_password")
         testing = true
         Task {
+            defer { testing = false }
+            guard model.wifiJoinUnavailableReason == nil else { return }
             await model.command("wifi.trial", fields: ["patch": patch])
+            guard model.wifiTrialAcknowledged else { return }
             password = ""
             secretAction = 0
-            testing = false
         }
     }
 }
