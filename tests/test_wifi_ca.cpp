@@ -63,9 +63,10 @@ void config_lock() {}
 void config_unlock() {}
 AppConfig cfg{};
 int saves = 0;
+bool save_ok = true;
 AppConfig& config_get() { return cfg; }
 bool config_has_wifi() { return cfg.wifi_ssid[0]; }
-bool config_save() { ++saves; return true; }
+bool config_save() { ++saves; return save_ok; }
 
 std::string pem = "first";
 bool short_read = false, no_memory = true;
@@ -98,9 +99,71 @@ void* allocate(size_t size) {
     ++allocations;
     return no_memory ? nullptr : malloc(size);
 }
+int releases = 0;
+void release(void* block) {
+    assert(block && block != retained);
+    ++releases;
+    free(block);
+}
 #define malloc allocate
+#define free release
 #include "wifi_manager.cpp"
+#undef free
 #undef malloc
+
+static void test_profile_change(const std::string& scenario) {
+    strcpy(cfg.wifi_ssid, "Office");
+    cfg.wifi_security = 1;
+    cfg.wifi_validate_ca = true;
+    WiFi.scan = -1;
+    no_memory = false;
+    wifi_init();
+    assert(allocations == 1 && !sets && !WiFi.joins);
+    no_memory = true;
+
+    if (scenario == "saved-change") {
+        cfg.wifi_security = 0;
+        strcpy(cfg.wifi_ssid, "Home");
+        WiFi.scan = 0;
+        wifi_loop();
+        assert(WiFi.last == "Home" && releases == 1 && !reads);
+        return;
+    }
+    if (scenario == "borrowed") {
+        WiFi.scan = 0;
+        wifi_loop();
+        assert(sets == 1 && retained);
+    }
+
+    // A personal trial can interrupt the boot scan. Keep the buffer until
+    // the new profile is durable in case the saved network needs it again.
+    WifiTrialParams home{};
+    strcpy(home.ssid, "Home");
+    assert(wifi_trial_start(home));
+    wifi_loop();
+    assert(!releases && WiFi.last == "Home");
+    if (scenario == "rollback") {
+        now += 26000;
+        wifi_loop();
+        assert(!releases && !saves && WiFi.last == "Office" && sets == 1);
+        return;
+    }
+    save_ok = scenario != "save-failed";
+    WiFi.connected = true;
+    wifi_loop();
+    assert(saves == 1);
+    if (!save_ok) {
+        assert(!releases && wifi_trial_get_state() == WIFI_TRIAL_FAILED_SAVE);
+    } else if (scenario == "borrowed") {
+        assert(!releases && retained[0] == 'f');
+    } else {
+        assert(releases == 1 && !sets && !cfg.wifi_security);
+        home.security = 1;
+        home.validate_ca = true;
+        start_attempt(home);
+        assert(allocations == 2 && !sets && state == WIFI_ST_RETRY_WAIT);
+    }
+}
 
 // The CA becomes available during an outage. A failed intervening attempt
 // must neither postpone the normal retry nor make it run immediately.
@@ -155,6 +218,11 @@ static void test_retry_deadline(bool boot) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     std::string scenario = argv[1];
+    if (scenario == "saved-change" || scenario == "personal" || scenario == "borrowed" ||
+        scenario == "rollback" || scenario == "save-failed") {
+        test_profile_change(scenario);
+        return 0;
+    }
     if (scenario == "boot-deadline" || scenario == "drop-deadline") {
         test_retry_deadline(scenario == "boot-deadline");
         return 0;

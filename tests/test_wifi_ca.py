@@ -19,6 +19,7 @@ class WifiCertificateTests(unittest.TestCase):
                            cwd=ROOT, check=True)
             # Each process starts with a cold certificate buffer.
             for scenario in ("reload", "boot", "trial", "restore", "portal",
-                             "boot-deadline", "drop-deadline", "fragmented", "early-miss"):
+                             "boot-deadline", "drop-deadline", "fragmented", "early-miss",
+                             "saved-change", "personal", "borrowed", "rollback", "save-failed"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, scenario], check=True)

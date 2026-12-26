@@ -63,6 +63,11 @@ static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
 static bool boot_connect_pending = false;
 
+// Startup and the Wi-Fi loop own the reservation until the first handoff.
+// The supplicant can keep the address even after EAP is disabled.
+static bool ca_borrowed = false;
+static char* ca_buffer = nullptr;
+
 // Written from the WiFi event task, read from loop()
 static volatile int last_disconnect_reason = 0;
 static volatile uint32_t disconnect_count = 0;
@@ -108,12 +113,15 @@ static bool auth_mode_is_enterprise(uint8_t mode) {
     return false;
 }
 
-// The supplicant retains the pointer. Only startup and the Wi-Fi loop call
-// this, and every attempt reloads the current file into the same buffer.
 static char* enterprise_ca_buffer() {
-    static char* pem = nullptr;
-    if (!pem) pem = static_cast<char*>(malloc(MAX_CA_PEM));
-    return pem;
+    if (!ca_buffer) ca_buffer = static_cast<char*>(malloc(MAX_CA_PEM));
+    return ca_buffer;
+}
+
+static void release_unused_ca(const WifiTrialParams& saved) {
+    if (!ca_buffer || ca_borrowed || (saved.security == 1 && saved.validate_ca)) return;
+    free(ca_buffer);
+    ca_buffer = nullptr;
 }
 
 // Map an esp-idf disconnect reason onto something a user can act on. The point
@@ -186,6 +194,7 @@ static bool enterprise_apply(const WifiTrialParams& p) {
             n = config_ca_read(ca_pem, MAX_CA_PEM);
         }
         if (n == stored && n > 0) {
+            ca_borrowed = true;
             // +1: the supplicant expects the terminating NUL to be counted
             EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1);
             ca_loaded = true;
@@ -216,6 +225,9 @@ static void start_attempt(const WifiTrialParams& p) {
     assoc_done = false;
 
     WiFi.disconnect(false);
+
+    // An interrupted boot scan may still need its reservation for rollback.
+    if (!trial_active) release_unused_ca(p);
 
     if (p.security == 1) {
         if (!enterprise_apply(p)) {
@@ -276,7 +288,9 @@ static bool persist_trial(const WifiTrialParams& p) {
         cfg.wifi_eap_password[0] = '\0';
         cfg.wifi_anon_identity[0] = '\0';
     }
-    return config_save();
+    if (!config_save()) return false;
+    release_unused_ca(p);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
