@@ -1012,6 +1012,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const sectionName = labels[validId];
             I18n.text(document.getElementById('config-page-title'), sectionName ? sectionName + ' Configuration' : 'Configuration');
             history.replaceState(null, '', validId === 'glucose' ? location.pathname : '#' + validId);
+            syncCompanionPreview();
             setNavOpen(false);
             if (validId === 'connection') { pollWifiStatus(); loadWifiScan(); }
             if (validId === 'display' || validId === 'weather') updateCurrentMode();
@@ -1132,6 +1133,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             if (sel.value) document.getElementById('timezone_custom').value = sel.value;
         }
 
+        let companionPreviewTimer = null;
         let companionPreviewMood = 'awake';
         let companionPreviewMs = 0;
         const companionReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1162,6 +1164,29 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const pause = document.getElementById('ambient-preview-pause');
             I18n.text(pause, companionPreviewPlaying ? 'Pause preview' : 'Play preview');
             pause.setAttribute('aria-pressed', String(!companionPreviewPlaying));
+        }
+
+        function companionPreviewVisible() {
+            return activeTab === 'ambient' && !document.hidden && document.getElementById('ambient_enabled').checked;
+        }
+
+        function advanceCompanionPreview() {
+            if (!companionPreviewPlaying || !companionPreviewVisible() ||
+                !document.getElementById('ambient-companion-preview').getClientRects().length) return;
+            companionPreviewMs += 100;
+            drawCompanionPreview();
+        }
+
+        function syncCompanionPreview() {
+            const visible = companionPreviewVisible();
+            if (visible && companionPreviewPlaying) {
+                if (companionPreviewTimer === null) companionPreviewTimer = setInterval(advanceCompanionPreview, 100);
+            } else if (companionPreviewTimer !== null) {
+                clearInterval(companionPreviewTimer);
+                companionPreviewTimer = null;
+            }
+            // Re-read the form on entry, even when paused or using reduced motion.
+            if (visible) drawCompanionPreview();
         }
 
         function setupToggleCards() {
@@ -1553,7 +1578,6 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 if (c.color_high) document.getElementById('color_high').value = c.color_high;
                 if (c.color_urgent_high) document.getElementById('color_urgent_high').value = c.color_urgent_high;
                 if (c.color_stale) document.getElementById('color_stale').value = c.color_stale;
-                drawCompanionPreview();
                 ['urgent_low','low','in_range','high','urgent_high','stale'].forEach(k => {
                     const inp = document.getElementById('color_' + k);
                     const hex = document.getElementById('hex_' + k);
@@ -1629,6 +1653,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
                 // Apply toggle card collapse state after values are loaded
                 setupToggleCards();
+                syncCompanionPreview();
             } catch (e) {
                 showToast('Failed to load config', 'error');
             }
@@ -2030,33 +2055,29 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         ['ambient_character', 'ambient_style', 'ambient_use_glucose_colors', 'companion-preview-range'].forEach(id => {
             document.getElementById(id).addEventListener('change', () => {
                 companionPreviewMs = 0;
-                drawCompanionPreview();
+                syncCompanionPreview();
             });
         });
         document.querySelectorAll('[data-companion-mood]').forEach(button => {
             button.addEventListener('click', () => {
                 companionPreviewMood = button.dataset.companionMood;
                 companionPreviewMs = 0;
-                drawCompanionPreview();
+                syncCompanionPreview();
             });
         });
         document.getElementById('ambient-preview-pause').addEventListener('click', () => {
             companionPreviewPlaying = !companionPreviewPlaying;
-            drawCompanionPreview();
+            syncCompanionPreview();
         });
         companionReducedMotion.addEventListener('change', event => {
-            if (event.matches) { companionPreviewPlaying = false; drawCompanionPreview(); }
+            if (event.matches) { companionPreviewPlaying = false; syncCompanionPreview(); }
         });
-        drawCompanionPreview();
-        setInterval(() => {
-            if (!companionPreviewPlaying || document.hidden ||
-                !document.getElementById('ambient-companion-preview').getClientRects().length) return;
-            companionPreviewMs += 100;
-            drawCompanionPreview();
-        }, 100);
+        document.getElementById('ambient_enabled').addEventListener('change', syncCompanionPreview);
+        document.addEventListener('visibilitychange', syncCompanionPreview);
+        document.addEventListener('languagechange', syncCompanionPreview);
 
         ['color_low','color_in_range','color_high'].forEach(id => {
-            document.getElementById(id).addEventListener('input', drawCompanionPreview);
+            document.getElementById(id).addEventListener('input', syncCompanionPreview);
         });
 
         loadConfig();
