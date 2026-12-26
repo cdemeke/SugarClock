@@ -1,6 +1,8 @@
 import { renderFrame, describeFrame } from "./pixel-renderer.js?v=restored-1";
 import { DEVICE_GEOMETRY as geometry } from "./device-geometry.js";
 
+const BACKGROUND = "#07090a";
+
 /** Reusable 32 × 8 display. Set .state; listen for bubbling `clock-button` events. */
 export class VirtualSugarClock extends HTMLElement {
   constructor() {
@@ -23,6 +25,10 @@ export class VirtualSugarClock extends HTMLElement {
       </style><div class="device"><div class="buttons"><button aria-label="Left physical button" title="Left: next · hold: glucose" data-button="left"></button><button aria-label="Middle physical button" title="Middle: brightness · double tap: IP · hold: snooze" data-button="middle"></button><button aria-label="Right physical button" title="Right: interact / start or pause · hold: reset" data-button="right"></button></div><i class="sensor" aria-hidden="true"></i><div class="face" aria-hidden="true"></div><div class="screen"><canvas width="1280" height="320" role="img" aria-label="Virtual SugarClock pixel display"></canvas></div></div>`;
     this.canvas = this.shadowRoot.querySelector("canvas");
     this.ctx = this.canvas.getContext("2d");
+    this.canvas.addEventListener?.("contextrestored", () => {
+      this.lastPaint = null;
+      this.draw();
+    });
     this.shadowRoot.querySelectorAll("button").forEach((button) => {
       let held = false,
         timer;
@@ -88,8 +94,7 @@ export class VirtualSugarClock extends HTMLElement {
   draw() {
     if (!this._state) return;
     const now = Date.now(),
-      frame = renderFrame(this._state, now),
-      ctx = this.ctx;
+      frame = renderFrame(this._state, now);
     const key =
       this._state.mode +
       ":" +
@@ -99,18 +104,38 @@ export class VirtualSugarClock extends HTMLElement {
       this.lastKey = key;
     }
     const progress = Math.min(1, (now - this.transition) / 230);
-    const pitch = this.canvas.width / geometry.columns;
-    const fill = pitch * geometry.pixelFillFraction;
-    const inset = (pitch - fill) / 2;
     const brightness = Math.max(
       0.12,
       Math.min(1, Math.sqrt((this._state.brightness ?? 200) / 200)),
     );
-    ctx.fillStyle = "#07090a";
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.save();
     // Fade intensity only: fractional-pixel vertical slides cannot occur on the matrix.
-    ctx.globalAlpha = (0.35 + 0.65 * progress) * brightness;
+    this.paint(frame, (0.35 + 0.65 * progress) * brightness);
+    const description = describeFrame(this._state);
+    if (this.canvas.getAttribute("aria-label") !== description)
+      this.canvas.setAttribute("aria-label", description);
+  }
+  paint(frame, alpha) {
+    const { width, height } = this.canvas;
+    const ctx = this.ctx;
+    const last = this.lastPaint;
+    if (
+      last &&
+      last.alpha === alpha &&
+      last.width === width &&
+      last.height === height &&
+      // reset() and even same-size canvas resizes reset fillStyle to black.
+      ctx.fillStyle === BACKGROUND &&
+      frame.every((color, i) => color === last.frame[i])
+    )
+      return;
+
+    const pitch = width / geometry.columns;
+    const fill = pitch * geometry.pixelFillFraction;
+    const inset = (pitch - fill) / 2;
+    ctx.fillStyle = BACKGROUND;
+    ctx.fillRect(0, 0, width, height);
+    ctx.save();
+    ctx.globalAlpha = alpha;
     for (let i = 0; i < 256; i++) {
       const color = frame[i];
       const x = (i % 32) * pitch + inset;
@@ -143,9 +168,7 @@ export class VirtualSugarClock extends HTMLElement {
       ctx.fill();
     }
     ctx.restore();
-    const description = describeFrame(this._state);
-    if (this.canvas.getAttribute("aria-label") !== description)
-      this.canvas.setAttribute("aria-label", description);
+    this.lastPaint = { frame, alpha, width, height };
   }
 }
 customElements.define("virtual-sugar-clock", VirtualSugarClock);
