@@ -27,6 +27,9 @@ struct MeasuredStation : WiFiStub {
 uint64_t sim_now = 100;
 unsigned long millis() { return uint32_t(sim_now); }
 void sim_log(const char*, const char*) {}
+// Exercise station address polling with no Bluetooth session or pairing window.
+bool ble_is_connected() { return false; }
+bool ble_pairing_open() { return false; }
 static AppConfig cfg = {};
 AppConfig& config_get() { return cfg; }
 bool config_has_wifi() { return cfg.wifi_ssid[0] != '\0'; }
