@@ -17,6 +17,16 @@ import SwiftUI
     private var pollTask: Task<Void, Never>?
     private var activeHost: String?
     private var activeIdentity: String?
+    /// The clock `rgb` belongs to. Kept after `stop()`, unlike `activeIdentity`.
+    private var pictureIdentity: String?
+    private var sessionReady = false
+    /// Changes whenever polling stops, so a late reply cannot touch the next target.
+    private var generation = 0
+    /// Orders replies, so a slow one cannot undo a newer one from the same clock.
+    private var lastRequest = 0
+    private var lastReply = 0
+    /// Older firmware only: the previous identity check at this address passed.
+    private var addressVerified = false
     private var consecutiveFailures = 0
     private var etag: String?
 
@@ -30,10 +40,25 @@ import SwiftUI
         session = URLSession(configuration: config)
     }
 
-    func start(host: String?, expectedIdentity: String?) {
+    /// False for one update after a switch, until the old picture is cleared.
+    func hasPicture(of clockID: String?) -> Bool {
+        hasFrame && clockID != nil && pictureIdentity == clockID
+    }
+
+    /// Follow the session: start, keep or stop polling as `ClockModel` allows.
+    func sync(with model: ClockModel, sceneActive: Bool) {
+        guard sceneActive, let source = model.livePreviewSource else {
+            stop(clearFrame: !model.sessionReady)
+            return
+        }
+        start(host: source.host, expectedIdentity: source.identity, sessionReady: source.sessionReady)
+    }
+
+    func start(host: String?, expectedIdentity: String?, sessionReady: Bool = true) {
         #if DEBUG
         if ScreenshotPreview.requestedScreen != nil {
-            loadSamplePreviewFrame()
+            pictureIdentity = expectedIdentity
+            if sessionReady { loadSamplePreviewFrame() } else { stop(clearFrame: true) }
             return
         }
         #endif
@@ -41,15 +66,26 @@ import SwiftUI
             stop(clearFrame: true)
             return
         }
-        if activeHost == host, activeIdentity == expectedIdentity, pollTask != nil { return }
+        // Keep an early picture when its session becomes ready. Otherwise a new
+        // session starts over at once instead of waiting out an early back-off,
+        // and a lost one clears the picture.
+        if activeHost == host, activeIdentity == expectedIdentity, pollTask != nil,
+           self.sessionReady == sessionReady || (sessionReady && live) {
+            self.sessionReady = sessionReady
+            return
+        }
         let changedTarget = activeHost != host || activeIdentity != expectedIdentity
-        stop(clearFrame: changedTarget)
+        stop(clearFrame: changedTarget || !sessionReady)
         activeHost = host
         activeIdentity = expectedIdentity
+        pictureIdentity = expectedIdentity
+        self.sessionReady = sessionReady
         pollTask = Task { [weak self] in
             guard let self else { return }
+            var pacing = LivePreviewPacing()
             while !Task.isCancelled {
-                let delayMs = await self.fetchOnce(host: host, expectedIdentity: expectedIdentity)
+                let reply = await self.fetchOnce(host: host, expectedIdentity: expectedIdentity)
+                let delayMs = pacing.wait(reply, sessionReady: self.sessionReady)
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
         }
@@ -58,6 +94,8 @@ import SwiftUI
     func stop(clearFrame: Bool = false) {
         pollTask?.cancel()
         pollTask = nil
+        generation += 1
+        addressVerified = false
         activeHost = nil
         activeIdentity = nil
         consecutiveFailures = 0
@@ -105,12 +143,16 @@ import SwiftUI
     /// immediately before sending any mutating `POST /api/display/*`.
     func step(_ direction: String, using model: ClockModel) async {
         guard let host = activeHost, let expectedIdentity = activeIdentity, !switching else { return }
+        let started = generation
         switching = true
         defer { switching = false }
-        if let mode = await model.stepDisplay(direction) {
+        let mode = await model.stepDisplay(direction)
+        guard generation == started else { return }
+        if let mode {
             modeName = Self.friendlyMode(mode)
         }
         try? await Task.sleep(for: .milliseconds(160))
+        guard generation == started else { return }
         _ = await fetchOnce(host: host, expectedIdentity: expectedIdentity)
     }
 
@@ -133,12 +175,36 @@ import SwiftUI
     }
 
     private func verifyFrameIdentity(host: String, expectedIdentity: String, response: HTTPURLResponse) async -> Bool {
-        if let headerID = response.value(forHTTPHeaderField: "X-Device-Id")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased(), !headerID.isEmpty {
-            return headerID == expectedIdentity.uppercased()
+        Self.headerIdentity(response) == expectedIdentity.uppercased()
+    }
+
+    private static func headerIdentity(_ response: HTTPURLResponse) -> String? {
+        let id = response.value(forHTTPHeaderField: "X-Device-Id")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return id?.isEmpty == false ? id : nil
+    }
+
+    /// A picture reply that names its clock. Older firmware leaves that out, and
+    /// `/api/debug` is a separate request: the address could change hands in
+    /// between. So its picture counts only between two passing checks, and the
+    /// first one is asked for again. Unnamed replies are treated as another clock's.
+    private func namedReply(for req: URLRequest, host: String, expectedIdentity: String) async throws -> (Data, URLResponse) {
+        let checkedBefore = addressVerified, started = generation
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, [200, 204, 304].contains(http.statusCode),
+              Self.headerIdentity(http) == nil else {
+            if generation == started { addressVerified = false }
+            return (data, response)
         }
-        return await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
+        let matches = await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
+        guard generation == started else { throw CancellationError() }
+        addressVerified = matches
+        guard matches else { return (data, response) }
+        guard checkedBefore else { return try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity) }
+        var headers = http.allHeaderFields as? [String: String] ?? [:]
+        headers["X-Device-Id"] = expectedIdentity
+        return (data, HTTPURLResponse(url: http.url ?? req.url!, statusCode: http.statusCode,
+                                      httpVersion: nil, headerFields: headers) ?? response)
     }
 
     private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
@@ -146,9 +212,14 @@ import SwiftUI
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let started = generation
+        lastRequest += 1
+        let request = lastRequest
         do {
-            let (data, response) = try await session.data(for: req)
-            guard !Task.isCancelled, let http = response as? HTTPURLResponse else { return 500 }
+            let (data, response) = try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity)
+            guard !Task.isCancelled, generation == started, request > lastReply,
+                  let http = response as? HTTPURLResponse else { return 500 }
+            lastReply = request
             let validStatus = http.statusCode == 204 || http.statusCode == 304 ||
                 (http.statusCode == 200 && data.count == Self.byteCount)
             guard validStatus else {
@@ -182,6 +253,8 @@ import SwiftUI
                 return 350
             }
         } catch {
+            guard generation == started, request > lastReply else { return 500 }
+            addressVerified = false
             recordFailure()
             return 1500
         }
@@ -209,8 +282,9 @@ struct LiveClockDisplayCard: View {
     @StateObject private var poller = LiveDisplayPoller()
     var embeddedInHero: Bool = false
 
-    /// Only trust the actively verified local-network session host (never an
-    /// unverified cached IP that DHCP may have reassigned to another clock).
+    /// Controls only trust the actively verified local-network session host
+    /// (never an unverified cached IP that DHCP may have reassigned to another
+    /// clock). The picture may start earlier: see `ClockModel.livePreviewSource`.
     private var clockHost: String? {
         guard model.sessionReady else { return nil }
         return model.activeLink?.host
@@ -228,7 +302,7 @@ struct LiveClockDisplayCard: View {
         }
         .onAppear { syncPolling() }
         .onDisappear { poller.stop(clearFrame: false) }
-        .onChange(of: clockHost) { _, _ in syncPolling() }
+        .onChange(of: model.livePreviewSource) { _, _ in syncPolling() }
         .onChange(of: model.selected?.id) { _, _ in syncPolling() }
         .onChange(of: model.sessionReady) { _, _ in syncPolling() }
         .onChange(of: model.busy) { _, _ in syncPolling() }
@@ -242,7 +316,7 @@ struct LiveClockDisplayCard: View {
         VStack(spacing: 14) {
             // Sleek TC001 dark chassis + 32x8 pixel matrix
             ZStack(alignment: .topTrailing) {
-                if poller.hasFrame {
+                if poller.hasPicture(of: model.selected?.id) {
                     MatrixPixelCanvas(rgb: poller.rgb)
                         .aspectRatio(4, contentMode: .fit)
                         .opacity(poller.live ? 1 : 0.45)
@@ -293,7 +367,7 @@ struct LiveClockDisplayCard: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(poller.live ? SugarTheme.accent : SugarTheme.secondary.opacity(0.45))
+                            .fill(poller.live && clockHost != nil ? SugarTheme.accent : SugarTheme.secondary.opacity(0.45))
                             .frame(width: 7, height: 7)
                         Text(statusCaption)
                             .font(.system(size: 13, weight: .semibold))
@@ -332,6 +406,7 @@ struct LiveClockDisplayCard: View {
     }
 
     private var statusCaption: String {
+        if poller.live, clockHost == nil { return "Connecting…" }
         if poller.live {
             return poller.modeName.isEmpty ? "Live display" : "Live · \(poller.modeName)"
         }
@@ -381,11 +456,7 @@ struct LiveClockDisplayCard: View {
     }
 
     private func syncPolling() {
-        guard scenePhase == .active, model.sessionReady, !model.busy, model.settingsUpdatePhase == .idle else {
-            poller.stop(clearFrame: !model.sessionReady)
-            return
-        }
-        poller.start(host: clockHost, expectedIdentity: model.selected?.id)
+        poller.sync(with: model, sceneActive: scenePhase == .active)
     }
 
     private static func trendSymbol(_ trend: String) -> String {

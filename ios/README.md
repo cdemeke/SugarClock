@@ -8,6 +8,7 @@ Open `ios/SugarClock.xcodeproj`, choose the SugarClock scheme and an iPhone. Sel
 
 ```sh
 swift test --package-path ios
+./ios/check_live_preview.sh # live picture polling and identity checks
 xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock \
   -destination 'generic/platform=iOS' -configuration Release \
   CODE_SIGNING_ALLOWED=NO build
