@@ -49,7 +49,45 @@ const WifiScanEntry* wifi_scan_get(int i) {return (i>=0 && i<scan_cache_count) ?
 bool ota_is_busy() {return otaBusy;}
 #include "wifi_scan.inc"
 #include "ble_scan.inc"
+struct ConfigGuard {ConfigGuard() {}};
+WifiTrialParams trial_params{},pending_params{};
+bool trial_requested=false,trial_active=false;
+unsigned long trial_start_ms=0;
+WifiTrialState trial_state=WIFI_TRIAL_CONNECTED;
+char trial_detail[96]="Connected. IP 192.0.2.42";
+const char* wifi_trial_detail() {return trial_detail;}
+const char* wifi_trial_status_str() {return trial_state==WIFI_TRIAL_CONNECTED ? "connected":"associating";}
+void status(JsonObject o) {o["wifi"]="CONNECTED";o["ota"]["state"]="idle";}
+#include "ble_trial.inc"
+
+void trial_replies() {
+ JsonDocument in,out;
+ WifiTrialParams p{};strcpy(p.ssid,"Home");
+ in["trial_only"]=true;
+ queueTrial(p,in,out);
+ assert(out["state"]=="queued" && out["trial_id"]==1);
+ out.clear();queueTrial(p,in,out);
+ assert(out["error"]=="busy" && out["trial_id"].isNull());
+ // The previous result must not identify the newly queued trial.
+ out.clear();readStatus(in,out.to<JsonObject>());
+ assert(out["trial_id"]==0 && out["trial"]=="connected" && out["trial_detail"]=="Connected. IP 192.0.2.42");
+ trial_begin();
+ readStatus(in,out.to<JsonObject>());
+ assert(out.size()==2 && out["trial_id"]==1 && out["trial"]=="associating" && out["trial_detail"].isNull());
+ in["trial_only"]=false;readStatus(in,out.to<JsonObject>());
+ assert(out["trial_id"]==1 && out["wifi"]=="CONNECTED" && out["ota"]["state"]=="idle");
+ // Absent or nonboolean flags leave legacy replies unchanged.
+ in.clear();readStatus(in,out.to<JsonObject>());
+ assert(out.size()==2 && out["wifi"]=="CONNECTED");
+ in["trial_only"]=1;readStatus(in,out.to<JsonObject>());
+ assert(out.size()==2 && out["wifi"]=="CONNECTED");
+ trial_active=false;in.clear();out.clear();queueTrial(p,in,out);
+ assert(out.size()==1 && out["state"]=="queued");
+ trial_begin();assert(wifi_trial_generation()==2);
+}
+
 int main() {
+ trial_replies();
  JsonDocument out;
  WiFi.result=WIFI_SCAN_FAILED;
  execute_scan("wifi.scan",out);

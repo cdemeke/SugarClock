@@ -219,6 +219,23 @@ void status(JsonObject o) {
  bool pending=fleet_request_pending();
  ota["request_pending"]=pending;ota["request_failed"]=!pending && fleet_request_failed();
 }
+void queueTrial(const WifiTrialParams& p,JsonDocument& in,JsonDocument& out) {
+ if(!wifi_trial_start(p)) {out["error"]="busy";return;}
+ out["state"]="queued";
+ // Only one trial can be queued. wifi_loop begins it before the next ble_loop.
+ if(in["trial_only"].is<bool>() && in["trial_only"].as<bool>()) out["trial_id"]=wifi_trial_generation()+1;
+}
+void readStatus(JsonDocument& in,JsonObject o) {
+ if(in["trial_only"].is<bool>()) {
+  o["trial_id"]=wifi_trial_generation();
+  if(in["trial_only"].as<bool>()) {
+   o["trial"]=wifi_trial_status_str();
+   if(*wifi_trial_detail()) o["trial_detail"]=wifi_trial_detail();
+   return;
+  }
+ }
+ status(o);
+}
 void execute(JsonDocument& in,JsonDocument& out) {
  out["v"]=1;out["id"]=workID;out["state"]="applied";
  const char* op=in["op"]|"";
@@ -239,7 +256,7 @@ void execute(JsonDocument& in,JsonDocument& out) {
   if(page<0 || page>10) { out["error"]="invalid_page";return; }
   auto fields=out["fields"].to<JsonArray>();for(size_t i=page*16;i<all.size() && i<size_t((page+1)*16);++i) fields.add(all[i]);
   out["more"]=(page+1)*16<int(all.size());
- } else if(!strcmp(op,"status.get")) status(out["status"].to<JsonObject>());
+ } else if(!strcmp(op,"status.get")) readStatus(in,out["status"].to<JsonObject>());
  else if(!strcmp(op,"settings.patch")) {
   if(ota_is_busy()) { out["error"]="busy";return; }
   ConfigGuard guard;AppConfig candidate=config_get();JsonObjectConst patch=in["patch"].as<JsonObjectConst>();
@@ -270,7 +287,7 @@ void execute(JsonDocument& in,JsonDocument& out) {
     strncpy(p.password,p.security?candidate.wifi_eap_password:candidate.wifi_password,sizeof(p.password)-1);
     strncpy(p.identity,candidate.wifi_identity,sizeof(p.identity)-1);strncpy(p.anon_identity,candidate.wifi_anon_identity,sizeof(p.anon_identity)-1);p.validate_ca=candidate.wifi_validate_ca;
   }
-  if(!wifi_trial_start(p)) out["error"]="busy";else out["state"]="queued";
+  queueTrial(p,in,out);
   memset(&p,0,sizeof(p));
  } else if(!strcmp(op,"ota.check") || !strcmp(op,"ota.install")) {
   OtaRequestResult r=!strcmp(op,"ota.check")?ota_request_check():ota_request_install(true);

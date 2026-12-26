@@ -201,7 +201,28 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var schemaIdentity:SchemaIdentity?
     private var schemaProgressIdentity:SchemaIdentity?
     private var schemaProgress=SchemaProgress()
-    private var wifiTrial:(id:UUID,ssid:String,previousDetail:String?)?
+    private struct WiFiTrial {
+        let id:UUID
+        let clockID:String
+        let ssid:String
+        let security:Int?
+        let previousDetail:String?
+        let sameSSID:Bool
+        let generation:UInt32?
+        var confirmed=false
+
+        struct Superseded:Error {}
+        func matches(_ reply:[String:Any]) throws -> Bool {
+            guard let generation else {return reply["trial_id"]==nil}
+            guard let value=reply["trial_id"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                  let observed=value as? UInt32 else {return false}
+            // A queued trial can still see its predecessor. A newer trial from
+            // another setup client permanently replaces ours, even across wrap.
+            if Int32(bitPattern:observed &- generation)>0 {throw Superseded()}
+            return observed==generation
+        }
+    }
+    private var wifiTrial:WiFiTrial?
     private var client:ClockRequesting? {
         didSet {wifiTrial=nil}
     }
@@ -849,6 +870,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         let response=try await client.request("settings.get")
         guard let loaded=response["settings"] as? [String:Any] else {throw ClockError.malformed}
         try Task.checkCancellation()
+        publishSettings(loaded,response:response)
+    }
+    private func publishSettings(_ loaded:[String:Any],response:[String:Any]) {
         settings=loaded;lastSettingsRefresh=Date();settingsDurable=response["saved"] as? Bool == true
         settingsDurabilityReported=response["durability_reported"] as? Bool ?? true
         verifyPendingSave(loaded,durable:settingsDurable,durabilityReported:settingsDurabilityReported)
@@ -1014,27 +1038,157 @@ private struct EstablishedRoute:@unchecked Sendable {
             return false
         }
     }
-    /// Bind the onboarding poll to an accepted trial on this Bluetooth session.
-    /// Keep only its SSID, never the credential patch.
+    /// Bind onboarding to a fresh acknowledgement on this client. Never keep the credential patch.
     @discardableResult func startWiFiTrial(_ patch:[String:Any]) async -> UUID? {
-        guard canSend else {return nil}
-        await command("wifi.trial",fields:["patch":patch])
-        return wifiTrial?.id
+        guard canSend, !Task.isCancelled, let client, let clock=selected, let ssid=patch["wifi_ssid"] as? String, !ssid.isEmpty else {return nil}
+        let id=UUID()
+        let previousDetail=status["trial"] as? String=="connected" ? status["trial_detail"] as? String:nil
+        let sameSSID=settings["wifi_ssid"] as? String==ssid
+        let bluetooth=activeLink == .bluetooth
+        wifiTrial=nil
+        operationTitle="Updating clock…"
+        await perform {
+            try Task.checkCancellation()
+            var fields:[String:Any]=["patch":patch]
+            if bluetooth {fields["trial_only"]=true}
+            let result=try await client.request("wifi.trial",fields:fields)
+            guard let state=result["state"] as? String, state=="queued" || state=="applied" else {
+                throw ClockError.rejected("The clock rejected the Wi-Fi request.")
+            }
+            guard !Task.isCancelled, self.client === client else {return}
+            let trial=WiFiTrial(id:id,clockID:clock.id,ssid:ssid,security:patch["wifi_security"] as? Int,
+                                previousDetail:previousDetail,sameSSID:sameSSID,generation:result["trial_id"] as? UInt32)
+            guard try trial.matches(result), self.selected?.id==clock.id else {throw ClockError.malformed}
+            // Older firmware ignores trial_only. Keep its initial refresh, but
+            // never use that first snapshot as confirmation of a fresh trial.
+            if trial.generation==nil {try await self.refreshLegacyTrial(trial,client:client)}
+            guard !Task.isCancelled, self.client === client, self.sessionReady, self.linkConnected else {return}
+            self.wifiTrial=trial
+        }
+        return wifiTrial?.id==id && !Task.isCancelled ? id:nil
+    }
+
+    enum WiFiTrialResult:Equatable {case joined, failed(String), unconfirmed}
+
+    private func currentTrial(_ trial:WiFiTrial) -> Bool {
+        !Task.isCancelled && wifiTrial?.id==trial.id && selected?.id==trial.clockID && sessionReady && linkConnected
+    }
+
+    // Stage both BLE replies on the original connection. A dropped status read
+    // must not leave half a refresh in the model or local draft.
+    private func readTrialSnapshot(_ trial:WiFiTrial,client:ClockRequesting) async throws
+        -> (read:[String:Any],loaded:[String:Any],snapshot:[String:Any]) {
+        let read=try await client.request("settings.get")
+        try Task.checkCancellation()
+        guard self.client === client, selected?.id==trial.clockID, sessionReady, linkConnected,
+              read["state"] as? String=="applied", let loaded=read["settings"] as? [String:Any] else {throw ClockError.malformed}
+        // Wi-Fi metadata isn't in the editable schema. Require both the original
+        // settings keys and all advertised fields, including secret presence flags.
+        let required=fields.compactMap { field -> String? in
+            guard let key=field["key"] as? String else {return nil}
+            return field["type"] as? String=="secret" ? key+"_configured":key
+        }
+        guard Set(settings.keys).union(required).allSatisfy({loaded[$0] != nil && !(loaded[$0] is NSNull)}) else {throw ClockError.malformed}
+        let full=try await client.request("status.get",fields:trial.generation==nil ? [:]:["trial_only":false])
+        try Task.checkCancellation()
+        guard self.client === client, selected?.id==trial.clockID, sessionReady, linkConnected,
+              full["state"] as? String=="applied", let snapshot=full["status"] as? [String:Any],
+              try trial.matches(snapshot) else {throw ClockError.malformed}
+        // Older clocks can omit optional diagnostics. A trial-only reply must
+        // never replace the full status snapshot.
+        if status["ota"] != nil, !(snapshot["ota"] is [String:Any]) {throw ClockError.malformed}
+        return (read,loaded,snapshot)
+    }
+
+    private func refreshLegacyTrial(_ trial:WiFiTrial,client:ClockRequesting) async throws {
+        guard activeLink == .bluetooth else {try await refresh();return}
+        let (read,loaded,snapshot)=try await readTrialSnapshot(trial,client:client)
+        publishSettings(loaded,response:read)
+        status=snapshot;lastStatusRefresh=Date()
+    }
+
+    private func readJoinedWiFi(_ trial:WiFiTrial,client:ClockRequesting) async throws -> WiFiTrialResult? {
+        let (read,loaded,snapshot)=try await readTrialSnapshot(trial,client:client)
+        guard currentTrial(trial), let state=snapshot["trial"] as? String else {return nil}
+        if state.hasPrefix("failed") {return .failed(snapshot["trial_detail"] as? String ?? "")}
+        func confirmed(_ value:Any?) -> Bool {
+            guard let flag=value as? NSNumber, CFGetTypeID(flag)==CFBooleanGetTypeID() else {return false}
+            return flag.boolValue
+        }
+        guard state=="connected" || state=="succeeded", snapshot["wifi"] as? String=="CONNECTED",
+              confirmed(read["saved"]), confirmed(snapshot["network_saved"]), confirmed(snapshot["configuration_saved"]),
+              let ssid=loaded["wifi_ssid"] as? String, ssid.utf8.elementsEqual(trial.ssid.utf8),
+              trial.security==nil || loaded["wifi_security"] as? Int==trial.security,
+              status.keys.allSatisfy({snapshot[$0] != nil}), snapshot["ota"] is [String:Any] else {return nil}
+        publishSettings(loaded,response:read)
+        status=snapshot;lastStatusRefresh=Date()
+        return .joined
+    }
+
+    func waitForWiFiTrial(_ id:UUID, sleep:(Duration) async throws -> Void = {try await Task.sleep(for:$0)}) async -> WiFiTrialResult {
+        guard let trial=wifiTrial, trial.id==id, !trial.confirmed, let client, canSend else {return .unconfirmed}
+        busy=true
+        defer {busy=false;if !sessionReady {startReconnect()}}
+        let result=await pollWiFiTrial(trial,client:client,sleep:sleep)
+        guard wifiTrial?.id==id else {return .unconfirmed}
+        guard currentTrial(trial) else {wifiTrial=nil;return .unconfirmed}
+        if result == .joined {wifiTrial?.confirmed=true}
+        else {wifiTrial=nil}
+        return result
+    }
+
+    private func pollWiFiTrial(_ trial:WiFiTrial,client:ClockRequesting,
+                               sleep:(Duration) async throws -> Void) async -> WiFiTrialResult {
+        let compact=trial.generation != nil
+        var sawProgress=false
+        // Compact polls cover the firmware's 25 s timeout. Preserve the legacy
+        // 16 full refreshes even when a slow link takes longer than 30 s.
+        let deadline=ContinuousClock.now + .seconds(30)
+        for _ in 0..<(compact ? 54:16) {
+            guard currentTrial(trial), !compact || ContinuousClock.now < deadline else {break}
+            do {
+                try await sleep(.milliseconds(compact ? 500:1500))
+                guard currentTrial(trial) else {break}
+                if compact {
+                    let probe=try await client.request("status.get",fields:["trial_only":true])
+                    guard currentTrial(trial), probe["state"] as? String=="applied",
+                          let sample=probe["status"] as? [String:Any], try trial.matches(sample),
+                          let state=sample["trial"] as? String else {continue}
+                    if state.hasPrefix("failed") {return .failed(sample["trial_detail"] as? String ?? "")}
+                    guard state=="connected" || state=="succeeded" else {continue}
+                    if let result=try await readJoinedWiFi(trial,client:client) {return result}
+                    continue
+                }
+
+                // Legacy BLE and LAN may finish before we ever see association.
+                // Only an idle result on the same SSID needs observed progress.
+                try await refreshLegacyTrial(trial,client:client)
+                guard currentTrial(trial) else {break}
+                let state=(status["trial"] as? String ?? "").lowercased()
+                if state.hasPrefix("failed") {return .failed(status["trial_detail"] as? String ?? "")}
+                if ["associating","authenticating","trying","connecting","running","pending"].contains(state) {
+                    sawProgress=true
+                    continue
+                }
+                guard settings["wifi_ssid"] as? String==trial.ssid else {continue}
+                if state=="connected" || state=="succeeded" {return .joined}
+                if state=="idle", (status["wifi"] as? String)?.uppercased()=="CONNECTED",
+                   !trial.sameSSID || sawProgress {return .joined}
+            } catch is WiFiTrial.Superseded {
+                return .unconfirmed
+            } catch {
+                // Retry only reads on this session. Never resend credentials.
+                if !currentTrial(trial) || error is CancellationError {break}
+            }
+        }
+        return .unconfirmed
     }
     func command(_ op:String,fields:[String:Any]=[:]) async {
         operationTitle="Updating clock…"
         await perform {
             guard let client=self.client else {throw ClockError.disconnected}
-            // A queued trial can briefly return its predecessor's success.
-            // An unchanged address is ambiguous, so leave it to discovery.
-            let previousDetail=self.status["trial"] as? String=="connected" ? self.status["trial_detail"] as? String:nil
             if op=="wifi.trial" {self.wifiTrial=nil}
             let result=try await client.request(op,fields:fields)
-            if op=="wifi.trial",self.client === client,self.activeLink == .bluetooth,
-               let state=result["state"] as? String,state=="queued" || state=="applied",
-               let patch=fields["patch"] as? [String:Any],let ssid=patch["wifi_ssid"] as? String,!ssid.isEmpty {
-                self.wifiTrial=(UUID(),ssid,previousDetail)
-            }
             self.message=result["state"] as? String=="queued" ? "Request queued. The clock is completing the operation." : "Request applied."
             if op.hasPrefix("ota."),let clock=self.selected {
                 let ota=self.status["ota"] as? [String:Any] ?? [:]
@@ -1228,18 +1382,14 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let response = try? await client.request(op) else {return nil}
         return response["mode"] as? String
     }
-    func tryUpgradeToLocalWiFi(after trialID:UUID?) async {
-        guard let localNetwork,let clock=selected,let client,activeLink == .bluetooth,
-              sessionReady,transport.connected,!Task.isCancelled else {return}
-        let trial=wifiTrial
-        // An older polling task must not initiate an upgrade for a newer trial.
-        guard trialID==trial?.id else {return}
-        func current() -> Bool {
-            !Task.isCancelled && self.client === client && transport.connected && sessionReady &&
-                selected?.id==clock.id && activeLink == .bluetooth && wifiTrial?.id==trial?.id
-        }
+    /// A confirmed join can proceed without a LAN route. A different trial
+    /// or session taking over during discovery must not advance the old setup.
+    @discardableResult func finishWiFiTrial(_ id:UUID) async -> Bool {
+        guard let trial=wifiTrial, trial.id==id, trial.confirmed, currentTrial(trial), let clock=selected else {return false}
+        defer {if wifiTrial?.id==id {wifiTrial=nil}}
+        guard let localNetwork,activeLink == .bluetooth else {return true}
         func trialHost() -> String? {
-            guard let trial,settings["wifi_ssid"] as? String==trial.ssid,
+            guard settings["wifi_ssid"] as? String==trial.ssid,
                   status["trial"] as? String=="connected",status["wifi"] as? String=="CONNECTED",
                   let saved=status["network_saved"] as? NSNumber,CFGetTypeID(saved)==CFBooleanGetTypeID(),saved.boolValue,
                   let detail=status["trial_detail"] as? String,detail != trial.previousDetail else {return nil}
@@ -1247,22 +1397,21 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         if let host=trialHost() {
             let verified=await localNetwork.verifyTrialHost(host,expecting:clock.id)
-            guard current() else {return}
+            guard currentTrial(trial) else {return false}
             if let verified,trialHost()==host {
-                wifiTrial=nil
                 rememberLocalHosts([verified])
                 upgradeIfIdle(clock:clock,host:host)
-                return
+                return true
             }
         }
         let found=await localNetwork.discover()
-        guard current() else {return}
+        guard currentTrial(trial) else {return false}
         if let match=found.first(where:{$0.identity==clock.id}) {
-            wifiTrial=nil
             rememberLocalHosts([match])
             lastUpgrade=nil
             preferLocalNetwork()
         }
+        return true
     }
     func disconnect() {
         stopReconnecting();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil;settingsDurable=false;settingsDurabilityReported=true;selected=nil;settings=[:];status=[:];fields=[];hello=[:];schemaIdentity=nil;networks=[];wifiScanMessage=""

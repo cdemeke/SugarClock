@@ -351,6 +351,7 @@ static void trial_begin() {
     memset(&pending_params,0,sizeof(pending_params));
     trial_active = true;
     trial_requested = false; }
+    wifi_trial_generation(true);
     trial_start_ms = millis();
     trial_state = WIFI_TRIAL_ASSOCIATING;
     trial_detail[0] = '\0';
