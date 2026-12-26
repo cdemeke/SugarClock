@@ -69,7 +69,9 @@ class FleetClientSecurityTests(unittest.TestCase):
         self.assertNotIn(valid, str(ctx.exception))
 
 
-class FleetMCPServerEndToEndTests(unittest.TestCase):
+class FleetMCPServerCase(unittest.TestCase):
+    """Real Fleet server on an ephemeral port with synthetic clocks."""
+
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
@@ -119,6 +121,8 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         payload = json.loads(result["content"][0]["text"])
         return result["isError"], payload
 
+
+class FleetMCPServerEndToEndTests(FleetMCPServerCase):
     def test_tool_exposure_modes(self):
         read_only = self._make_mcp(read_only=True)
         self.assertEqual(
@@ -518,6 +522,104 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("total=24", buf.getvalue())
             self.assertIn("online=9", buf.getvalue())
+
+
+class FleetMCPWriteReplyTests(FleetMCPServerCase):
+    def _stdio_call(self, mcp, name, arguments):
+        stdin = io.StringIO(
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+            + "\n"
+        )
+        stdout = io.StringIO()
+        mcp.serve(stdin=stdin, stdout=stdout)
+        result = json.loads(stdout.getvalue())["result"]
+        return result["isError"], json.loads(result["content"][0]["text"])
+
+    def _assert_compact(self, reply, *, targets):
+        self.assertNotIn("targets", reply["rollout"])
+        self.assertEqual(reply["rollout"]["target_count"], targets)
+        outcomes = dict(reply["rollout"]["outcomes"])
+        outcomes.pop("waiting_for_contact")  # subset of targeted
+        self.assertEqual(sum(outcomes.values()), targets)
+
+    def test_write_replies_omit_target_rows_but_keep_counts(self):
+        mcp = self._make_mcp(enable_stable=True)
+        _, releases = self._call(mcp, "fleet_list_releases")
+        preview = next(r["id"] for r in releases["releases"] if r["channel"] == "preview")
+        stable = next(r["id"] for r in releases["releases"] if r["version"] == "0.5.0" and r["channel"] == "stable")
+
+        is_err, deployed = self._stdio_call(
+            mcp, "fleet_deploy_candidate", {"release_id": preview, "installation_ids": [self.desk_uuid]}
+        )
+        self.assertFalse(is_err, deployed)
+        self._assert_compact(deployed, targets=1)
+        self.assertEqual(deployed["rollout"]["target_installation_ids"], [self.desk_uuid])
+        self.assertEqual(deployed["stage_summary"]["targeted"], 1)
+
+        is_err, finished = self._stdio_call(mcp, "fleet_finish_candidate", {"rollout_id": deployed["rollout"]["id"]})
+        self.assertFalse(is_err, finished)
+        self._assert_compact(finished, targets=1)
+        self.assertIsNotNone(finished["rollout"]["ended_at"])
+        self.assertEqual(finished["stage_summary"]["gate"], "finished")
+
+        is_err, created = self._stdio_call(mcp, "fleet_create_stable_rollout", {"release_id": stable, "percentage": 10})
+        self.assertFalse(is_err, created)
+        rollout_id = created["rollout"]["id"]
+        canary_count = created["stage_summary"]["targeted"]
+        self.assertGreater(canary_count, 0)
+        self._assert_compact(created, targets=canary_count)
+
+        is_err, expanded = self._stdio_call(mcp, "fleet_update_rollout", {"rollout_id": rollout_id, "percentage": 100})
+        self.assertFalse(is_err, expanded)
+        total = expanded["rollout"]["cohort_count"]
+        self.assertGreater(total, canary_count)
+        self._assert_compact(expanded, targets=total)
+        self.assertEqual(expanded["stage_summary"]["targeted"], total)
+
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute(
+                "UPDATE rollout_targets SET status='failed', reason='manifest_error' "
+                "WHERE id=(SELECT id FROM rollout_targets WHERE rollout_id=? LIMIT 1)",
+                (rollout_id,),
+            )
+            conn.commit()
+        is_err, paused = self._stdio_call(mcp, "fleet_update_rollout", {"rollout_id": rollout_id, "paused": True})
+        self.assertFalse(is_err, paused)
+        self._assert_compact(paused, targets=total)
+        self.assertEqual(paused["rollout"]["outcomes"]["failed"], 1)
+        self.assertEqual(paused["stage_summary"]["failed"], 1)
+
+        is_err, retried = self._stdio_call(mcp, "fleet_retry_rollout", {"rollout_id": rollout_id})
+        self.assertFalse(is_err, retried)
+        self.assertEqual(retried["retried"], 1)
+        self._assert_compact(retried, targets=total)
+        self.assertEqual(retried["rollout"]["outcomes"]["failed"], 0)
+
+        # The rows left out above stay available where the tool descriptions point.
+        is_err, listed = self._call(mcp, "fleet_list_rollouts", {"include_targets": True})
+        self.assertFalse(is_err, listed)
+        rows = next(r["targets"] for r in listed["rollouts"] if r["id"] == rollout_id)
+        self.assertEqual(len(rows), total)
+
+    def test_deploy_reply_reports_the_servers_assignment_not_the_request(self):
+        class DroppingClient:
+            def create_rollout(self, **_kwargs):
+                return {
+                    "rollout": {
+                        "id": 7,
+                        "kind": "candidate",
+                        "target_count": 1,
+                        "targets": [{"installation_id": "clock-a", "status": "targeted"}],
+                    }
+                }
+
+        mcp = FleetMCPServer(DroppingClient)
+        is_err, reply = self._stdio_call(
+            mcp, "fleet_deploy_candidate", {"release_id": 1, "installation_ids": ["clock-a", "clock-b"]}
+        )
+        self.assertFalse(is_err, reply)
+        self.assertEqual(reply["rollout"]["target_installation_ids"], ["clock-a"])
 
 
 if __name__ == "__main__":

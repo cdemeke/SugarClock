@@ -497,6 +497,14 @@ def _handle_sync_releases(client: FleetClient, _args: dict[str, Any]) -> dict[st
     return {"observed_at": _utc_now_iso(), **data}
 
 
+def _without_targets(data: dict[str, Any]) -> dict[str, Any]:
+    """Drop per-clock rows from a write reply; target_count and outcomes still describe the result."""
+    rollout = data.get("rollout")
+    if not isinstance(rollout, dict):
+        return data
+    return {**data, "rollout": {k: v for k, v in rollout.items() if k != "targets"}}
+
+
 def _handle_deploy_candidate(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
     release_id = _require_int(args, "release_id", minimum=1)
     installation_ids = args.get("installation_ids")
@@ -513,14 +521,20 @@ def _handle_deploy_candidate(client: FleetClient, args: dict[str, Any]) -> dict[
         installation_ids=cleaned,
     )
     summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
-    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
+    reply = {"observed_at": _utc_now_iso(), **_without_targets(data), **({"stage_summary": summary} if summary else {})}
+    if summary:
+        # Read the assignment back from the server's rows, not from the request.
+        reply["rollout"]["target_installation_ids"] = [
+            target.get("installation_id") for target in data["rollout"].get("targets", [])
+        ]
+    return reply
 
 
 def _handle_finish_candidate(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
     data = client.finish_candidate(rollout_id)
     summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
-    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
+    return {"observed_at": _utc_now_iso(), **_without_targets(data), **({"stage_summary": summary} if summary else {})}
 
 
 def _handle_retry_rollout(
@@ -528,7 +542,7 @@ def _handle_retry_rollout(
 ) -> dict[str, Any]:
     rollout_id = _require_int(args, "rollout_id", minimum=1)
     data = client.retry_rollout(rollout_id, candidate_only=not enable_stable)
-    return {"observed_at": _utc_now_iso(), **data}
+    return {"observed_at": _utc_now_iso(), **_without_targets(data)}
 
 
 def _handle_create_stable_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
@@ -547,7 +561,7 @@ def _handle_create_stable_rollout(client: FleetClient, args: dict[str, Any]) -> 
         percentage=percentage,
     )
     summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
-    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
+    return {"observed_at": _utc_now_iso(), **_without_targets(data), **({"stage_summary": summary} if summary else {})}
 
 
 def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[str, Any]:
@@ -577,7 +591,7 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
                 )
     data = client.update_rollout(rollout_id, percentage=percentage, paused=paused)
     summary = build_stage_summary(data["rollout"]) if isinstance(data.get("rollout"), dict) else None
-    return {"observed_at": _utc_now_iso(), **data, **({"stage_summary": summary} if summary else {})}
+    return {"observed_at": _utc_now_iso(), **_without_targets(data), **({"stage_summary": summary} if summary else {})}
 
 
 READ_TOOLS: tuple[ToolDefinition, ...] = (
@@ -660,7 +674,7 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         name="fleet_deploy_candidate",
-        description="Create a candidate deployment targeting specific allowlisted test clock installation UUIDs. Requires rollouts:candidate scope and server-side allowlist membership for every target clock.",
+        description="Create a candidate deployment targeting specific allowlisted test clock installation UUIDs. Requires rollouts:candidate scope and server-side allowlist membership for every target clock. The reply lists the assigned clocks in rollout.target_installation_ids. Per-clock rows are omitted from the reply; read them with fleet_list_rollouts(include_targets=true).",
         input_schema={
             "type": "object",
             "properties": {
@@ -680,7 +694,7 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         name="fleet_finish_candidate",
-        description="End a candidate deployment and return its test clock(s) to the stable track without downgrading installed firmware. Requires rollouts:candidate scope.",
+        description="End a candidate deployment and return its test clock(s) to the stable track without downgrading installed firmware. Requires rollouts:candidate scope. Per-clock rows are omitted from the reply; read them with fleet_list_rollouts(include_targets=true).",
         input_schema={
             "type": "object",
             "properties": {
@@ -694,7 +708,7 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         name="fleet_retry_rollout",
-        description="Explicitly retry failed targets on an existing rollout. Boot rollbacks and succeeded installs are never reset.",
+        description="Explicitly retry failed targets on an existing rollout. Boot rollbacks and succeeded installs are never reset. The reply's retried field counts the clocks reset. Per-clock rows are omitted from the reply; read them with fleet_list_rollouts(include_targets=true).",
         input_schema={
             "type": "object",
             "properties": {
@@ -711,7 +725,7 @@ CANDIDATE_TOOLS: tuple[ToolDefinition, ...] = (
 STABLE_TOOLS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="fleet_create_stable_rollout",
-        description="Start a gradual fleet-wide stable rollout for a signed stable-channel release (defaults to canary <=25%, recommended 10%, then expand 10% -> 50% -> 100%). High impact; requires --enable-stable and rollouts:stable token scope.",
+        description="Start a gradual fleet-wide stable rollout for a signed stable-channel release (defaults to canary <=25%, recommended 10%, then expand 10% -> 50% -> 100%). High impact; requires --enable-stable and rollouts:stable token scope. Per-clock rows are omitted from the reply; read them with fleet_list_rollouts(include_targets=true).",
         input_schema={
             "type": "object",
             "properties": {
@@ -727,7 +741,7 @@ STABLE_TOOLS: tuple[ToolDefinition, ...] = (
     ),
     ToolDefinition(
         name="fleet_update_rollout",
-        description="Expand an existing rollout's percentage along the gradual ladder (e.g. 10% -> 50% -> 100%) or pause/resume delivery. Blocks expansion if failed or rolled-back clocks exist unless explicitly overridden. Requires --enable-stable and matching rollout write token scope.",
+        description="Expand an existing rollout's percentage along the gradual ladder (e.g. 10% -> 50% -> 100%) or pause/resume delivery. Blocks expansion if failed or rolled-back clocks exist unless explicitly overridden. Requires --enable-stable and matching rollout write token scope. Per-clock rows are omitted from the reply; read them with fleet_list_rollouts(include_targets=true).",
         input_schema={
             "type": "object",
             "properties": {
