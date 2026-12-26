@@ -21,6 +21,8 @@ private class StubLocalHTTP(
 ) : LocalHTTP {
     val requests = ArrayList<LocalHttpRequest>()
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+        val identityRead = request.method == "GET" && request.url.endsWith("/api/debug")
+        assertEquals(if (identityRead) "1" else null, request.headers["X-SugarClock-Identity"])
         requests.add(request)
         return handler(request)
     }
@@ -91,19 +93,23 @@ class LocalNetworkAndCoordinatorTests {
 
         // Identity pinning detects DHCP reassignment mid-session
         var activeMac = "0c:79:17:21:57:88"
+        var legacy = true
         val http = StubLocalHTTP { req ->
             val path = req.url.substringAfter("192.168.1.50")
             val json = when (path) {
-                "/api/debug" -> mapOf("mac" to activeMac)
+                "/api/debug" -> if (legacy) mapOf("mac" to activeMac, "free_heap" to 160_000) else mapOf("mac" to activeMac)
                 "/api/status" -> mapOf("firmware_version" to "0.3.6", "wifi_connected" to true, "glucose" to 118, "valid" to true)
                 "/api/config" -> rawConfig
                 else -> emptyMap<String, Any?>()
             }
             LocalHttpResponse(200, JsonCodec.encodeSorted(json).toByteArray())
         }
+        assertEquals("88572117790C", LocalClockNetwork.probeHost("192.168.1.50", http)?.identity)
+        legacy = false
         val client = LocalNetworkClockClient("192.168.1.50", http, expecting = "88572117790C")
         val hello = client.request("hello")
         assertEquals("88572117790C", hello["device_id"])
+        client.request("settings.get")
 
         // Now another clock takes the same IP -> must reject save!
         activeMac = "aa:bb:cc:dd:ee:ff"
@@ -111,6 +117,11 @@ class LocalNetworkAndCoordinatorTests {
             client.save(mapOf("brightness" to 50))
             fail("Expected disconnect on MAC mismatch")
         } catch (_: ClockError.Disconnected) {}
+        assertEquals(
+            listOf("status", "debug", "debug", "status", "debug", "config", "debug", "debug"),
+            http.requests.map { it.url.substringAfter("/api/") },
+        )
+        assertTrue(http.requests.all { it.method == "GET" })
     }
 
     @Test

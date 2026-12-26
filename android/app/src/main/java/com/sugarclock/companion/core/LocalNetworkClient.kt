@@ -25,7 +25,10 @@ import kotlin.math.abs
 data class LocalHttpRequest(
     val method: String,
     val url: String,
-    val headers: Map<String, String> = emptyMap(),
+    // The companion reads only the MAC. Older firmware still returns full diagnostics.
+    val headers: Map<String, String> = if (method == "GET" && url.endsWith("/api/debug")) {
+        mapOf("X-SugarClock-Identity" to "1")
+    } else emptyMap(),
     val body: ByteArray? = null,
     val timeoutMs: Int = 6_000,
 )

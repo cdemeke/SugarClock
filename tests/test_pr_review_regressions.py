@@ -40,6 +40,13 @@ class ReviewRegressionTests(unittest.TestCase):
             (pathlib.Path(tmp)/'web_bodies.inc').write_text(config+'\n'+wifi)
             self.compile_run(tmp,'test_web_bodies',['src/config_patch.cpp','src/libre_patient.cpp','-fsanitize=address,undefined','-fno-omit-frame-pointer'])
 
+    def test_debug_identity_and_full_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = (ROOT / 'src/web_server.cpp').read_text()
+            handler = source[source.index('static void handle_debug('):source.index('// GET /api/history')]
+            (pathlib.Path(tmp) / 'debug.inc').write_text(handler)
+            self.compile_run(tmp, 'test_debug_identity')
+
     def test_http_exposes_real_durability_and_queued_update_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/web_server.cpp').read_text()

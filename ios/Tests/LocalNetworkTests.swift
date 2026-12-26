@@ -6,6 +6,7 @@ import XCTest
 final class FakeClockServer: LocalHTTP, @unchecked Sendable {
     struct Clock {
         var mac: String
+        var compactDebug = false
         var firmware = "0.2.18"
         var config: [String: Any] = FakeClockServer.mainlineConfig
         var otaStatus: [String: Any] = [:]
@@ -48,6 +49,12 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         try lock.withLock {
             let url = request.url!, host = url.host! + (url.port.map { ":\($0)" } ?? ""), method = request.httpMethod ?? "GET"
             let entry = "\(method) \(host)\(url.path)"
+            let identityRead = method == "GET" && url.path == "/api/debug"
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-SugarClock-Identity"), identityRead ? "1" : nil, entry)
+            if identityRead {
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+            }
             log.append(entry)
             defer {
                 if let replacement = replacementsAfterRequest.removeValue(forKey: entry) { clocks[host] = replacement }
@@ -66,7 +73,9 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
                                               "data_age_sec": 42, "failure_count": 0, "wifi_connected": true, "wifi_rssi": -50]
                 if let name = clock.config["device_name"] as? String { payload["device_name"] = name }
                 return try reply(payload)
-            case ("GET", "/api/debug"): return try reply(["mac": clock.mac, "free_heap": 160_000])
+            case ("GET", "/api/debug"):
+                if clock.compactDebug { return try reply(["mac": clock.mac]) }
+                return try reply(["mac": clock.mac, "free_heap": 160_000])
             case ("GET", "/api/config"):
                 return clock.failConfigRead ? try reply(["error": "busy"], 503) : try reply(clock.config)
             case ("POST", "/api/config"):
@@ -371,6 +380,22 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertEqual(typed?.identity, FakeClockServer.officeIdentity)
         let printer = await network.probe(host: "192.168.1.10")
         XCTAssertNil(printer)
+    }
+    func testCompactIdentityForDiscoveryAndSettingsRejectsReplacementBeforeSave() async throws {
+        let host = "192.168.1.81"
+        let server = FakeClockServer([host: .init(mac: FakeClockServer.officeMAC, compactDebug: true)])
+        let candidate = await LocalClockNetwork.probe(host: host, http: server)
+        XCTAssertEqual(candidate?.identity, FakeClockServer.officeIdentity)
+        let client = LocalNetworkClockClient(host: host, http: server)
+        _ = try await client.request("hello")
+        _ = try await client.request("settings.get")
+        server.mutateClock(at: host) { $0.mac = "88:57:21:17:79:0C" }
+        do {
+            try await client.save(["brightness": 120])
+            XCTFail("A replacement clock must never receive settings")
+        } catch { XCTAssertEqual(error as? ClockError, .disconnected) }
+        XCTAssertEqual(server.requests, ["status", "debug", "debug", "status", "debug", "config", "debug", "debug"]
+            .map { "GET \(host)/api/\($0)" })
     }
     func testConnectRejectsADifferentClockAtTheSavedAddress() async {
         let network = LocalClockNetwork(http: officeServer(), probeHTTP: officeServer(), hosts: { [] })

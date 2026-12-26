@@ -22,6 +22,18 @@ public protocol LocalHTTP: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, Int)
 }
 
+extension URLRequest {
+    init(clockURL url: URL, method: String = "GET", timeout: TimeInterval) {
+        self.init(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        httpMethod = method
+        // The companion reads only the MAC. Older firmware still returns full diagnostics.
+        if method == "GET" && url.path == "/api/debug" {
+            setValue("1", forHTTPHeaderField: "X-SugarClock-Identity")
+            setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
+    }
+}
+
 public struct URLSessionLocalHTTP: LocalHTTP {
     private let session: URLSession
     public init(requestTimeout: TimeInterval = 6) {
@@ -406,8 +418,7 @@ public enum LocalClockSchema {
         // identity immediately before transmitting settings, secrets or commands.
         if method != "GET" { _ = try await verifyIdentity() }
         guard let url = URL(string: "http://\(host)\(path)") else { throw ClockError.unavailable("This clock address isn’t valid.") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
-        request.httpMethod = method
+        var request = URLRequest(clockURL: url, method: method, timeout: requestTimeout)
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -505,8 +516,7 @@ public enum LocalClockSchema {
     nonisolated static func probe(host: String, http: LocalHTTP) async -> LocalClockCandidate? {
         func get(_ path: String, timeout: TimeInterval) async -> [String: Any]? {
             guard let url = URL(string: "http://\(host)\(path)") else { return nil }
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-            request.httpMethod = "GET"
+            let request = URLRequest(clockURL: url, timeout: timeout)
             guard let (data, code) = try? await http.send(request), (200..<300).contains(code) else { return nil }
             return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         }
