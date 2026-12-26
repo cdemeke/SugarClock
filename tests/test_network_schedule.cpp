@@ -150,6 +150,15 @@ int main() {
   assert(wait>=15 && wait<315 && phase>=107 && phase<=122);
  }
  s.complete(0,epoch+615,epoch+600,true,60);assert(s.sampleDelay==45);
+ // Neither an outage nor a poll held up by lost Wi-Fi changes what was learned.
+ for(uint32_t learned:{45U,107U}) for(bool outage:{true,false}) for(uint32_t late:{16U,60U,240U}) {
+  DexcomSchedule flap;const uint32_t next=epoch+300;
+  flap.complete(0,next+15,epoch,true,60);assert(flap.late==1 && flap.deadline==30000);
+  flap.sampleDelay=learned;
+  if(outage) flap.complete(30000,next+45,0,false,60,unreachable);
+  flap.complete(flap.deadline+(outage ? 0:late*1000),next+45+late,next,true,60);
+  assert(flap.sampleDelay==learned && !flap.failures);
+ }
  // A sample found after a missing one says nothing about publishing.
  s.complete(0,epoch+915,epoch+600,true,60);
  s.complete(0,epoch+1300,epoch+1200,true,60);assert(s.sampleDelay==45);

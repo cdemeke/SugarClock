@@ -269,6 +269,14 @@ static bool dexcom_fetch_glucose() {
         }
 
         JsonObject reading = arr[0];
+        if ((reading["Value"] | 0) <= 0) {
+            // Keep the last good reading, as every other failure does. Clearing it
+            // would silence its alarm at once instead of when it becomes stale.
+            Serial.println("[DEXCOM] No usable glucose value");
+            failure_count++;
+            http.end();
+            return false;
+        }
 
         current_reading.glucose = reading["Value"] | 0;
         current_reading.received_at_ms = millis();

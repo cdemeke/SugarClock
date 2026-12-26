@@ -73,6 +73,7 @@ struct DexcomSchedule {
     if(untilCounted>seconds && untilCounted-seconds<=15) seconds=untilCounted;
    }
   } else {
+   const bool onTime=!failures && int32_t(now-heldMs-deadline)<=15000;
    failures=countedFailures=0;
    if(epoch<1577836800UL || epoch>=4102444800UL ||
       timestamp<1577836800UL || timestamp>epoch || epoch-timestamp>3600) {
@@ -80,9 +81,10 @@ struct DexcomSchedule {
     lastTimestamp=0;late=0;
    } else {
     if(timestamp>lastTimestamp) {
-     // A sample that arrived late shows how slowly Dexcom is publishing.
+     // A sample that arrived late shows how slowly Dexcom is publishing, unless
+     // an outage or a delayed poll is why it was found late.
      const uint32_t age=epoch-timestamp;
-     sampleDelay=late && timestamp-lastTimestamp<=330 && age>45 && age<300 ? age : 45;
+     if(onTime) sampleDelay=late && timestamp-lastTimestamp<=330 && age>45 && age<300 ? age : 45;
      lastTimestamp=timestamp;late=0;
     }
     int64_t wait=int64_t(timestamp)+315-epoch;

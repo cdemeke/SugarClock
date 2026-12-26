@@ -185,6 +185,24 @@ int main() {
  for(int i=0;i<10;++i) {expect(READ,-1,"",0);poll();}
  assert(failure_count==2);
 
+ // A reply without a usable value is a failure too. It must not clear the last
+ // good reading: an extra retry could then silence its alarm sooner.
+ for(const char* body:{"[{}]","[null]","[7]","[{\"Value\":0}]","[{\"Value\":-5}]","[{\"Value\":\"x\",\"Trend\":4}]"}) {
+  fresh();const uint32_t good=epoch-20;expect(READ,200,reading(good),0);poll();
+  const unsigned long age=http_time_since_last_reading();const uint64_t since=clock_ms;
+  for(int i=0;i<4;++i) {
+   expect(READ,200,body,0);const unsigned wait=next();
+   assert(wait==(i==0 ? 60u : i==1 ? 120u : 300u) && http_get_failure_count()==i+1);
+   const GlucoseReading kept=http_get_reading();
+   assert(kept.valid && kept.glucose==60 && kept.timestamp==good && kept.trend==TREND_FLAT);
+   // It still ages, so it still becomes stale.
+   assert(http_time_since_last_reading()==age+(clock_ms-since));
+  }
+  assert(glucose_display_is_stale(1,http_time_since_last_reading(),20,http_get_failure_count()));
+ }
+ // With nothing good to keep, it does not invent a reading.
+ fresh();expect(READ,200,"[{}]");poll();assert(!http_get_reading().valid && !http_has_ever_received());
+
  // Any mix, through a dropped Wi-Fi link, compared with the old schedule.
  std::mt19937 random_source(177);
  for(int run=0;run<300;++run) {
@@ -196,11 +214,12 @@ int main() {
   for(int attempt=0;seen<10;++attempt) {
    assert(attempt<200);
    dexcom_session_time_ms=millis();
-   const unsigned kind=random_source()%3;
+   const unsigned kind=random_source()%4;
    if(attempt) advance_ms(dexcom_schedule.deadline-uint32_t(millis()));
    if(clock_ms>=down && clock_ms<up) {online=false;http_loop();advance_ms(up-clock_ms);online=true;}
-   expect(READ,kind==0 ? -1 : kind==1 ? 503 : 200,kind==2 ? "[]":"",hold);
+   expect(READ,kind==0 ? -1 : kind==1 ? 503 : 200,kind==2 ? "[]" : kind==3 ? "[{}]" : "",hold);
    if(attempt) next();else poll();
+   assert(http_get_reading().valid && http_get_reading().glucose==60);
    if(http_get_failure_count()==seen) continue;
    assert(http_get_failure_count()==++seen);
    if(seen==1) {old=clock_ms;continue;}
