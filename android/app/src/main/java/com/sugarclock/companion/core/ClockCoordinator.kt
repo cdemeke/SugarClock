@@ -1220,6 +1220,17 @@ class ClockCoordinator(
     }
 
     suspend fun refreshAvailability() {
+        val lastSweep = lastAvailabilitySweepMs
+        try {
+            checkAvailability()
+        } catch (e: CancellationException) {
+            // Opening a clock ends a search started here. That clock must not wait to be looked for.
+            if (lastAvailabilitySweepMs != lastSweep) localNetwork?.allowSweepNow()
+            throw e
+        }
+    }
+
+    private suspend fun checkAvailability() {
         val net = localNetwork ?: return
         if (!foreground) return
         val current = _state.value

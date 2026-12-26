@@ -611,6 +611,11 @@ class LocalClockNetwork(
         return now - last >= minimumSweepIntervalMs
     }
 
+    /** For a search that was cut short: it didn't cover the network, so it shouldn't delay the next. */
+    fun allowSweepNow() {
+        lastSweepMs = null
+    }
+
     /**
      * Probes every address and returns the clocks found, in address order. [onFound] hears about each
      * clock as soon as its identity is verified, in the caller's context.

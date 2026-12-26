@@ -247,6 +247,24 @@ class SearchAsFoundTests {
     }
 
     @Test
+    fun openingAMovedClockWhileMyClocksIsStillSearchingFindsIt() = bounded { scope ->
+        // Two saved clocks, one switched off. Leaving My Clocks ends the search that screen started.
+        val other = "00:00:00:00:00:01"
+        val lan = Lan("10.0.1.7" to other, "10.0.1.8" to other, "10.0.1.9" to kitchenMac)
+        val network = LocalClockNetwork(lan, lan, hosts = { quiet(5) + "10.0.1.9" })
+        val clocks = coordinator(scope, network, savedClock(kitchen, "10.0.1.7"), savedClock(bedroom, "10.0.1.8"))
+        clocks.resume()
+        val myClocks = launch { clocks.refreshAvailability() }
+        network.searching.first { it }
+        myClocks.cancelAndJoin()
+        clocks.connect(LocalClockIdentity.peripheralIdFor(kitchen)!!)
+        assertEquals(ClockLink.LocalNetwork("10.0.1.9"), clocks.state.value.activeLink)
+        // Only a search that was cut short may be repeated at once.
+        network.searching.first { it }
+        assertFalse(network.shouldSweep())
+    }
+
+    @Test
     fun aSearchWithNoNetworkDoesNotBlockTheNextOne() = bounded { scope ->
         val lan = Lan("10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
         var addresses = emptyList<String>()
