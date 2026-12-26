@@ -10,7 +10,9 @@ class NetcheckTests(unittest.TestCase):
     def test_production_reachability_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             # The host harness supplies these transports before including all of net_check.cpp.
-            for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h"):
+            (pathlib.Path(tmp) / "lwip").mkdir()
+            for header in ("WiFi.h", "WiFiUdp.h", "WiFiClientSecure.h", "esp_heap_caps.h",
+                           "lwip/dns.h", "lwip/tcpip.h"):
                 (pathlib.Path(tmp) / header).touch()
             wifi = (ROOT / "src/wifi_manager.cpp").read_text()
             (pathlib.Path(tmp) / "wifi_event.inc").write_text(

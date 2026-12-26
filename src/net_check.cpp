@@ -9,7 +9,9 @@
 #include <WiFiUdp.h>
 #include <WiFiClientSecure.h>
 #include <Arduino.h>
-#include <netdb.h>
+#include <esp_heap_caps.h>
+#include <lwip/dns.h>
+#include <lwip/tcpip.h>
 #include <atomic>
 
 #define NTP_PROBE_HOST     "pool.ntp.org"
@@ -23,12 +25,11 @@
 #define TLS_PROBE_MAX_MS   (TLS_TIMEOUT_MS + TLS_HANDSHAKE_SEC * 1000UL + 1000)
 // A run waits this long for a gap between glucose requests before it probes anyway.
 #define GLUCOSE_FIRST_MS   60000
-#define TASK_RETRY_MS      60000
+#define PROBE_RETRY_MS     60000
 #define TLS_TASK_STACK     12288
-#define LOOKUP_TASK_STACK  4096
-// Checked with Bluetooth already paused. The total matches the floor for a healthy
-// boot; the block must fit the task stack and the 16.7 KB TLS receive buffer.
-#define TLS_MIN_HEAP       55000
+// Usable bytes needed, checked with Bluetooth already paused. The largest handshake
+// measured (RSA-4096) needs 62,000 including the task stack; Wi-Fi buffers take more.
+#define TLS_MIN_HEAP       70000
 #define TLS_MIN_BLOCK      30000
 // Delay after a fresh connection before probing, so DHCP and the DNS server
 // handed out by the network have settled.
@@ -77,10 +78,10 @@ static void cancel_ntp() {
     }
 }
 
-// DNS lookups and the TLS probe can block for many seconds, so they run on a
-// short-lived worker, at most one at a time. The main loop fills this in before
-// starting the worker and reads it back only after PROBE_DONE. The worker uses
-// nothing else in this file: data_host can be rewritten while it runs.
+// DNS lookups and the TLS probe can take many seconds. lwIP runs the lookups in its
+// own task and the TLS probe runs on a short-lived worker, at most one of either at a
+// time. The main loop fills this in before starting one and reads it back only after
+// PROBE_DONE. Neither uses anything else in this file: data_host can be rewritten.
 enum ProbeState { PROBE_IDLE, PROBE_RUNNING, PROBE_DONE };
 static std::atomic<ProbeState> probe_state{PROBE_IDLE};
 static struct {
@@ -88,13 +89,13 @@ static struct {
     uint32_t run;
     char host[sizeof(data_host)];
     uint32_t address;
-    bool ok;
+    NetCheckResult result;  // NC_UNKNOWN: ran out of memory, which says nothing about the network
 } probe;
 static uint32_t current_run = 0;
-static uint32_t task_failed_ms = 0;
-static uint32_t task_backoff_ms = 0;
+static uint32_t probe_failed_ms = 0;
+static uint32_t probe_backoff_ms = 0;
 
-// A worker cannot be cancelled. Its result is ignored once the run has moved on.
+// A probe cannot be cancelled. Its result is ignored once the run has moved on.
 static void abandon_run() {
     cancel_ntp();
     ++current_run;
@@ -155,19 +156,31 @@ static void build_summary() {
     }
 }
 
-// WiFi.hostByName() shares one set of event bits between all callers and gives
-// lwIP a pointer to its own stack, so it must not overlap the lookup inside a
-// glucose request. getaddrinfo() keeps its state per call.
-static bool lookup(const char* host, uint32_t& address) {
-    addrinfo hints = {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* found = nullptr;
-    if (getaddrinfo(host, nullptr, &hints, &found) != 0 || !found) return false;
-    address = reinterpret_cast<sockaddr_in*>(found->ai_addr)->sin_addr.s_addr;
-    freeaddrinfo(found);
-    return address != 0;
+// Runs in the lwIP task, which always calls this once, with no address after a timeout.
+static void lookup_done(const char*, const ip_addr_t* found, void*) {
+    probe.address = found ? ip_2_ip4(found)->addr : 0;
+    probe.result = probe.address ? NC_OK : NC_FAIL;
+    probe_state = PROBE_DONE;
 }
+
+// WiFi.hostByName() blocks its caller, and shares one set of event bits between all
+// callers, so it must not overlap the lookup inside a glucose request.
+static void begin_lookup(void*) {
+    ip_addr_t found;
+    const err_t err = dns_gethostbyname_addrtype(probe.host, &found, lookup_done, nullptr,
+                                                 LWIP_DNS_ADDRTYPE_IPV4);
+    if (err == ERR_MEM) {
+        probe.result = NC_UNKNOWN;
+        probe_state = PROBE_DONE;
+    } else if (err != ERR_INPROGRESS) {
+        lookup_done(nullptr, err == ERR_OK ? &found : nullptr, nullptr);
+    }
+}
+
+// Counts every failed allocation. A TLS error code is not enough to tell: mbedTLS can
+// report running out of memory as an invalid certificate.
+static std::atomic<uint32_t> failed_allocations{0};
+static void IRAM_ATTR allocation_failed(size_t, uint32_t, const char*) { ++failed_allocations; }
 
 static bool probe_data(const char* host) {
     WiFiClientSecure client;
@@ -179,59 +192,69 @@ static bool probe_data(const char* host) {
     return ok;
 }
 
-static void probe_worker(void*) {
-    const bool data = probe.step == STEP_DATA;
-    probe.ok = data ? probe_data(probe.host) : lookup(probe.host, probe.address);
-    Serial.printf("[NETCHK MEM] %s free=%u min=%u stack_unused=%u\n", data ? "tls" : "dns",
-                  unsigned(ESP.getFreeHeap()), unsigned(ESP.getMinFreeHeap()),
+// ESP.getFreeHeap() also counts leftover instruction RAM, which TLS cannot use.
+static unsigned usable_heap() { return heap_caps_get_free_size(MALLOC_CAP_8BIT); }
+
+static void tls_worker(void*) {
+    const uint32_t failures = failed_allocations;
+    probe.result = probe_data(probe.host) ? NC_OK : failed_allocations == failures ? NC_FAIL : NC_UNKNOWN;
+    Serial.printf("[NETCHK MEM] end usable=%u min=%u stack_unused=%u\n", usable_heap(),
+                  unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
-    if (data) ble_release_network();
+    ble_release_network();
     probe_state = PROBE_DONE;
     vTaskDelete(nullptr);
 }
 
-// Start the worker for this step, or collect its result. NC_UNKNOWN means it
+static bool start_tls_worker() {
+    // Too little memory would fail the handshake and look like a blocked provider.
+    const unsigned usable = usable_heap(), block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    Serial.printf("[NETCHK MEM] start usable=%u largest=%u\n", usable, block);
+    return usable >= TLS_MIN_HEAP && block >= TLS_MIN_BLOCK &&
+           xTaskCreate(tls_worker, "netcheck", TLS_TASK_STACK, nullptr, 1, nullptr) == pdPASS;
+}
+
+static NetCheckResult postpone_probe() {
+    // Each TLS attempt pauses Bluetooth, so retry less often while memory stays low.
+    probe_backoff_ms = probe_backoff_ms ? probe_backoff_ms * 2 : PROBE_RETRY_MS;
+    if (probe_backoff_ms > RERUN_INTERVAL_MS) probe_backoff_ms = RERUN_INTERVAL_MS;
+    probe_failed_ms = millis();
+    Serial.printf("[NETCHK] Not enough memory for a probe; retry in %us\n", unsigned(probe_backoff_ms / 1000));
+    return NC_UNKNOWN;
+}
+
+// Start the probe for this step, or collect its result. NC_UNKNOWN means it
 // is still waiting: call again on a later pass.
 static NetCheckResult run_probe(Step wanted, const char* host) {
     // An event during this pass makes the run obsolete before the next pass resets it.
     if (configuration_changed || probe_state == PROBE_RUNNING) return NC_UNKNOWN;
     if (probe_state == PROBE_DONE) {
         probe_state = PROBE_IDLE;
-        if (probe.run == current_run && probe.step == wanted) return probe.ok ? NC_OK : NC_FAIL;
+        if (probe.result == NC_UNKNOWN) return postpone_probe();
+        probe_backoff_ms = 0;
+        if (probe.run == current_run && probe.step == wanted) return probe.result;
     }
     const bool data = wanted == STEP_DATA;
     // A small lookup after a reconnect need not serve out a long TLS back-off.
-    if (task_backoff_ms && uint32_t(millis()) - task_failed_ms < (data ? task_backoff_ms : TASK_RETRY_MS)) {
+    if (probe_backoff_ms && uint32_t(millis()) - probe_failed_ms < (data ? probe_backoff_ms : PROBE_RETRY_MS)) {
         return NC_UNKNOWN;
     }
 
-    // A glucose request due soon goes first. The clock cannot hold two TLS sessions,
-    // and a slow time-server lookup would hold memory through that request's own. The
-    // provider lookup need not wait: the request cannot start TLS without that answer.
-    if (wanted != STEP_DNS && uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS &&
-        http_fetch_due_within(TLS_PROBE_MAX_MS)) {
-        return NC_UNKNOWN;
+    if (data) {
+        // The clock cannot hold two TLS sessions, so a glucose request due soon goes first.
+        if (uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS && http_fetch_due_within(TLS_PROBE_MAX_MS)) {
+            return NC_UNKNOWN;
+        }
+        if (!ble_acquire_network()) return NC_UNKNOWN;
     }
-    if (data && !ble_acquire_network()) return NC_UNKNOWN;
-    // Too little memory would fail the handshake and look like a blocked provider.
-    const bool room = !data || (ESP.getFreeHeap() >= TLS_MIN_HEAP && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK);
     probe.step = wanted;
     probe.run = current_run;
     snprintf(probe.host, sizeof(probe.host), "%s", host);
     probe_state = PROBE_RUNNING;
-    if (room && xTaskCreate(probe_worker, "netcheck", data ? TLS_TASK_STACK : LOOKUP_TASK_STACK,
-                            nullptr, 1, nullptr) == pdPASS) {
-        task_backoff_ms = 0;
-        return NC_UNKNOWN;
-    }
+    if (data ? start_tls_worker() : tcpip_try_callback(begin_lookup, nullptr) == ERR_OK) return NC_UNKNOWN;
     if (data) ble_release_network();
     probe_state = PROBE_IDLE;
-    // Each TLS attempt pauses Bluetooth, so retry less often while memory stays low.
-    task_backoff_ms = task_backoff_ms ? task_backoff_ms * 2 : TASK_RETRY_MS;
-    if (task_backoff_ms > RERUN_INTERVAL_MS) task_backoff_ms = RERUN_INTERVAL_MS;
-    task_failed_ms = millis();
-    Serial.printf("[NETCHK] Not enough memory for a probe; retry in %us\n", unsigned(task_backoff_ms / 1000));
-    return NC_UNKNOWN;
+    return postpone_probe();
 }
 
 static bool send_ntp() {
@@ -300,6 +323,7 @@ static NetCheckResult probe_ntp() {
 }
 
 void netcheck_init() {
+    heap_caps_register_failed_alloc_callback(allocation_failed);
     abandon_run();
     step = STEP_IDLE;
     res_dns = res_data = res_ntp = NC_UNKNOWN;

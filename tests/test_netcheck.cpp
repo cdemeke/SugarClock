@@ -5,8 +5,8 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
-#include <netdb.h>
 
 uint32_t now=10000;
 unsigned long generation=0;
@@ -31,9 +31,9 @@ bool connected=true;
 bool wifi_is_connected() {return connected;}
 bool dnsOk=true,dataOk=false,leaseAvailable=true;
 unsigned probes=0,leases=0,releases=0;
-// One worker at a time, run only when a test says so. A blocking call on the main
-// loop, a second worker, or an unbalanced lease fails immediately.
-void (*worker)(void*)=nullptr;
+// One TLS worker or lwIP lookup at a time, run only when a test says so. A blocking
+// call on the main loop, a second probe, or an unbalanced lease fails immediately.
+std::function<void()> worker;
 bool inWorker=false,taskFails=false,glucoseDue=false;
 unsigned tasks=0,taskAttempts=0;
 uint32_t taskStack=0,dueWindow=0;
@@ -49,19 +49,24 @@ int xTaskCreate(void (*task)(void*),const char*,uint32_t stack,void*,int,void*) 
  assert(!worker && !inWorker);
  ++taskAttempts;taskStack=stack;
  if(taskFails) return 0;
- ++tasks;worker=task;return pdPASS;
+ ++tasks;worker=[task]{task(nullptr);};return pdPASS;
 }
 void vTaskDelete(void*) {assert(inWorker);}
 unsigned uxTaskGetStackHighWaterMark(void*) {return 0;}
 struct {
- unsigned free=90000,block=51188; // Documented idle readings with Bluetooth paused.
- unsigned getFreeHeap() {return free;}
- unsigned getMaxAllocHeap() {return block;}
- unsigned getMinFreeHeap() {return free;}
-} ESP;
+ // Documented readings as a glucose request starts, less 6 KB that only code can use.
+ unsigned free=83000,block=51188;
+} heap;
+#define MALLOC_CAP_8BIT 4
+size_t heap_caps_get_free_size(uint32_t caps) {assert(caps==MALLOC_CAP_8BIT);return heap.free;}
+size_t heap_caps_get_minimum_free_size(uint32_t caps) {assert(caps==MALLOC_CAP_8BIT);return heap.free;}
+size_t heap_caps_get_largest_free_block(uint32_t caps) {assert(caps==MALLOC_CAP_8BIT);return heap.block;}
+#define IRAM_ATTR
+void (*allocationFailed)(size_t,uint32_t,const char*)=nullptr;
+int heap_caps_register_failed_alloc_callback(void (*hook)(size_t,uint32_t,const char*)) {allocationFailed=hook;return 0;}
 void finish_worker() {
  assert(worker);
- auto run=worker;worker=nullptr;inWorker=true;run(nullptr);inWorker=false;
+ auto run=worker;worker=nullptr;inWorker=true;run();inWorker=false;
 }
 
 enum class Failure { None, Lookup, Begin, Packet, Write, Send };
@@ -73,24 +78,47 @@ struct {
     bool invalidateOnReceive = false;
 } udp;
 
-// WiFi.hostByName() is deliberately missing: it is not safe beside another lookup.
+// WiFi.hostByName() and getaddrinfo() are deliberately missing: both block their caller.
 struct IPAddress { uint32_t value; explicit IPAddress(uint32_t address): value(address) {} };
 std::string lookedUp, connectedTo;
-sockaddr_in resolved{};
-addrinfo answer{};
-int getaddrinfo(const char* host, const char*, const addrinfo* hints, addrinfo** found) {
-    assert(inWorker && hints->ai_family == AF_INET);
+using err_t = int;
+enum : err_t { ERR_OK = 0, ERR_MEM = -1, ERR_INPROGRESS = -5 };
+constexpr int LWIP_DNS_ADDRTYPE_IPV4 = 0;
+struct ip4_addr_t { uint32_t addr; };
+struct ip_addr_t { ip4_addr_t ip4; };
+const ip4_addr_t* ip_2_ip4(const ip_addr_t* address) {return &address->ip4;}
+bool dnsCached = false, dnsTableFull = false;
+unsigned lookupsStarted = 0;
+// Runs in the lwIP task: nothing here may take a lease or start another probe.
+err_t dns_gethostbyname_addrtype(const char* host, ip_addr_t* address,
+                                 void (*found)(const char*, const ip_addr_t*, void*), void* arg, int type) {
+    assert(inWorker && type == LWIP_DNS_ADDRTYPE_IPV4);
     lookedUp = host;
+    if (dnsTableFull) return ERR_MEM;
+    bool ok = dnsOk;
     if (!strcmp(host, "pool.ntp.org")) {
         ++udp.lookups;
-        if (udp.failure == Failure::Lookup) return 1;
-    } else if (!dnsOk) return 1;
-    resolved.sin_addr.s_addr = 0x04030201;
-    answer.ai_addr = reinterpret_cast<sockaddr*>(&resolved);
-    *found = &answer;
-    return 0;
+        ok = udp.failure != Failure::Lookup;
+    }
+    const ip_addr_t answer{{0x04030201}};
+    if (dnsCached && ok) {
+        *address = answer;
+        return ERR_OK;
+    }
+    found(host, ok ? &answer : nullptr, arg);
+    return ERR_INPROGRESS;
 }
-void freeaddrinfo(addrinfo* found) {assert(found == &answer);}
+err_t tcpip_try_callback(void (*run)(void*), void* arg) {
+    assert(!worker && !inWorker);
+    ++taskAttempts;
+    taskStack = 0;
+    if (taskFails) return ERR_MEM;
+    ++tasks;
+    ++lookupsStarted;
+    worker = [run, arg] {run(arg);};
+    return ERR_OK;
+}
+bool memoryRunsOut = false;
 struct WiFiClientSecure {
     unsigned long handshake = 120; // The framework default outlasts the watchdog.
     void setInsecure() {}
@@ -101,6 +129,7 @@ struct WiFiClientSecure {
         assert(port == 443 && timeout + handshake * 1000 < 30000);
         connectedTo = host;
         ++probes;
+        if (memoryRunsOut) allocationFailed(16717, MALLOC_CAP_8BIT, "calloc");
         return dataOk;
     }
     void stop() {}
@@ -489,7 +518,7 @@ void test_udp_provider_changes() {
     assert(udp.stops == 2 && step == STEP_WAIT_SETTLE && netcheck_data() == NC_UNKNOWN);
 }
 
-// Reach the first DNS lookup of a new run, with its worker started but not finished.
+// Reach the first DNS lookup of a new run, started but not finished.
 void start_lookup() {
     assert(!worker && !udp.open);
     udp = {};
@@ -502,7 +531,7 @@ void start_lookup() {
     now += SETTLE_MS;
     netcheck_loop();
     netcheck_loop();
-    assert(worker && step == STEP_DNS && taskStack == 4096);
+    assert(worker && step == STEP_DNS && taskStack == 0);
 }
 
 void start_tls() {
@@ -539,7 +568,7 @@ void test_loop_keeps_running() {
     run_pass();
     assert(netcheck_ntp() == NC_OK && !netcheck_running());
 
-    // The NTP lookup shares the worker, and the reply is still polled afterwards.
+    // The NTP lookup does not block either, and the reply is still polled afterwards.
     prepare_ntp();
     netcheck_loop();
     assert(worker && lookedUp != "pool.ntp.org" && !udp.opens && !ntp_pending);
@@ -565,7 +594,7 @@ void test_stale_results() {
         netcheck_loop();
         now += SETTLE_MS;
         for (int i = 0; i < 5; ++i) netcheck_loop();
-        assert(step == STEP_DNS); // xTaskCreate asserts there is no second worker.
+        assert(step == STEP_DNS); // The stubs assert there is no second probe.
         dnsOk = oldAnswer;
         finish_worker();
         netcheck_loop();
@@ -691,8 +720,8 @@ void test_low_memory() {
         start_lookup();
         finish_worker();
         netcheck_loop();
-        const auto healthy = ESP;
-        if (fragmented) ESP.block = 29999; else ESP.free = 54999;
+        const auto healthy = heap;
+        if (fragmented) heap.block = 29999; else heap.free = 69999;
         const unsigned before = taskAttempts, leasesBefore = leases;
         const uint32_t began = now;
         for (; now - began < 3600000; now += 100) {
@@ -712,8 +741,8 @@ void test_low_memory() {
         netcheck_loop();
         now += 60000;
         netcheck_loop();
-        assert(worker && taskStack == 4096);
-        ESP = healthy;
+        assert(worker && taskStack == 0);
+        heap = healthy;
         finish_worker();
         netcheck_loop();
         run_pass();
@@ -794,51 +823,62 @@ void test_glucose_goes_first() {
     assert(netcheck_data() == NC_OK && leases == releases);
 }
 
-void test_time_lookup_yields_to_glucose() {
-    // The provider lookup starts at once, so an outage is explained without delay.
+void test_lookups_add_no_task() {
+    // A lookup can last 14 s while glucose is fetched, so it must not hold a task stack.
+    for (bool cached : {false, true}) {
+        dnsCached = cached;
+        prepare_ntp();
+        glucoseDue = true;
+        const unsigned before = lookupsStarted, leasesBefore = leases;
+        netcheck_loop();
+        assert(worker && taskStack == 0 && lookupsStarted == before + 1 && leases == leasesBefore);
+        finish_worker();
+        glucoseDue = false;
+        udp.replySize = 48;
+        netcheck_loop();
+        assert(netcheck_ntp() == NC_OK && !netcheck_running());
+    }
+    dnsCached = false;
+}
+
+void test_out_of_memory_is_not_a_network_failure() {
+    // Memory can also run out after the probe has started.
+    start_tls();
+    dataOk = false;
+    memoryRunsOut = true;
+    const unsigned before = leases;
+    const uint32_t began = now;
+    for (; now - began < 180000; now += 100) {
+        netcheck_loop();
+        if (worker) finish_worker();
+        assert(leases == releases && netcheck_data() == NC_UNKNOWN && !netcheck_has_problem());
+    }
+    assert(leases == before + 1 && netcheck_running()); // One retry after a minute; the next is due at three.
+    // An earlier shortage must not excuse a provider that is really blocked.
+    memoryRunsOut = false;
+    finish_probes();
+    assert(!netcheck_running() && netcheck_data() == NC_FAIL);
+    // A handshake that succeeds in spite of one still counts.
+    start_tls();
+    memoryRunsOut = true;
+    finish_worker();
+    memoryRunsOut = false;
+    netcheck_loop();
+    assert(netcheck_data() == NC_OK);
+    finish_probes();
+
     start_lookup();
+    dnsTableFull = true;
     finish_worker();
-    netcheck_init();
-    glucoseDue = true;
     netcheck_loop();
-    now += SETTLE_MS;
-    netcheck_loop();
-    netcheck_loop();
-    assert(worker && step == STEP_DNS);
-    finish_worker();
-    glucoseDue = false;
-    netcheck_loop();
-    run_pass();
-    assert(step == STEP_NTP && netcheck_data() == NC_OK);
-
-    // The time server's name can stay silent while the provider works. Its lookup
-    // must not hold memory during the request, nor be put off forever.
-    glucoseDue = true;
-    const unsigned before = tasks;
-    const uint32_t began = step_ready_ms;
-    for (; now - began < 30000; now += 100) netcheck_loop();
-    assert(!worker && tasks == before && netcheck_running() && netcheck_ntp() == NC_UNKNOWN);
-    glucoseDue = false;
-    netcheck_loop();
-    assert(worker && taskStack == 4096);
-    finish_worker();
-    udp.replySize = 48;
-    netcheck_loop();
-    assert(netcheck_ntp() == NC_OK && !netcheck_running());
-
-    prepare_ntp();
-    glucoseDue = true;
-    now = step_ready_ms + 59999;
+    assert(netcheck_dns() == NC_UNKNOWN && netcheck_running() && !netcheck_has_problem());
+    dnsTableFull = false;
+    now += 59999;
     netcheck_loop();
     assert(!worker);
     ++now;
-    netcheck_loop();
-    assert(worker && netcheck_ntp() == NC_UNKNOWN);
-    finish_worker();
-    glucoseDue = false;
-    udp.replySize = 48;
-    netcheck_loop();
-    assert(netcheck_ntp() == NC_OK);
+    finish_probes();
+    assert(!netcheck_running() && netcheck_dns() == NC_OK && netcheck_data() == NC_OK);
 }
 
 void test_demo_mode_leaves_bluetooth_alone() {
@@ -868,6 +908,7 @@ int main() {
     test_event_during_the_pass();
     test_repeated_reconnects();
     test_glucose_goes_first();
-    test_time_lookup_yields_to_glucose();
+    test_lookups_add_no_task();
+    test_out_of_memory_is_not_a_network_failure();
     test_demo_mode_leaves_bluetooth_alone();
 }
