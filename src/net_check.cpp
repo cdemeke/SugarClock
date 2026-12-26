@@ -9,6 +9,7 @@
 #include <WiFiUdp.h>
 #include <WiFiClientSecure.h>
 #include <Arduino.h>
+#include <netdb.h>
 #include <atomic>
 
 #define NTP_PROBE_HOST     "pool.ntp.org"
@@ -16,6 +17,13 @@
 #define NTP_TIMEOUT_MS     3000
 #define NTP_POLL_MS        20
 #define TLS_TIMEOUT_MS     6000
+#define TLS_HANDSHAKE_SEC  15
+// Longest time the TLS probe can hold the network lease, plus a margin. Its own
+// lookup is normally cached, since the DNS stage has just resolved the same host.
+#define TLS_PROBE_MAX_MS   (TLS_TIMEOUT_MS + TLS_HANDSHAKE_SEC * 1000UL + 1000)
+// A run waits this long for a gap between glucose requests before it probes anyway.
+#define GLUCOSE_FIRST_MS   60000
+#define TASK_RETRY_MS      60000
 // Delay after a fresh connection before probing, so DHCP and the DNS server
 // handed out by the network have settled.
 #define SETTLE_MS          4000
@@ -58,6 +66,29 @@ static void cancel_ntp() {
         ntp_udp.stop();
         ntp_pending = false;
     }
+}
+
+// DNS lookups and the TLS probe can block for many seconds, so they run on a
+// short-lived worker, at most one at a time. The main loop fills this in before
+// starting the worker and reads it back only after PROBE_DONE. The worker uses
+// nothing else in this file: data_host can be rewritten while it runs.
+enum ProbeState { PROBE_IDLE, PROBE_RUNNING, PROBE_DONE };
+static std::atomic<ProbeState> probe_state{PROBE_IDLE};
+static struct {
+    Step step;
+    uint32_t run;
+    char host[sizeof(data_host)];
+    uint32_t address;
+    bool ok;
+} probe;
+static uint32_t current_run = 0;
+static uint32_t task_failed_ms = 0;
+static bool task_backoff = false;
+
+// A worker cannot be cancelled. Its result is ignored once the run has moved on.
+static void abandon_run() {
+    cancel_ntp();
+    ++current_run;
 }
 
 // Pull the bare hostname out of the configured data source.
@@ -115,33 +146,76 @@ static void build_summary() {
     }
 }
 
-static bool probe_dns() {
-    const char* host = data_host[0] ? data_host : "pool.ntp.org";
-    IPAddress addr;
-    bool ok = WiFi.hostByName(host, addr);
-    Serial.printf("[NETCHK] DNS %s -> %s\n", host, ok ? addr.toString().c_str() : "FAILED");
-    return ok;
+// WiFi.hostByName() shares one set of event bits between all callers and gives
+// lwIP a pointer to its own stack, so it must not overlap the lookup inside a
+// glucose request. getaddrinfo() keeps its state per call.
+static bool lookup(const char* host, uint32_t& address) {
+    addrinfo hints = {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host, nullptr, &hints, &found) != 0 || !found) return false;
+    address = reinterpret_cast<sockaddr_in*>(found->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(found);
+    return address != 0;
 }
 
-static bool probe_data() {
-    if (data_host[0] == '\0') return true; // demo mode / nothing configured
-
+static bool probe_data(const char* host) {
     WiFiClientSecure client;
     client.setInsecure();          // reachability only, not a trust decision
     client.setTimeout(TLS_TIMEOUT_MS / 1000);
-    bool ok = client.connect(data_host, 443, TLS_TIMEOUT_MS);
+    client.setHandshakeTimeout(TLS_HANDSHAKE_SEC);  // the default is 120 s
+    bool ok = client.connect(host, 443, TLS_TIMEOUT_MS);
     client.stop();
-    Serial.printf("[NETCHK] HTTPS %s:443 -> %s\n", data_host, ok ? "ok" : "FAILED");
     return ok;
 }
 
-static bool send_ntp() {
-    IPAddress addr;
-    if (!WiFi.hostByName(NTP_PROBE_HOST, addr)) {
-        Serial.println("[NETCHK] NTP host did not resolve");
-        return false;
-    }
+static void probe_worker(void*) {
+    const bool data = probe.step == STEP_DATA;
+    probe.ok = data ? probe_data(probe.host) : lookup(probe.host, probe.address);
+    Serial.printf("[NETCHK MEM] %s free=%u min=%u stack_unused=%u\n", data ? "tls" : "dns",
+                  unsigned(ESP.getFreeHeap()), unsigned(ESP.getMinFreeHeap()),
+                  unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    if (data) ble_release_network();
+    probe_state = PROBE_DONE;
+    vTaskDelete(nullptr);
+}
 
+// Start the worker for this step, or collect its result. NC_UNKNOWN means it
+// is still waiting: call again on a later pass.
+static NetCheckResult run_probe(Step wanted, const char* host) {
+    if (probe_state == PROBE_RUNNING) return NC_UNKNOWN;
+    if (probe_state == PROBE_DONE) {
+        probe_state = PROBE_IDLE;
+        if (probe.run == current_run && probe.step == wanted) return probe.ok ? NC_OK : NC_FAIL;
+    }
+    if (task_backoff && uint32_t(millis()) - task_failed_ms < TASK_RETRY_MS) return NC_UNKNOWN;
+    task_backoff = false;
+
+    if (wanted == STEP_DATA) {
+        // The clock cannot hold two TLS sessions, so a glucose request due soon goes first.
+        if (uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS && http_fetch_due_within(TLS_PROBE_MAX_MS)) {
+            return NC_UNKNOWN;
+        }
+        if (!ble_acquire_network()) return NC_UNKNOWN;
+    }
+    probe.step = wanted;
+    probe.run = current_run;
+    snprintf(probe.host, sizeof(probe.host), "%s", host);
+    probe_state = PROBE_RUNNING;
+    if (xTaskCreate(probe_worker, "netcheck", wanted == STEP_DATA ? 12288 : 4096,
+                    nullptr, 1, nullptr) != pdPASS) {
+        if (wanted == STEP_DATA) ble_release_network();
+        probe_state = PROBE_IDLE;
+        task_backoff = true;
+        task_failed_ms = millis();
+        Serial.println("[NETCHK] Task creation failed");
+    }
+    return NC_UNKNOWN;
+}
+
+static bool send_ntp() {
+    IPAddress addr(probe.address);
     uint8_t packet[48] = {};
     packet[0] = 0b00100011; // LI = 0, VN = 4, Mode = 3 (client)
 
@@ -159,6 +233,12 @@ static bool send_ntp() {
 static NetCheckResult probe_ntp() {
     static uint32_t started_ms, last_poll_ms;
     if (!ntp_pending) {
+        const NetCheckResult found = run_probe(STEP_NTP, NTP_PROBE_HOST);
+        if (found == NC_UNKNOWN) return NC_UNKNOWN;
+        if (found == NC_FAIL) {
+            Serial.println("[NETCHK] NTP host did not resolve");
+            return NC_FAIL;
+        }
         if (!send_ntp()) return NC_FAIL;
         ntp_pending = true;
         started_ms = last_poll_ms = millis();
@@ -187,7 +267,7 @@ static NetCheckResult probe_ntp() {
 }
 
 void netcheck_init() {
-    cancel_ntp();
+    abandon_run();
     step = STEP_IDLE;
     res_dns = res_data = res_ntp = NC_UNKNOWN;
     run_dns = run_data = NC_UNKNOWN;
@@ -202,7 +282,7 @@ void netcheck_init() {
 void netcheck_configuration_changed() { configuration_changed = true; }
 
 void netcheck_request() {
-    cancel_ntp();
+    abandon_run();
     if (!wifi_is_connected()) return;
     resolve_data_host();
     res_dns = res_data = res_ntp = NC_UNKNOWN;
@@ -220,7 +300,7 @@ void netcheck_loop() {
     // while network workers gate this loop. A response from the previous source
     // or connection cannot establish reachability for the replacement.
     if (configuration_changed.exchange(false)) {
-        cancel_ntp();
+        abandon_run();
         observed_fetch_generation = http_fetch_generation();
         provider_response_ok = false;
         res_dns = res_data = res_ntp = NC_UNKNOWN;
@@ -239,7 +319,7 @@ void netcheck_loop() {
         return;
     }
     if (!connected) {
-        cancel_ntp();
+        abandon_run();
         was_connected = false;
         if (step != STEP_IDLE) step = STEP_IDLE;
         return;
@@ -292,21 +372,26 @@ void netcheck_loop() {
         return;
     }
 
-    // DNS (including NTP host lookup) and TLS can still block. Run at most
-    // one stage per pass and yield between UDP receive attempts.
+    // No stage blocks: each returns until its worker or UDP reply is ready.
+    NetCheckResult result;
     switch (step) {
         case STEP_DNS:
-            res_dns = run_dns = probe_dns() ? NC_OK : NC_FAIL;
+            result = run_probe(STEP_DNS, data_host[0] ? data_host : NTP_PROBE_HOST);
+            if (result == NC_UNKNOWN) return;
+            Serial.printf("[NETCHK] DNS %s -> %s\n", probe.host, result == NC_OK ? "ok" : "FAILED");
+            res_dns = run_dns = result;
             step = (res_dns == NC_OK) ? STEP_DATA : STEP_DONE;
             break;
         case STEP_DATA:
             // An HTTP response already proves provider reachability, including
             // an authentication rejection. Avoid a redundant TLS handshake.
             if(provider_response_ok) res_data=NC_OK;
+            else if (!data_host[0]) res_data = run_data = NC_OK; // demo mode / nothing configured
             else {
-                if(!ble_acquire_network()) return;
-                res_data = run_data = probe_data() ? NC_OK : NC_FAIL;
-                ble_release_network();
+                result = run_probe(STEP_DATA, data_host);
+                if (result == NC_UNKNOWN) return;
+                Serial.printf("[NETCHK] HTTPS %s:443 -> %s\n", probe.host, result == NC_OK ? "ok" : "FAILED");
+                res_data = run_data = result;
             }
             step = STEP_NTP;
             break;

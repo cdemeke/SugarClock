@@ -55,6 +55,15 @@ bool http_dexcom_due_within(uint32_t milliseconds) {
  if(!config_snapshot().glucose_enabled || fetch_running || http_paused || polling_source!=1 || !dexcom_schedule.scheduled) return false;
  return dexcom_schedule.ready(millis()) || dexcom_schedule.deadline-millis()<=milliseconds;
 }
+bool http_fetch_due_within(uint32_t milliseconds) {
+ const AppConfig cfg=config_snapshot();
+ if(!cfg.glucose_enabled || cfg.data_source==2 || fetch_running || http_paused || !config_has_server()) return false;
+ if(force_requested) return true;
+ const uint32_t now=millis();
+ if(cfg.data_source==1) return dexcom_schedule.ready(now) || dexcom_schedule.deadline-now<=milliseconds;
+ const uint32_t interval_ms=max(15,cfg.poll_interval_sec)*1000UL,elapsed=now-uint32_t(last_poll_ms);
+ return !last_poll_ms || elapsed>=interval_ms || interval_ms-elapsed<=milliseconds;
+}
 
 
 // Delta tracking
