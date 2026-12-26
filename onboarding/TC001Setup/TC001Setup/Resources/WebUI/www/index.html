@@ -1003,6 +1003,9 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             });
             document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
             document.getElementById('tab-' + validId).classList.add('active');
+            if (validId === 'time') attachPresets('color_clock_time');
+            if (validId === 'weather') attachPresets('color_weather_wx');
+            if (validId === 'glucose') attachRangePresets();
             document.getElementById('save-btn').style.display = (validId === 'danger' || validId === 'connection') ? 'none' : '';
             const labels = {
                 glucose: 'Blood Sugar', display: 'Display', time: 'Time & Timers',
@@ -1474,6 +1477,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         function updateRangeColorControls() {
             const toggle = document.getElementById('customize_range_colors');
             document.getElementById('range-color-controls').hidden = !toggle.checked;
+            attachRangePresets();
             toggle.setAttribute('aria-expanded', String(toggle.checked));
             I18n.text(document.getElementById('range-color-hint'), toggle.checked ? 'Turn off and save to restore the default colors.' : 'Turn on to change the default colors.');
         }
@@ -2017,10 +2021,11 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             });
             wrap.appendChild(row);
         }
-        // Attach presets to all color pickers
-        ['color_clock_time','color_weather_wx',
-         'color_urgent_low','color_low','color_in_range','color_high','color_urgent_high','color_stale'
-        ].forEach(attachPresets);
+        // Saved range colors can expand the controls before or after tab selection.
+        function attachRangePresets() {
+            if (activeTab !== 'glucose' || document.getElementById('range-color-controls').hidden) return;
+            Object.keys(RANGE_COLOR_DEFAULTS).forEach(key => attachPresets('color_' + key));
+        }
 
         // Hash-based tab navigation (for gear links from dashboard)
         const initHash = window.location.hash.replace('#', '');
