@@ -75,14 +75,6 @@ Limits:
 
 A computer pageview of a homepage at `?from=setup-share#install` gets `handoff_source=setup_share`. No other query parameter is read. It undercounts: the recipient may strip the parameter, and it cannot be tied to the phone visit that shared it.
 
-### Engagement and visit length
-
-`capture_pageleave` stays off, so before `page_engaged` a one-page visit with no clicks had no measured duration. PostHog derives session duration from event timestamps and by default counts a one-pageview session under 10 seconds as a bounce. Visible time of 10 seconds or more now registers, so **bounce rate and visit duration change at release even if visitor behaviour does not**. Do not compare across that date.
-
-Time is counted in one-second ticks only while the tab is visible. It does not show that someone was reading, and background throttling or an early exit can lose it. Durations stop at the last event, so they are lower bounds.
-
-Events buffered before the SDK loads keep their original time.
-
 The installer section reports handoff results with a DOM event. `analytics.js` records it only when all three values are on the list, and ignores any other detail:
 
 ```js
@@ -93,6 +85,16 @@ document.dispatchEvent(new CustomEvent("sugarclock:handoff", {
 // outcome: success | fallback | cancelled | error
 // route: mobile | web_serial | unsupported_desktop
 ```
+
+### Engagement and visit length
+
+`capture_pageleave` stays off, so before `page_engaged` a one-page visit with no clicks had no measured duration. PostHog derives session duration from event timestamps and by default counts a one-pageview session under 10 seconds as a bounce. Visible time of 10 seconds or more now registers, so **bounce rate and visit duration change at release even if visitor behaviour does not**. Do not compare across that date.
+
+Time is counted in one-second ticks only while the tab is visible. It does not show that someone was reading, and background throttling or an early exit can lose it. Durations stop at the last event, so they are lower bounds.
+
+Events buffered before the SDK loads keep their original time.
+
+### Click tracking
 
 Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method`. The demo event reads the same `data-video-id` used for playback. Other attributes and DOM text are not collected. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
 
