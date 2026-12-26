@@ -23,23 +23,26 @@ class DisplayFrameTests(unittest.TestCase):
             # Baseline 72a761a sent 1,200 frames in each simulated minute.
             # Each row is (transfers, changes in RGB or brightness, first change in ms).
             for mode, expected in {
-                'glucose': (103, 0, 0),
+                'glucose': (104, 0, 0),
                 'time': (242, 60, 800),
-                'drop': (190, 48, 10100),
-                'low': (108, 1, 10050),
-                'lost-low': (108, 1, 10100),
-                'lost-low-twice': (108, 1, 10150),
-                'lost-low-thrice': (108, 1, 10200),
-                'lost-reading': (108, 1, 10200),  # In range, with no low lock.
-                'lost-reading-four': (108, 1, 10250),
-                'lost-low-four': (108, 1, 10250),
-                'lost-low-five': (108, 1, 10700),  # Original refresh deadline.
+                'drop': (191, 48, 10100),
+                'low': (110, 1, 10050),
+                'lost-low': (110, 1, 10100),
+                'lost-low-twice': (110, 1, 10150),
+                'lost-low-thrice': (110, 1, 10200),
+                'lost-reading': (110, 1, 10200),  # In range, with no low lock.
+                'lost-reading-four': (110, 1, 10250),
+                'lost-low-four': (110, 1, 10250),
+                'lost-reading-five': (110, 1, 10300),
+                'lost-low-five': (110, 1, 10300),
+                'lost-low-six': (110, 1, 10700),  # Original refresh deadline.
                 'changing': (1200, 1199, 100),
             }.items():
                 with self.subTest(mode=mode):
                     result = subprocess.check_output([exe, mode], cwd=ROOT)
                     self.assertEqual(tuple(map(int, result.split())), expected)
             subprocess.run([exe, 'lost-flash'], cwd=ROOT, check=True)
+            subprocess.run([exe, 'reading-during-flash'], cwd=ROOT, check=True)
 
     def test_actual_display_frame_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
