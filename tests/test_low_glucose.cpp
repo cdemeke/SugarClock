@@ -89,7 +89,8 @@ void weather_set_pre_fetch_callback(WeatherPreFetchCallback) {}
 void display_set_brightness(uint8_t value) { brightness = value; }
 void display_set_transition_level(uint8_t level) { frame_level = level; }
 void display_clear() {}
-void display_show(bool) {}
+void display_show() {}
+void display_show(bool force) { assert(force); }
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
 void display_draw_text(const char*, int, int, uint16_t) {}

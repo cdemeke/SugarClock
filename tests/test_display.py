@@ -23,15 +23,17 @@ class DisplayFrameTests(unittest.TestCase):
             # Baseline 72a761a sent 1,200 frames in each simulated minute.
             # Each row is (transfers, changes in RGB or brightness, first change in ms).
             for mode, expected in {
-                'glucose': (102, 0, 0),
+                'glucose': (103, 0, 0),
                 'time': (242, 60, 800),
-                'drop': (189, 48, 10100),
-                'low': (106, 1, 10050),
-                'lost-low': (106, 1, 10100),
-                'lost-low-twice': (106, 1, 10150),
-                'lost-low-thrice': (106, 1, 10200),
-                'lost-reading': (106, 1, 10200),  # In range, with no low lock.
-                'lost-low-four': (106, 1, 10700),  # Original refresh deadline.
+                'drop': (190, 48, 10100),
+                'low': (108, 1, 10050),
+                'lost-low': (108, 1, 10100),
+                'lost-low-twice': (108, 1, 10150),
+                'lost-low-thrice': (108, 1, 10200),
+                'lost-reading': (108, 1, 10200),  # In range, with no low lock.
+                'lost-reading-four': (108, 1, 10250),
+                'lost-low-four': (108, 1, 10250),
+                'lost-low-five': (108, 1, 10700),  # Original refresh deadline.
                 'changing': (1200, 1199, 100),
             }.items():
                 with self.subTest(mode=mode):

@@ -53,12 +53,13 @@ int main(int argc, char** argv) {
     cfg.color_in_range = 0x34A853;
     cfg.color_clock = 0xFFFFFF;
     cfg.default_mode = !strcmp(mode, "time");
-    const bool ordinary = !strcmp(mode, "lost-reading");
+    const bool ordinary = !strcmp(mode, "lost-reading") || !strcmp(mode, "lost-reading-four");
     int losses = 0;
     if (!strcmp(mode, "lost-low")) losses = 1;
     if (!strcmp(mode, "lost-low-twice")) losses = 2;
-    if (!strcmp(mode, "lost-low-thrice") || ordinary) losses = 3;
-    if (!strcmp(mode, "lost-low-four")) losses = 4;
+    if (!strcmp(mode, "lost-low-thrice") || !strcmp(mode, "lost-reading")) losses = 3;
+    if (!strcmp(mode, "lost-low-four") || !strcmp(mode, "lost-reading-four")) losses = 4;
+    if (!strcmp(mode, "lost-low-five")) losses = 5;
     cfg.glucose_only_when_low = !ordinary && (!strcmp(mode, "low") || losses > 0);
     reading.valid = true;
     reading.glucose = 120;

@@ -118,6 +118,10 @@ void display_end_frame() {
     }
 }
 
+void display_show() {
+    display_show(false);
+}
+
 void display_show(bool force) {
     // Normal, OTA and pairing renderers share one framebuffer. Sending each
     // intermediate image makes the LEDs alternate even within a single loop.
@@ -132,8 +136,9 @@ void display_show(bool force) {
 static void update_leds(bool force) {
     static uint8_t last_brightness = 0;
     static uint32_t last_refresh_ms = 0;
-    enum class Repeat : uint8_t { None, NextFrame, Delayed, GlucoseRetry };
-    static Repeat repeat = Repeat::None;
+    // Count attempts for the current change. Zero means periodic refresh only.
+    static uint8_t attempts = 0;
+    constexpr uint8_t glucose_attempts = 5;
     constexpr uint32_t refresh_ms = 600;
     // Half a normal render interval spaces out fast pairing submissions while
     // allowing the next 50 ms render to retry even with scheduling jitter.
@@ -141,12 +146,12 @@ static void update_leds(bool force) {
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
     const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
         transition_level + 127) / 255);
-    // Repeat changed output twice. For glucose values, use one more render
-    // before falling back to periodic refresh. Always send the newest image.
+    // Send again on the next submission, then space out the third attempt.
+    // Only a visible glucose reading gets the two remaining renders.
     const uint32_t elapsed = uint32_t(millis() - last_refresh_ms);
-    const bool refresh = force || repeat == Repeat::NextFrame || elapsed >= refresh_ms;
-    const bool retry = repeat == Repeat::GlucoseRetry ||
-        (repeat == Repeat::Delayed && elapsed >= retry_gap_ms);
+    const bool refresh = force || attempts == 1 || elapsed >= refresh_ms;
+    const bool retry = attempts >= 3 ||
+        (attempts == 2 && elapsed >= retry_gap_ms);
     bool changed = output_brightness != last_brightness;
     // Pairing can redraw every loop. At the same brightness an already corrected
     // image is unchanged by applying the floor again.
@@ -182,10 +187,10 @@ static void update_leds(bool force) {
     if (refresh || changed) last_refresh_ms = millis();
     FastLED.show(output_brightness);
     last_brightness = output_brightness;
-    if (changed) repeat = Repeat::NextFrame;
-    else if (repeat == Repeat::NextFrame) repeat = Repeat::Delayed;
-    else if (repeat == Repeat::Delayed && frame_has_glucose && !refresh) repeat = Repeat::GlucoseRetry;
-    else repeat = Repeat::None;
+    if (changed) attempts = 1;
+    else if (attempts == 1) attempts = 2;
+    else if (!refresh && frame_has_glucose && attempts + 1 < glucose_attempts) ++attempts;
+    else attempts = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
 #endif
