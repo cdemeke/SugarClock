@@ -185,6 +185,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var activeLink:ClockLink?
     let localNetwork:LocalClockNetwork?
     @Published private(set) var availability:[String:ClockAvailability]=[:]
+    private var availabilityRefresh:UUID?
     private var lastAvailabilitySweep:Date?
     var availabilitySweepInterval:TimeInterval=120
     /// Clocks found on Wi-Fi that are being added, keyed by synthetic peripheral ID.
@@ -438,6 +439,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     func suspend() {
         foreground=false;automaticReconnect=false
+        availabilityRefresh=nil
         healthTask?.cancel();healthTask=nil
         stopReconnecting()
         // Keep the selected device and in-memory drafts when leaving the app.
@@ -764,38 +766,69 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// clock missing from its address (new, or moved by DHCP) gets a subnet
     /// search at most every two minutes. The open clock's session is untouched.
     func refreshAvailability() async {
-        guard foreground,let localNetwork else {return}
+        guard foreground,!Task.isCancelled,let localNetwork else {return}
+        let refresh=UUID()
+        availabilityRefresh=refresh
+        func isCurrent()->Bool {availabilityRefresh==refresh && !Task.isCancelled}
+
+        // Bound per-row publications and lookups. Large or ambiguous libraries
+        // keep one final result, even when every saved address answers.
+        func smallUniqueLibrary()->Bool {
+            (2...8).contains(clocks.count) && Set(clocks.map(\.id)).count==clocks.count
+        }
+        let direct=smallUniqueLibrary() ? clocks:[]
+        func stillSaved(_ original:SavedClock)->Bool {
+            clocks.contains {$0.id==original.id && $0.peripheral==original.peripheral && $0.host==original.host}
+        }
         let others=clocks.filter {$0.id != selected?.id}
         for clock in others where availability[clock.id]==nil {availability[clock.id] = .checking}
-        func check(_ clocks:[SavedClock]) async -> [String:String] {
+        func check(_ targets:[SavedClock]) async -> [String:String] {
             await withTaskGroup(of:(String,String?).self) {group in
-                for clock in clocks {
+                for clock in targets {
                     group.addTask {
                         guard let host=clock.host,await localNetwork.isAvailable(host:host,identity:clock.id) else {return (clock.id,nil)}
                         return (clock.id,host)
                     }
                 }
                 var found:[String:String]=[:]
-                for await (id,host) in group {if let host {found[id]=host}}
+                for await (id,host) in group {
+                    guard let host else {continue}
+                    found[id]=host
+                    // isAvailable verified the identity. A slow sibling or a
+                    // subnet search shouldn't hold this clock's label back.
+                    guard let original=direct.first(where:{$0.id==id}),isCurrent(),
+                          selected?.id != id,availability[id] != .onWiFi(host),
+                          smallUniqueLibrary(),stillSaved(original) else {continue}
+                    availability[id] = .onWiFi(host)
+                }
                 return found
             }
         }
         var found=await check(others)
+        guard isCurrent() else {return}
         let missing=others.filter {found[$0.id]==nil}
+        var candidates:[LocalClockCandidate]=[]
         if !missing.isEmpty,hostSearch==nil,localNetwork.shouldSweep(),
            lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
             lastAvailabilitySweep=Date()
-            let candidates=await localNetwork.discover()
+            candidates=await localNetwork.discover()
+            guard isCurrent() else {return}
+        }
+        // A reconnect may have replaced the saved route while a sibling
+        // was pending. Neither a late probe nor discovery owns that new route.
+        let replaced=Set(direct.filter {!stillSaved($0)}.map(\.id))
+        if !candidates.isEmpty {
+            if !replaced.isEmpty {candidates.removeAll {replaced.contains($0.identity)}}
             rememberLocalHosts(candidates)
             for candidate in candidates where missing.contains(where:{$0.id==candidate.identity}) {found[candidate.identity]=candidate.host}
         }
-        guard !Task.isCancelled else {return}
+        guard isCurrent() else {return}
         var next:[String:ClockAvailability]=[:]
-        for clock in clocks where clock.id != selected?.id {
+        for clock in clocks where clock.id != selected?.id && !replaced.contains(clock.id) {
             // A clock added or closed during the check waits for the next one.
             next[clock.id]=others.contains(where:{$0.id==clock.id}) ? found[clock.id].map {.onWiFi($0)} ?? .notFound:availability[clock.id]
         }
-        availability=next
+        if availability != next {availability=next}
     }
     /// Adds a clock found on Wi-Fi. No pairing: the clock's web API is already
     /// open to devices on its network, the same access its admin page uses.
@@ -1230,6 +1263,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         if selected?.id==clock.id {disconnect()}
         clocks.removeAll(where:{$0.id==clock.id});saveReceipts.removeValue(forKey:clock.id)
+        if availability[clock.id] != nil {availability[clock.id]=nil}
         SchemaCache(preferences:preferences).remove(clock.id);remember()
     }
 }
