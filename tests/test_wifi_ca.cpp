@@ -1,0 +1,209 @@
+// Run the actual Wi-Fi manager with a controllable allocator, radio and CA file.
+#include "config_manager.h"
+#include "wifi_manager.h"
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <stdlib.h>
+#include <string>
+
+enum { WIFI_AUTH_WPA2_ENTERPRISE, WIFI_REASON_NO_AP_FOUND, WIFI_REASON_AUTH_FAIL,
+       WIFI_REASON_AUTH_EXPIRE, WIFI_REASON_ASSOC_FAIL, WIFI_REASON_HANDSHAKE_TIMEOUT,
+       WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT, WIFI_REASON_802_1X_AUTH_FAILED,
+       WIFI_REASON_IE_IN_4WAY_DIFFERS, WIFI_REASON_ASSOC_LEAVE, ARDUINO_EVENT_WIFI_STA_CONNECTED,
+       ARDUINO_EVENT_WIFI_STA_DISCONNECTED, ARDUINO_EVENT_WIFI_STA_GOT_IP,
+       ESP_EAP_TTLS_PHASE2_MSCHAPV2, WIFI_AP_STA, WIFI_STA, WIFI_MODE_NULL,
+       WL_CONNECTED, WIFI_SCAN_FAILED = -2 };
+using WiFiEvent_t = int;
+struct WiFiEventInfo_t { struct { int reason; } wifi_sta_disconnected; };
+struct IPAddress {
+    unsigned value;
+    IPAddress(unsigned v) : value(v) {}
+    unsigned operator[](int) const { return 0; }
+    bool operator!=(IPAddress other) const { return value != other.value; }
+};
+struct String : std::string { bool equals(const char* s) const { return *this == s; } };
+struct { void println(const char*) {} void printf(const char*, ...) {} } Serial;
+struct {
+    int joins = 0, stations = 0, scan = WIFI_SCAN_FAILED;
+    bool connected = false;
+    std::string last;
+    void disconnect(bool) { connected = false; }
+    void begin(const char* ssid, const char* = nullptr) { ++joins; last = ssid; }
+    IPAddress localIP() { return connected; }
+    IPAddress softAPIP() { return 0; }
+    int status() { return connected ? WL_CONNECTED : 0; }
+    int softAPgetStationNum() { return stations; }
+    void mode(int) {}
+    void softAP(const char*) {}
+    void softAPdisconnect(bool) {}
+    void onEvent(...) {}
+    void persistent(bool) {}
+    void setAutoReconnect(bool) {}
+    int getMode() { return WIFI_STA; }
+    int scanNetworks(...) { return scan; }
+    int scanComplete() { return scan; }
+    void scanDelete() {}
+    int RSSI(int = 0) { return 0; }
+    int channel(int) { return 0; }
+    int encryptionType(int) { return 0; }
+    String SSID(int) { return {}; }
+} WiFi;
+
+unsigned long now = 100;
+unsigned long millis() { return now; }
+void netcheck_configuration_changed() {}
+void captive_portal_start(IPAddress) {}
+void captive_portal_stop() {}
+void captive_portal_loop() {}
+bool ble_is_connected() { return false; }
+bool ble_pairing_open() { return false; }
+void config_lock() {}
+void config_unlock() {}
+AppConfig cfg{};
+int saves = 0;
+AppConfig& config_get() { return cfg; }
+bool config_has_wifi() { return cfg.wifi_ssid[0]; }
+bool config_save() { ++saves; return true; }
+
+std::string pem = "first";
+bool short_read = false, no_memory = true;
+int allocations = 0, sets = 0, clears = 0, enables = 0;
+const uint8_t* retained = nullptr;
+bool config_ca_exists() { return !pem.empty(); }
+size_t config_ca_size() { return pem.size(); }
+size_t config_ca_read(char* out, size_t capacity) {
+    assert(capacity > pem.size());
+    memcpy(out, pem.c_str(), pem.size() + 1);
+    return pem.size() - short_read;
+}
+void esp_wifi_sta_wpa2_ent_set_identity(...) {}
+void esp_wifi_sta_wpa2_ent_set_username(...) {}
+void esp_wifi_sta_wpa2_ent_set_password(...) {}
+void esp_wifi_sta_wpa2_ent_set_ttls_phase2_method(...) {}
+void esp_wifi_sta_wpa2_ent_set_disable_time_check(bool disable) { assert(disable); }
+void esp_wifi_sta_wpa2_ent_enable() { ++enables; }
+void esp_wifi_sta_wpa2_ent_disable() {}
+void esp_wifi_sta_wpa2_ent_clear_ca_cert() { ++clears; }
+void esp_wifi_sta_wpa2_ent_set_ca_cert(const uint8_t* data, size_t size) {
+    assert(!retained || retained == data);
+    assert(size == pem.size() + 1 && !memcmp(data, pem.c_str(), size));
+    retained = data;
+    ++sets;
+}
+void* allocate(size_t size) {
+    assert(size == 4096);
+    ++allocations;
+    return no_memory ? nullptr : malloc(size);
+}
+#define malloc allocate
+#include "wifi_manager.cpp"
+#undef malloc
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    std::string scenario = argv[1];
+    WifiTrialParams p{};
+    strcpy(p.ssid, "Candidate");
+    if (scenario == "reload") {
+        start_attempt(p);
+        p.security = 1;
+        start_attempt(p);
+        p.validate_ca = true;
+        pem.clear();
+        start_attempt(p);
+        pem.assign(4096, 'X');
+        start_attempt(p);
+        assert(!allocations && WiFi.joins == 4 && clears == 3);
+        no_memory = false;
+        pem.resize(4095);
+        start_attempt(p);
+        assert(sets == 1 && retained[4094] == 'X' && !retained[4095]);
+        no_memory = true;
+        p.eap_method = 1;
+        pem = "replacement";
+        start_attempt(p);
+        assert(sets == 2 && allocations == 1);
+        short_read = true;
+        start_attempt(p);
+        assert(clears == 4 && sets == 2 && WiFi.joins == 7);
+        return 0;
+    }
+
+    if (scenario != "portal") strcpy(cfg.wifi_ssid, "Saved");
+    if (scenario == "boot" || scenario == "restore") {
+        cfg.wifi_security = 1;
+        cfg.wifi_validate_ca = true;
+    }
+    if (scenario == "boot") {
+        wifi_init();
+        assert(state == WIFI_ST_RETRY_WAIT && allocations == 1);
+        now += 30000;
+        wifi_loop();
+        assert(allocations == 1);
+        ++now;
+        wifi_loop();
+        assert(allocations == 2);
+        now += 91000;
+        wifi_loop();
+        assert(portal_up && allocations == 3 && !WiFi.joins && !enables && !clears);
+        WiFi.stations = 1;
+        now += 30001;
+        wifi_loop();
+        assert(allocations == 3);
+        WiFi.stations = 0;
+        no_memory = false;
+        wifi_loop();
+        assert(WiFi.last == "Saved" && WiFi.joins == 1 && sets == 1 && !saves);
+
+        // Slow join, then a dropped link and a changed certificate. Reuse
+        // the original buffer even when another allocation would fail.
+        now += 24000;
+        WiFi.connected = true;
+        wifi_loop();
+        assert(state == WIFI_ST_CONNECTED);
+        now += 10001;
+        wifi_loop();
+        assert(!portal_up);
+        WiFi.connected = false;
+        wifi_loop();
+        no_memory = true;
+        pem = "new";
+        now += 30001;
+        wifi_loop();
+        assert(WiFi.joins == 2 && sets == 2 && allocations == 4);
+        return 0;
+    }
+
+    WiFi.scan = -1;  // trial interrupts an asynchronous scan
+    wifi_init();
+    p.security = 1;
+    p.validate_ca = true;
+    assert(wifi_trial_start(p));
+    wifi_loop();
+    assert(!trial_active && !boot_connect_pending && !enables && !clears && !saves);
+    assert(wifi_trial_get_state() == WIFI_TRIAL_FAILED_CA_MEMORY);
+    assert(!strcmp(wifi_trial_status_str(), "failed_auth") && strstr(wifi_trial_detail(), "memory"));
+    if (scenario == "trial") {
+        assert(WiFi.joins == 1 && WiFi.last == "Saved");
+    } else if (scenario == "restore") {
+        // Both the trial and the immediate restore lack memory.
+        assert(allocations == 2 && !WiFi.joins && state == WIFI_ST_RETRY_WAIT);
+        no_memory = false;
+        now += 30001;
+        wifi_loop();
+        assert(WiFi.last == "Saved" && sets == 1 && !saves);
+        return 0;
+    } else {
+        assert(portal_up && !WiFi.joins && !config_has_wifi());
+    }
+    no_memory = false;
+    assert(wifi_trial_start(p));
+    wifi_loop();
+    assert(WiFi.last == "Candidate" && sets == 1 && !saves);
+    WiFi.connected = true;
+    wifi_loop();
+    assert(saves == 1 && cfg.wifi_validate_ca && !strcmp(cfg.wifi_ssid, p.ssid));
+    return 0;
+}

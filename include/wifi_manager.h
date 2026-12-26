@@ -31,7 +31,8 @@ enum WifiTrialState {
     WIFI_TRIAL_FAILED_AUTH,
     WIFI_TRIAL_FAILED_NO_AP,
     WIFI_TRIAL_FAILED_SAVE,
-    WIFI_TRIAL_FAILED_TIMEOUT
+    WIFI_TRIAL_FAILED_TIMEOUT,
+    WIFI_TRIAL_FAILED_CA_MEMORY  // reported as failed_auth with a specific detail
 };
 
 // Credentials for a trial connection. Nothing here is written to NVS unless the
