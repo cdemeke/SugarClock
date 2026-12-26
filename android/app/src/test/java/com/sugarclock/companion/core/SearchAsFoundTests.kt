@@ -293,6 +293,14 @@ class SearchAsFoundTests {
         assertEquals(LocalClockChoices(listOf(saved), "SAVED"), LocalClockChoices().finished(listOf(saved), ids))
         assertEquals("B", choices.finished(listOf(b), ids).selectedId)
         assertNull(choices.finished(emptyList(), ids).selectedId)
+
+        // Rotation keeps the selection but not the rows: no adding until that clock is back or has gone.
+        val rotated = LocalClockChoices(selectedId = "A").finding(b, ids)
+        assertEquals("A", rotated.selectedId)
+        assertFalse(rotated.canAdd)
+        assertTrue(rotated.finding(a, ids).canAdd)
+        assertTrue(rotated.finished(listOf(b), ids).canAdd)
+        assertFalse(LocalClockChoices().canAdd)
     }
 
     private companion object {

@@ -182,6 +182,9 @@ data class LocalClockChoices(
     val shown: List<LocalClockCandidate> = emptyList(),
     val selectedId: String? = null,
 ) {
+    /** False while a selection kept through a rotation is still waiting for its clock to answer again. */
+    val canAdd: Boolean get() = shown.any { it.identity == selectedId }
+
     /**
      * Shows a clock mid-sweep. Rows are only added and the highlight never moves. A clock already in
      * My Clocks waits for [finished], which lists those only when there is nothing new to add.

@@ -882,7 +882,7 @@ fun OnboardingScreen(
                         SugarButton(
                             text = if (addingExistingClock) "Adding…" else "Add this clock",
                             loading = addingExistingClock,
-                            enabled = !addingExistingClock && selectedLocalId != null,
+                            enabled = !addingExistingClock && LocalClockChoices(localCandidates, selectedLocalId).canAdd,
                             onClick = { scope.launch { addSelectedLocalClock() } },
                         )
                         SugarButton(
