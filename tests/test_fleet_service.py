@@ -272,7 +272,7 @@ class FleetServiceTests(unittest.TestCase):
         self.assertEqual(self.client.get("/healthz").json, {"status": "ok"})
         with self.app.app_context():
             versions = (
-                get_db().execute("SELECT version FROM schema_migrations").fetchall()
+                get_db().execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
             )
             self.assertEqual(
                 [row[0] for row in versions],
@@ -285,6 +285,7 @@ class FleetServiceTests(unittest.TestCase):
                     "0006_fleet_rollouts.sql",
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
+                    "0011_command_history.sql",
                 ],
             )
 
@@ -337,6 +338,75 @@ class FleetServiceTests(unittest.TestCase):
         self.assertNotIn("credential_hash", device)
         self.assertNotIn("wifi_ssid", device)
         self.assertNotIn("glucose", json.dumps(device).lower())
+
+    def seed_commands(self, rows):
+        with self.app.app_context():
+            db = get_db()
+            audit = db.execute(
+                "INSERT INTO audit_events (administrator, action, target_device_id, "
+                "summary_json, created_at, result) VALUES ('admin', 'queue_command', "
+                "1, '{}', unixepoch(), 'queued')"
+            )
+            db.executemany(
+                "INSERT INTO commands (id, device_id, type, payload_json, created_at, "
+                "status, expires_at, administrator, audit_event_id, result_json) "
+                "VALUES (?, 1, 'notify', '{}', ?, ?, ?, 'admin', ?, ?)",
+                (
+                    (key, created, status, expires, audit.lastrowid, json.dumps({"reason": key}))
+                    for key, created, status, expires in rows
+                ),
+            )
+            db.commit()
+
+    def test_recent_commands_preserve_ties_at_both_history_limits(self):
+        self.register()
+        self.admin_headers()
+        # Deliberately interleave statuses and expirations within the same second.
+        now = int(time.time())
+        rows = [
+            (f"cmd-{120 - i}", now - i // 40, ("succeeded", "failed")[i % 2], now + 10 - i % 3)
+            for i in range(120)
+        ]
+        self.seed_commands(rows)
+        # Stable sort leaves exact ties in insertion order, like the pending index.
+        expected = [row[0] for row in sorted(rows, key=lambda row: (-row[1], row[2], row[3]))]
+        api = self.client.get("/admin/api/devices/1").json
+        self.assertEqual([item["id"] for item in api["commands"]], expected[:100])
+        page = self.client.get("/admin/devices/1").get_data(as_text=True)
+        self.assertEqual(re.findall(r"<td>(cmd-\d+)</td>", page), expected[:30])
+
+    def test_history_and_delivery_use_separate_indexes(self):
+        self.register()
+        self.admin_headers()
+        now = int(time.time())
+        self.seed_commands(
+            [(str(i), now - 10000 + i, "succeeded", now - 100) for i in range(5000)]
+            + [("b", now, "queued", now + 600), ("a", now, "delivered", now + 600)]
+        )
+        with self.app.app_context():
+            db = get_db()
+            db.execute("ANALYZE")
+
+            def command_plan(request):
+                statements = []
+                db.set_trace_callback(statements.append)
+                try:
+                    response = request()
+                finally:
+                    db.set_trace_callback(None)
+                self.assertEqual(response.status_code, 200)
+                # Inspect the actual queries, including the check-in's delivery sort.
+                query, = [
+                    sql for sql in statements if "FROM commands" in sql and "ORDER BY" in sql
+                ]
+                plan = db.execute("EXPLAIN QUERY PLAN " + query)
+                return response.json["commands"], " ".join(row["detail"] for row in plan)
+
+            _, history = command_plan(lambda: self.client.get("/admin/api/devices/1"))
+            self.assertIn("commands_device_history", history)
+            commands, delivery = command_plan(self.checkin)
+            self.assertEqual([item["id"] for item in commands], ["a", "b"])
+            self.assertIn("commands_pending_device", delivery)
 
     def test_command_delivery_retry_acknowledgment_and_idempotency(self):
         self.register()
