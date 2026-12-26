@@ -120,6 +120,13 @@ unsigned long wifi_scan_age_ms();
 // happens on the next wifi_loop() pass, so the handler never blocks.
 bool wifi_trial_start(const WifiTrialParams& params);
 
+// Main loop only. Identifies the trial whose state is currently visible.
+inline uint32_t wifi_trial_generation(bool beginning=false) {
+    static uint32_t generation=0;
+    if (beginning) ++generation;
+    return generation;
+}
+
 // Current trial state
 WifiTrialState wifi_trial_get_state();
 

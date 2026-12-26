@@ -64,10 +64,10 @@ Response: `{"v":1,"id":2,"state":"applied","saved":true}`. A subsequent `setting
 | `schema.get` | `page`: integer from 0 | Up to 16 fields, `more` boolean |
 | `settings.get` | none | `settings` object, `saved` boolean |
 | `settings.patch` | `patch` object | `applied`, `saved:true`, or failure |
-| `status.get` | none | `status`, including Wi-Fi, provider, memory, bonds and OTA |
+| `status.get` | optional boolean `trial_only` | `status`, including Wi-Fi, provider, memory, bonds and OTA |
 | `wifi.scan` | none | `queued`; scan uses clock radio |
 | `wifi.results` | none | `scanning`, up to 24 networks (`ssid`, `rssi`, `enterprise`, raw `auth`) |
-| `wifi.trial` | `patch` of Wi-Fi keys | `queued`; poll status for completion |
+| `wifi.trial` | `patch` of Wi-Fi keys, optional `trial_only:true` | `queued`; poll status for completion |
 | `ota.check` | none | Queues the existing trusted signed-manifest check |
 | `ota.install` | none | Queues the already verified available release, subject to safety checks |
 | `bonds.reset` | none | `failed`, `physical_action_required` |
@@ -77,6 +77,8 @@ No BLE firmware transfer or arbitrary firmware URL input exists. OTA releases re
 `schema.get` describes supported non-Wi-Fi fields: key, type (`bool`, `int`, `text`, `secret`), integer `min`/`max` or text `max_length`. `src/config_patch.cpp` is the authoritative shared schema. Ranges include brightness 1–255, hours 0–23, poll seconds 15–3600, snooze 1–120 minutes, and auto-cycle 3–300 seconds. Thresholds and alert limits are stored as integer mg/dL, regardless of display units. Convert edited mmol/L values using 18 mg/dL per mmol/L; merely viewing a converted value must not write it back. Threshold ordering and alert-low < alert-high are validated together.
 
 Secrets (`wifi_password`, `wifi_eap_password`, `dexcom_password`, `auth_token`, `weather_api_key`, `server_url`) are omitted from ordinary reads. Instead return `<key>_configured`. URLs are secret because they can embed tokens. Patch semantics: **omitted = unchanged; string = replace (including empty); JSON null = clear** for secret fields. The legacy web adapter retains its empty-string-means-unchanged convention. No app-owned credentials are persisted; only peripheral identities, nicknames and an expected update version are stored on the phone. If future features persist secrets, use Keychain, not preferences.
+
+For onboarding, `wifi.trial` with `trial_only:true` requests a boot-local unsigned 32-bit `trial_id` in the queued reply. It identifies the next trial to begin, including when renewing the same SSID. Older firmware ignores the option and omits the ID. With an ID, poll `status.get` using `trial_only:true` for just `status.trial_id`, `trial` and any nonempty `trial_detail`. Use `trial_only:false` for full status including the ID. Omit the field for the original full reply. Every trial source advances the counter when association begins. Compare IDs only on the original connection. Confirm success with fresh saved settings and full status for the same trial before advancing setup.
 
 Wi-Fi keys are accepted only by `wifi.trial` over BLE. Start from a copy of current configuration; omit enterprise settings to retain them. Explicit security `0` selects personal/open; `1` selects enterprise, with EAP method `0` PEAP or `1` TTLS, identity, password, anonymous identity and stored-CA validation. SSIDs are 1–32 bytes, including hidden SSIDs; no auto-downgrade from enterprise occurs. CA upload is not a v1 BLE capability; preserve/use an existing certificate or upload through existing web settings. EAP-TLS is unsupported. A trial is committed only after association and a nonzero DHCP address. Authentication, missing AP, timeout, and save failure are distinct results. Failure resumes the saved network's retry path even if it is presently unavailable. Data-source credentials are never cleared by Wi-Fi replacement or Improv.
 

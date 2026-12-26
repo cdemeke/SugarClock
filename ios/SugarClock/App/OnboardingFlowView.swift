@@ -1631,7 +1631,7 @@ struct OnboardingFlowView: View {
 
     private func joinSelectedWiFi() async {
         let targetSSID = chooseOtherNetwork ? manualSSID.trimmingCharacters(in: .whitespacesAndNewlines) : selectedSSID
-        guard !targetSSID.isEmpty else { return }
+        guard !targetSSID.isEmpty, !joiningWiFi, model.canSend else { return }
         joiningWiFi = true
         wifiError = ""
         defer { joiningWiFi = false }
@@ -1650,43 +1650,26 @@ struct OnboardingFlowView: View {
             else if !savedPw { patch["wifi_password"] = NSNull() }
         }
 
-        let trialID = await model.startWiFiTrial(patch)
-        if !model.message.isEmpty,
-           !model.message.hasPrefix("Request queued"),
-           !model.message.hasPrefix("Request applied") {
-            wifiError = model.message
+        guard let trialID = await model.startWiFiTrial(patch) else {
+            if !Task.isCancelled { wifiError = model.message }
             return
         }
-
-        var sawTrialInProgress = false
-        for _ in 0..<16 {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard (try? await model.refresh()) != nil else { continue }
-            let trial = (model.status["trial"] as? String ?? "").lowercased()
-            if trial.hasPrefix("failed") {
-                let detail = model.status["trial_detail"] as? String ?? ""
-                wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
-                return
-            }
-            if trial == "associating" || trial == "authenticating" || trial == "trying" || trial == "connecting" || trial == "running" || trial == "pending" {
-                sawTrialInProgress = true
-                continue
-            }
-            let connected = (model.status["wifi"] as? String)?.uppercased() == "CONNECTED"
-            let activeSSID = model.settings["wifi_ssid"] as? String ?? ""
-            let trialConfirmed = (trial == "connected" || trial == "succeeded") && activeSSID == targetSSID
-            let idleConfirmed = trial == "idle" && connected && activeSSID == targetSSID && (!savedSameSSID || sawTrialInProgress)
-            if trialConfirmed || idleConfirmed {
-                wifiPassword = ""
-                selectedSSID = targetSSID
-                await model.tryUpgradeToLocalWiFi(after: trialID)
-                withAnimation(.easeOut(duration: 0.2)) { showWiFiPasswordSheet = false }
-                showToast("Joined \(targetSSID)")
-                go(to: .source)
-                return
-            }
+        let result = await model.waitForWiFiTrial(trialID)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .failed(let detail):
+            wifiError = detail.isEmpty ? "Couldn't join \(targetSSID). Check the password and make sure it's 2.4 GHz." : detail
+        case .joined:
+            await model.tryUpgradeToLocalWiFi(after: trialID)
+            guard !Task.isCancelled else { return }
+            wifiPassword = ""
+            selectedSSID = targetSSID
+            withAnimation(.easeOut(duration: 0.2)) { showWiFiPasswordSheet = false }
+            showToast("Joined \(targetSSID)")
+            go(to: .source)
+        case .unconfirmed:
+            wifiError = "Couldn't confirm that the clock joined \(targetSSID). Check the clock’s Wi-Fi before trying again."
         }
-        wifiError = "Still trying to connect to \(targetSSID). Check your password and try again."
     }
 
     private func connectDemoAndFinishSource() async {

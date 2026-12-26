@@ -30,6 +30,9 @@ class ReviewRegressionTests(unittest.TestCase):
             ble=(ROOT/'src/ble_manager.cpp').read_text()
             operations=ble[ble.index(' } else if(!strcmp(op,"wifi.scan"))'):ble.index(' } else if(!strcmp(op,"wifi.trial"))')]
             (pathlib.Path(tmp)/'ble_scan.inc').write_text('void execute_scan(const char* op,JsonDocument& out) {if(false) {\n'+operations+'}}\n')
+            trial=source[source.index('bool wifi_trial_start('):source.index('static void trial_finish_failure(')]
+            replies=ble[ble.index('void queueTrial('):ble.index('void execute(')]
+            (pathlib.Path(tmp)/'ble_trial.inc').write_text(trial+replies)
             self.compile_run(tmp,'test_wifi_scan')
 
     def test_actual_web_body_handlers_bounds_isolation_and_erasure(self):
