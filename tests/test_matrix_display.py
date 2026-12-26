@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which('node'), 'Node required for matrix renderer')
 class MatrixDisplayTests(unittest.TestCase):
+    def test_changed_tiles_and_cache_recovery(self):
+        subprocess.run(['node', str(ROOT / 'tests/test_matrix_cache.cjs')], check=True)
+
     def test_rgb_fidelity_geometry_and_companion_adapter(self):
         subprocess.run(['node', '-e', r'''
 const assert = require('node:assert/strict');
