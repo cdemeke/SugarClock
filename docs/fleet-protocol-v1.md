@@ -155,9 +155,11 @@ hardware attestation.
 
 Check-in returns at most 16 pending commands; current firmware executes at most
 one per visit to bound fleet traffic. Commands carry UUIDs and creation/expiration
-Unix timestamps. The service can redeliver unacknowledged commands. There is no
-implemented general NVS cache of the last 32 command results and no exactly-once
-guarantee: notification/restart side effects can repeat after a lost receipt.
+Unix timestamps. The service can redeliver unacknowledged commands. Firmware
+remembers the most recent notification UUID in RAM and acknowledges a redelivery
+without displaying it again. A different UUID with the same text still displays.
+The clock forgets the UUID when it reboots or displays another Fleet notification.
+There is no persistent command receipt cache or general exactly-once guarantee.
 Do not rely on this legacy queue for rollout authorization.
 
 The reserved v1 command names remain `config_patch`, `set_channel`,
