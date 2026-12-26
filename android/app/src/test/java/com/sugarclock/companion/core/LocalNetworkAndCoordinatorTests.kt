@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -111,6 +112,87 @@ class LocalNetworkAndCoordinatorTests {
             client.save(mapOf("brightness" to 50))
             fail("Expected disconnect on MAC mismatch")
         } catch (_: ClockError.Disconnected) {}
+    }
+
+    private enum class StopCase { NORMAL, SLOW, WRONG_CLOCK, DROP, LOST_REPLY, CANCEL, DISCONNECT, FAILED_CHECK }
+
+    @Test
+    fun previewStopDuringHeartbeat() = runTest {
+        for (scenario in StopCase.entries) {
+            var verifyStop = false
+            var failStatus = false
+            val http = StubLocalHTTP { req ->
+                val path = req.url.substringAfter("192.0.2.1")
+                if (verifyStop && path == "/api/debug") {
+                    verifyStop = false
+                    // A late successful MAC read must not revive a cancelled command.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        delay(if (scenario == StopCase.SLOW) 300 else 20)
+                    }
+                    when (scenario) {
+                        StopCase.WRONG_CLOCK -> return@StubLocalHTTP LocalHttpResponse(200, """{"mac":"00:11:22:33:44:55"}""".toByteArray())
+                        StopCase.DROP -> throw java.net.SocketTimeoutException()
+                        else -> Unit
+                    }
+                } else {
+                    delay(20)
+                }
+                if (failStatus && path == "/api/status") return@StubLocalHTTP LocalHttpResponse(503, byteArrayOf())
+                if (scenario == StopCase.LOST_REPLY && path == "/api/test/sound/stop") throw java.net.SocketTimeoutException()
+                val data = when (path) {
+                    "/api/debug" -> """{"mac":"0c:79:17:21:57:88"}"""
+                    "/api/status" -> """{"firmware_version":"0.3.6","wifi_connected":true,"glucose":112}"""
+                    "/api/config" -> """{"brightness":77,"alert_enabled":true,"alarm_style":4}"""
+                    else -> "{}"
+                }
+                LocalHttpResponse(200, data.toByteArray())
+            }
+            val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { emptyList() })
+            val model = ClockCoordinator(
+                transport = StubConnectionTransport(), localNetwork = network,
+                preferences = MemoryPreferencesStore(), localSettingsStore = MemoryLocalSettingsStore(),
+                loadSaved = false, scope = backgroundScope,
+            )
+            model.addLocalClock(network.probe("192.0.2.1")!!)
+            model.resume()
+            // 40 ms to play, then tap 500 ms later, 10 ms into the real 20 s timer.
+            delay(19_470)
+            assertTrue(model.testAlarmSound(4, 2800))
+            delay(500)
+            assertTrue(model.state.value.checkingConnection)
+            assertFalse(model.state.value.canSend)
+            val before = http.requests.size
+            failStatus = scenario == StopCase.FAILED_CHECK
+            verifyStop = true
+            val tapped = testScheduler.currentTime
+            val stop = launch { model.stopAlarmSound() }
+            testScheduler.runCurrent()
+            assertFalse(verifyStop)
+            when (scenario) {
+                StopCase.CANCEL -> stop.cancel()
+                StopCase.DISCONNECT -> model.disconnect()
+                StopCase.SLOW -> {
+                    delay(250)
+                    assertFalse(model.state.value.canSend)
+                    assertFalse(model.save(mapOf("brightness" to 51)))
+                    model.stopAlarmSound()
+                }
+                else -> Unit
+            }
+            stop.join()
+            if (scenario == StopCase.NORMAL) assertEquals(40L, testScheduler.currentTime - tapped)
+            delay(500) // Let the heartbeat finish before checking for replays.
+            val requests = http.requests.drop(before)
+            assertEquals("GET", requests.first().method)
+            assertTrue(requests.first().url.endsWith("/api/debug"))
+            val posts = requests.filter { it.method == "POST" }.map { it.url.substringAfter("192.0.2.1") }
+            val expected = when (scenario) {
+                StopCase.NORMAL, StopCase.SLOW, StopCase.LOST_REPLY -> listOf("/api/test/sound/stop")
+                else -> emptyList()
+            }
+            assertEquals(scenario.name, expected, posts)
+            model.suspend()
+        }
     }
 
     @Test

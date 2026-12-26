@@ -3,6 +3,7 @@ package com.sugarclock.companion.core
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -312,6 +313,7 @@ class ClockCoordinator(
     private var upgradeCheck: Job? = null
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
+    private var previewStopDuringCheck: Job? = null
     private var healthJob: Job? = null
 
     init {
@@ -1241,11 +1243,14 @@ class ClockCoordinator(
         _state.update { it.copy(busy = true, checkingConnection = true) }
         try {
             refreshStatus()
+            // Keep other commands excluded if the status reply beats Stop's MAC check.
+            previewStopDuringCheck?.join()
         } catch (_: Exception) {
             client = null
             closeLink()
             _state.update { it.copy(sessionReady = false) }
         } finally {
+            previewStopDuringCheck = null
             _state.update { it.copy(busy = false, checkingConnection = false) }
             if (!_state.value.sessionReady) startReconnect()
         }
@@ -1390,6 +1395,7 @@ class ClockCoordinator(
         transport.isPoweredOn || localNetwork != null
 
     private fun closeLink() {
+        previewStopDuringCheck?.cancel()
         transport.close()
         _state.update { it.copy(activeLink = null) }
     }
@@ -1783,8 +1789,22 @@ class ClockCoordinator(
 
     suspend fun stopAlarmSound() {
         val activeClient = client ?: return
-        if (!_state.value.canSend) return
-        runCatching { activeClient.request("alarm.stop") }
+        val s = _state.value
+        if (s.canSend) {
+            runCatching { activeClient.request("alarm.stop") }
+            return
+        }
+        // Only Wi-Fi can run a verified Stop alongside the read-only heartbeat.
+        if (!s.checkingConnection || previewStopDuringCheck != null || !foreground || !s.sessionReady ||
+            s.activeLink?.host == null || s.settingsUpdatePhase != SettingsUpdatePhase.IDLE || updateMonitor != null
+        ) return
+        coroutineScope {
+            val stop = launch(start = CoroutineStart.LAZY) {
+                runCatching { activeClient.request("alarm.stop") }
+            }
+            previewStopDuringCheck = stop
+            stop.start()
+        }
     }
 
     suspend fun triggerGlucoseTest() {

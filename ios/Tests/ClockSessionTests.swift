@@ -43,6 +43,7 @@ import CoreBluetooth
     var holdHello=false
     var holdSchema=false
     var holdSettings=false
+    var holdStatus=false
     var holdConnection=false
     var waiting:CheckedContinuation<Void,Error>?
     var identity="clock-a"
@@ -118,6 +119,7 @@ import CoreBluetooth
     func read() async throws -> Data {
         if holdHello,operations.last=="hello" {try await pauseUntilReleased()}
         if holdSchema,operations.last=="schema.get" {try await pauseUntilReleased()}
+        if holdStatus,operations.last=="status.get" {try await pauseUntilReleased()}
         if failNextRead {failNextRead=false;throw ClockError.timeout}
         guard connected else {throw ClockError.disconnected}
         let end=min(offset+172,response.count)
@@ -443,6 +445,21 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertNil(defaults.data(forKey:"schema.v1.clock-a"))
         XCTAssertTrue(model.fields.isEmpty)
         XCTAssertFalse(radio.connected)
+        model.suspend()
+    }
+    func testBluetoothStopCannotInterruptHealthCheck() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        radio.holdStatus=true
+        let check=Task {await model.checkConnection()}
+        await settle {radio.waiting != nil}
+        await model.stopAlarmSound()
+        XCTAssertFalse(radio.operations.contains("alarm.stop"))
+        radio.holdStatus=false
+        let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+        await check.value
+        await model.stopAlarmSound()
+        XCTAssertEqual(radio.operations.last,"alarm.stop")
         model.suspend()
     }
     func testStaleConnectedLinkIsReplacedByHealthCheck() async {

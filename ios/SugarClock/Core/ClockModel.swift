@@ -212,6 +212,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var upgradeCheck:Task<Void,Never>?
     private var lastUpgrade:Date?
     private var selectionRequest=UUID()
+    private var previewStopDuringCheck:Task<Void,Never>?
     private var healthTask:Task<Void,Never>?
     private var connectionSubscription:AnyCancellable?
     private var radioSubscription:AnyCancellable?
@@ -810,12 +811,19 @@ private struct EstablishedRoute:@unchecked Sendable {
     func checkConnection() async {
         guard foreground,!busy,settingsUpdateTask==nil,reconnectTask==nil,updateMonitor==nil,sessionReady,client != nil else {return}
         busy=true;checkingConnection=true
-        defer {busy=false;checkingConnection=false;if !sessionReady {startReconnect()}}
+        defer {
+            previewStopDuringCheck=nil
+            busy=false;checkingConnection=false
+            if !sessionReady {startReconnect()}
+        }
         do {
             try await refreshStatus()
         } catch {
             sessionReady=false;self.client=nil;closeLink()
+            return
         }
+        // Keep other commands excluded if the status reply beats Stop's MAC check.
+        await previewStopDuringCheck?.value
     }
     private func loadSchema(_ hello:[String:Any],client:ClockRequesting) async throws {
         let identity=SchemaIdentity(hello)
@@ -913,7 +921,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var linkConnected:Bool {activeLink?.host != nil || transport.connected}
     /// Both radios are candidates whenever local-network discovery is available.
     private var canAttemptConnection:Bool {transport.isPoweredOn || localNetwork != nil}
-    private func closeLink() {transport.close();activeLink=nil}
+    private func closeLink() {
+        previewStopDuringCheck?.cancel()
+        transport.close();activeLink=nil
+    }
     var canSend:Bool {readyForOperation && settingsUpdatePhase == .idle}
     var canChooseAnotherClock:Bool {updateMonitor==nil && !updatingClock && settingsUpdatePhase != .sending && !localPersistenceFailed && (!busy || reconnecting || settingsUpdatePhase == .waiting)}
     /// Add Clock owns discovery; an unrelated saved clock must not monopolize it.
@@ -1191,8 +1202,22 @@ private struct EstablishedRoute:@unchecked Sendable {
         catch { return false }
     }
     func stopAlarmSound() async {
-        guard canSend,let client else {return}
-        _ = try? await client.request("alarm.stop")
+        guard let client else {return}
+        if canSend {
+            _ = try? await client.request("alarm.stop")
+            return
+        }
+        // Only Wi-Fi can run a verified Stop alongside the read-only heartbeat.
+        guard checkingConnection,previewStopDuringCheck==nil,foreground,sessionReady,activeLink?.host != nil,
+              settingsUpdatePhase == .idle,updateMonitor==nil,!Task.isCancelled else {return}
+        let stop=Task {
+            guard !Task.isCancelled else {return}
+            _ = try? await client.request("alarm.stop")
+        }
+        previewStopDuringCheck=stop
+        await withTaskCancellationHandler {
+            await stop.value
+        } onCancel: {stop.cancel()}
     }
     func triggerGlucoseTest() async {
         guard canSend,let client else {return}
