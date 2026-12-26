@@ -170,7 +170,33 @@ test('fleet pages translate controls and preserve nicknames, search, CSRF action
    await page.goto(url+route);await ready(page,'es');await noOverflow(page);
    await choose(page,'ar');await noOverflow(page);
    if(route==='/admin/overview') {await page.locator('#refresh').click();await page.waitForFunction(()=>!document.querySelector('#refresh').disabled);await capture(page,'fleet-arabic-desktop');}
-   if(route==='/admin/devices') {await page.locator('#device-search').fill('My desk');assert.equal(await page.locator('tbody tr:visible').count(),1);assert.match(await page.locator('tbody tr:visible').innerText(),/My desk/);}
+   if(route==='/admin/devices') {
+    const search=page.locator('#device-search');
+    await search.fill('My desk');
+    // Exercise the large-table path with the small demo, including an explicit
+    // binding inside the skipped subtree and new authored copy outside it.
+    await page.evaluate(()=>{
+     const body=document.querySelector('#devices-table tbody');
+     body.id='i18n-skip';
+     body.dataset.i18nTitle='Devices';
+     body.title='Unchanged';
+     const bound=document.createElement('span');
+     bound.id='bound';body.querySelector('tr:not([hidden]) td').append(bound);
+     I18n.text(bound,'Devices');
+     const label=document.createElement('span');
+     label.id='added';label.dataset.i18n='Devices';document.body.append(label);
+     return I18n.setLanguage('es');
+    });
+    assert.ok(await search.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.locator('#devices-table tbody').getAttribute('title'),'Unchanged');
+    assert.equal(await search.inputValue(),'My desk');
+    assert.equal(await page.locator('tbody tr:visible').count(),1);
+    assert.match(await page.locator('tbody tr:visible').innerText(),/My desk/);
+    const translated=await page.evaluate(()=>I18n.t('Devices'));
+    assert.equal(await page.locator('#bound').textContent(),translated);
+    assert.equal(await page.locator('#added').textContent(),translated);
+    await choose(page,'ar');
+   }
    if(route==='/admin/devices/1'){
     assert.equal(await page.locator('#friendly-name').inputValue(),'My desk');
     await page.locator('details summary').click();await page.locator('#command-type').selectOption('notify');

@@ -442,6 +442,30 @@ class FleetServiceTests(unittest.TestCase):
             INSTALLATION_ID.encode(), self.client.get("/admin/devices/1").data
         )
 
+    def test_only_large_data_only_device_tables_skip_translation(self):
+        self.admin_headers()
+        empty = self.client.get("/admin/devices").text
+        self.assertNotIn('id="i18n-skip"', empty)
+        self.assertIn('data-i18n="No clocks have connected yet.', empty)
+
+        self.register()
+        self.assertNotIn('id="i18n-skip"', self.client.get("/admin/devices").text)
+        with self.app.app_context():
+            connection = get_db()
+            connection.executemany(
+                """INSERT INTO devices (installation_id, credential_hash, hardware,
+                   management_protocol, first_seen, last_seen, firmware_version, timezone,
+                   friendly_name, last_ota_result)
+                   VALUES (?, 'fixture', 'test', 1, 1, 1, '1.0', 'UTC', 'Desk', 'ok')""",
+                [(f"clock-{index}",) for index in range(99)],
+            )
+            connection.commit()
+        page = self.client.get("/admin/devices").text
+        self.assertEqual(page.count('id="i18n-skip"'), 1)
+        rows = page.split('<tbody id="i18n-skip">')[1].split("</tbody>")[0]
+        self.assertEqual(rows.count("data-search="), 100)
+        self.assertNotRegex(rows, r"data-(?:i18n|language-)|language-picker")
+
     def test_admin_can_label_device_by_nickname_and_location(self):
         self.register()
         headers = self.admin_headers()
