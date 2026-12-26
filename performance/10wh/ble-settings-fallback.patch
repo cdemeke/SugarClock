@@ -1,0 +1,111 @@
+--- a/ios/SugarClock/Core/Wire.swift
++++ b/ios/SugarClock/Core/Wire.swift
+@@ -191,2 +191,3 @@
+                     }
++                    if settingsRead {deadline=min(now()+timeout,lastStart)}
+                     pushing=false;continue
+--- a/android/app/src/main/java/com/sugarclock/companion/core/WireProtocol.kt
++++ b/android/app/src/main/java/com/sugarclock/companion/core/WireProtocol.kt
+@@ -270,2 +270,3 @@
+                         }
++                        if (settingsRead) deadline = minOf(nowMs() + timeout, lastStart)
+                         pushing = false
+--- a/ios/Tests/PushedReplyTests.swift
++++ b/ios/Tests/PushedReplyTests.swift
+@@ -7,2 +7,3 @@
+     var packetLimit=20
++    var elapsed=0, operationMS=0, nameLength=90
+     var canSubscribe=true,pushes=true
+@@ -16,2 +17,3 @@
+     func write(_ packet:Data) async throws {
++        elapsed+=operationMS
+         let frame=try Frame(data:packet)
+@@ -26,3 +28,3 @@
+         case "settings.patch":saves+=1;response["saved"]=true
+-        default:response["settings"]=["brightness":77,"name":String(repeating:"x",count:90)]
++        default:response["settings"]=["brightness":77,"name":String(repeating:"x",count:nameLength)]
+         }
+@@ -34,2 +36,3 @@
+     func read() async throws -> Data {
++        elapsed+=operationMS
+         reads+=1
+@@ -42,3 +45,3 @@
+     func pushed(within seconds:TimeInterval) async throws -> Data? {
+-        if queue.isEmpty {waits+=1;try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
++        if queue.isEmpty {elapsed+=Int(seconds*1000);waits+=1;try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
+         return queue.removeFirst()
+@@ -99,2 +102,25 @@
+     }
++    func testMissingPushAllowsSmallSettingsReadsWithinTheOriginalCap() async throws {
++        for interval in [40,41,42] {
++            let clock=PushingClock()
++            let client=ClockClient(transport:clock,timeout:15,pollDelay:0,now:{Double(clock.elapsed)/1000})
++            _=try await client.request("hello")
++            clock.deliver={_ in []}
++            clock.nameLength=2050
++            clock.operationMS=interval*2
++            do {
++                let settings=try await client.request("settings.get")
++                XCTAssertEqual(interval,40)
++                XCTAssertEqual(brightness(settings),77)
++                XCTAssertLessThan(clock.elapsed,30000)
++            } catch ClockError.timeout {
++                XCTAssertGreaterThan(interval,40)
++                XCTAssertGreaterThanOrEqual(clock.elapsed,30000)
++                XCTAssertTrue(clock.closed)
++            }
++            XCTAssertEqual(clock.waits,1)
++            XCTAssertEqual(clock.commands.count,2)
++        }
++    }
++
+     func testPushingThatNeverWorksStopsAfterTwoReplies() async throws {
+--- a/android/app/src/test/java/com/sugarclock/companion/core/PushedReplyTests.kt
++++ b/android/app/src/test/java/com/sugarclock/companion/core/PushedReplyTests.kt
+@@ -30,2 +30,5 @@
+     override val packetLimit = 20
++    var elapsed = 0L
++    var operationMs = 0L
++    var nameLength = 90
+     var deliver: (List<ByteArray>) -> List<ByteArray> = { it }
+@@ -43,2 +46,3 @@
+     override suspend fun write(packet: ByteArray) {
++        elapsed += operationMs
+         val frame = Frame.parse(packet)
+@@ -60,3 +64,3 @@
+             }
+-            else -> response["settings"] = mapOf("brightness" to 77, "name" to "x".repeat(90))
++            else -> response["settings"] = mapOf("brightness" to 77, "name" to "x".repeat(nameLength))
+         }
+@@ -77,2 +81,3 @@
+     override suspend fun read(): ByteArray {
++        elapsed += operationMs
+         reads += 1
+@@ -170,2 +175,27 @@
+     @Test
++    fun missingPushAllowsSmallSettingsReadsWithinTheOriginalCap() = runTest {
++        for (interval in listOf(40L, 41L, 42L)) {
++            val clock = PushingClock()
++            val client = ClockClient(transport = clock, requestTimeoutMs = 15_000L, nowMs = { clock.elapsed })
++            client.request("hello")
++            clock.deliver = { emptyList() }
++            clock.nameLength = 2050
++            clock.operationMs = interval * 2
++            var waits = 0
++            clock.onStall = { clock.elapsed += 1000; waits++ }
++            val result = runCatching { client.request("settings.get") }
++            if (interval == 40L) {
++                assertEquals("applied", result.getOrThrow()["state"])
++                assertTrue(clock.elapsed < 30_000L)
++            } else {
++                assertTrue(result.exceptionOrNull() is ClockError.Timeout)
++                assertTrue(clock.elapsed >= 30_000L)
++                assertTrue(clock.closed)
++            }
++            assertEquals(1, waits)
++            assertEquals(2, clock.commands.size)
++        }
++    }
++
++    @Test
+     fun pushingThatNeverWorksStopsAfterTwoReplies() = runTest {
