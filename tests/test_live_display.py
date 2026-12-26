@@ -8,6 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which('node'), 'Node required for live display client')
 class LiveDisplayTests(unittest.TestCase):
+    def test_dashboard_navigation(self):
+        subprocess.run(['node', '--test', 'tests/test_dashboard_navigation.cjs'], cwd=ROOT, check=True)
+
     def test_rgb_render_polling_visibility_and_reconnect(self):
         script = r'''
 const assert = require('node:assert/strict');

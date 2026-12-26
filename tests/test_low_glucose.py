@@ -130,6 +130,9 @@ vm.runInContext(settings.slice(settings.indexOf('async function updateCurrentMod
     assert.equal(nodes['current-mode'].textContent,'TIME');
     assert(!nodes['display-next-btn'].disabled && !nodes['display-prev-btn'].disabled);
     await context.changeDisplay('next');
+    assert.equal(nodes['display-control-status'].textContent,error); // Dashboard is still locked.
+    context.updateDisplayLock(false);
+    await context.changeDisplay('next');
     assert.equal(nodes['display-control-status'].textContent,'Clock display changed');
     assert(buttons.every(b=>!b.disabled));
 })().catch(e=>{console.error(e);process.exitCode=1;});
