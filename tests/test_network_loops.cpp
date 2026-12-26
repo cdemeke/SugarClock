@@ -14,7 +14,8 @@ uint32_t wifi_connection_generation() {return wifi_generation;}
 int polling_source=0;
 bool glucoseExpected=false;
 bool http_dexcom_due_within(uint32_t) {return glucoseExpected;}
-Config config_snapshot() {return config;}
+unsigned configReads=0;
+Config config_snapshot() {++configReads;return config;}
 bool online=true,server=true,pausedWindow=false,trustedTime=true,otaBusy=false;
 bool lease=false,failTask=false;
 bool wifi_is_connected() {return online;}
@@ -115,7 +116,7 @@ int main() {
  worker_running=false;lease=false;http_paused=false;fetch_running=false;
  config.glucose_enabled=false;
  unsigned tasksBefore=glucoseTasks,leasesBefore=acquisitions,readsBefore=publications;
- for(int source=0;source<3;++source) {
+ for(int source=0;source<=3;++source) {
   config.data_source=source;force_requested=true;now+=3600000;http_loop();
   assert(!force_requested && !fetch_running && !lease);
   assert(glucoseTasks==tasksBefore && acquisitions==leasesBefore && publications==readsBefore);
@@ -125,4 +126,32 @@ int main() {
  config.glucose_enabled=true;config.data_source=1;configuration_changed=true;
  http_loop();assert(glucoseTasks==tasksBefore+1 && fetch_running);
 
+ // A healthy Dexcom completion sets a deadline across millis() rollover.
+ now=UINT32_MAX-2000;
+ dexcom_schedule.complete(now,2000000000,2000000000,true,60);
+ fetch_complete=true;fetch_running=false;lease=false;
+ unsigned initialGeneration=fetch_generation;
+ http_loop();assert(fetch_generation==initialGeneration+1 && !fetch_complete);
+ unsigned reads=configReads;
+ now=dexcom_schedule.deadline-1;
+ http_loop();assert(configReads==reads && !fetch_running && !lease);
+ ++now;http_loop();assert(fetch_running && glucoseTasks==tasksBefore+2);
+
+ // A failed fetch still publishes while paused. A missed retry remains due
+ // through pause and disconnection, and starts once on reconnect.
+ dexcom_schedule.complete(now,0,0,false,60);
+ fetch_complete=true;fetch_running=false;lease=false;http_paused=true;
+ http_loop();assert(fetch_generation==initialGeneration+2 && !fetch_complete);
+ now=dexcom_schedule.deadline+5000;
+ http_loop();assert(!fetch_running);
+ http_paused=false;online=false;http_loop();assert(!fetch_running && !lease);
+ online=true;http_loop();assert(fetch_running && glucoseTasks==tasksBefore+3);
+
+ // A source change before the next deadline must take effect immediately.
+ dexcom_schedule.complete(now,2000000000,2000000000,true,60);
+ fetch_running=false;lease=false;fetch_complete=true;
+ http_loop();assert(fetch_generation==initialGeneration+3 && !fetch_complete);
+ config.data_source=2;configuration_changed=true;
+ http_loop();assert(!configuration_changed && !dexcom_schedule.scheduled);
+ assert(polling_source==2 && fetch_generation==initialGeneration+4 && demo_last_update_ms==now);
 }
