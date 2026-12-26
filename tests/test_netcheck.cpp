@@ -34,6 +34,8 @@ enum WiFiEvent_t { ARDUINO_EVENT_WIFI_STA_CONNECTED,
 struct WiFiEventInfo_t {struct {int reason=0;} wifi_sta_disconnected;};
 bool assoc_done=false;
 int last_disconnect_reason=0;
+bool router_missing=false;
+constexpr int WIFI_REASON_ASSOC_LEAVE=8,WIFI_REASON_NO_AP_FOUND=201;
 unsigned disconnect_count=0;
 #include "wifi_event.inc"
 
