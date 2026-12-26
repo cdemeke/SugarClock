@@ -5,18 +5,120 @@ on:
     branches: [main, "feature/**"]
   pull_request:
 
+concurrency:
+  # Pushes get distinct groups so even pending main runs cannot displace each other.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      hil: ${{ steps.paths.outputs.hil }}
+      site: ${{ steps.paths.outputs.site }}
+      firmware: ${{ steps.paths.outputs.firmware }}
+      fleet-container: ${{ steps.paths.outputs.fleet-container }}
+      ios: ${{ steps.paths.outputs.ios }}
+      localization-browser: ${{ steps.paths.outputs.localization-browser }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          # The PR merge commit and both parents suffice. Avoid downloading asset blobs.
+          fetch-depth: 2
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+      - name: Select checks for the merged PR tree
+        id: paths
+        shell: python
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          import os
+          import subprocess
+          from fnmatch import fnmatchcase
+
+          paths = set()
+          run_all = True
+          if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              # Compare the exact tree under test to its base. Treat moves as delete + add.
+              try:
+                  diff = subprocess.check_output([
+                      "git", "diff", "--name-only", "--no-renames", "-z", os.environ["BASE_SHA"], "HEAD",
+                  ])
+              except subprocess.CalledProcessError:
+                  print("::warning::Could not compare the PR base. Running all checks.")
+              else:
+                  paths = set(os.fsdecode(diff).split("\0"))
+                  run_all = ".github/workflows/ci.yml" in paths
+
+          # fnmatchcase's * also matches nested paths. Keep shared inputs with their consumers.
+          bundled_ui = "onboarding/TC001Setup/TC001Setup/Resources/WebUI/www/*"
+          catalogs = ["web/i18n/*", "scripts/build_i18n.py", "docs/js/i18n.*",
+                      "docs/js/locales/*", "docs/js/device-locales/*", bundled_ui]
+          dashboard = ["fleet/__init__.py", "fleet/demo.py", "fleet/sugarfleet/*",
+                       "fleet/requirements.txt", "keys/*"]
+          filters = {
+              "hil": [
+                  "hil/*", "fleet/__init__.py", "fleet/client.py",
+                  "scripts/__init__.py", "scripts/prepare_ble_migration.py",
+              ],
+              "site": [
+                  "ios/launch-kit/*", "ios/SugarClock/Assets.xcassets/AppIcon.appiconset/icon_appstore.png",
+                  "docs/*.html", "docs/*.css", "docs/js/*.js", "docs/images/*", "docs/fonts/*",
+                  "docs/apple-touch-icon.png", "docs/favicon-32x32.png", "docs/sitemap.xml",
+                  "docs/demo", "docs/demo/*",
+                  "tests/test_site_analytics.cjs", "tests/test_video_*.mjs", "tools/clock-simulator/*",
+                  "data/www/companions.js", "include/trend_arrows.h", "include/display.h",
+                  "include/weather_render.h", "src/weather_render.cpp",
+              ],
+              "firmware": [
+                  "src/*", "include/*", "lib/*", "data/*", "platformio.ini", "partitions_custom.csv",
+                  "requirements-build.txt", "VERSION", "scripts/*.py", "protocol/fixtures/companions.json",
+                  "tests/*.py", "tests/*.c", "tests/*.cpp", "tests/*_stubs/*", "tests/i18n_harness.cjs",
+                  "tests/test_fleet_overview.cjs", "fleet/*.py", "fleet/protocol/*", *dashboard,
+                  # check_layout.py verifies the published installer and Mac setup app.
+                  "INSTALL.md", "docs/manifest.json", "docs/installer-artifacts.json", "docs/firmware/*",
+                  "onboarding/TC001Setup/TC001Setup/Helpers/FirmwareManager.swift",
+                  # test_i18n.py also checks translated pages and linked assets.
+                  *catalogs, "docs/*.html", "docs/sitemap.xml", "docs/home.css", "docs/js/home.js",
+                  "docs/js/installer.js", "docs/images/clock-tour.svg", "docs/privacy/*",
+              ],
+              "fleet-container": ["fleet/*", "keys/*", ".dockerignore"],
+              "ios": [
+                  "ios/Package*.swift", "ios/Package.resolved", "ios/SugarClock/*",
+                  "ios/SugarClock.xcodeproj/*", "ios/Tests/*", "protocol/fixtures/frames.json",
+                  "protocol/fixtures/companions.json",
+              ],
+              "localization-browser": [
+                  "tests/browser/*", "data/www/*", *catalogs, *dashboard,
+                  "docs/index.html", "docs/faq.html", "docs/*/index.html", "docs/*.css",
+                  "docs/js/*", "docs/images/*", "docs/fonts/*", "docs/manifest.json",
+                  "docs/favicon*", "docs/apple-touch-icon.png", "docs/site.webmanifest",
+              ],
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for job, patterns in filters.items():
+                  selected = run_all or any(fnmatchcase(p, pattern) for p in paths for pattern in patterns)
+                  print(f"{job}={str(selected).lower()}", file=output)
+
   hil:
-    runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.hil == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: hil/requirements.txt
       - run: python -m pip install -r hil/requirements.txt
       - run: python -m unittest discover -s hil/tests -b
 
   site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +131,8 @@ jobs:
         run: node --test tests/test_site_analytics.cjs tests/test_video_*.mjs
 
   firmware:
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +143,16 @@ jobs:
           cache-dependency-path: |
             requirements-build.txt
             fleet/requirements.txt
+      - name: Cache PlatformIO toolchain and pinned TLS sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            .pio/tls-source
+          key: platformio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platformio.ini', 'requirements-build.txt', 'scripts/build_tls.py') }}
       - run: pip install -r requirements-build.txt
       - run: pip install -r fleet/requirements.txt
-      - name: Host security and policy tests
-        run: python -m unittest discover -s tests -v
       - name: Legacy and mixed fleet transition load
         run: python -m fleet.load_test --devices 1000 --seconds 10 --rate 12
       - name: Build firmware and installer filesystem
@@ -61,18 +171,8 @@ jobs:
           done
       - name: Build USB Bluetooth coexistence experiment
         run: pio run -e esp32dev_ble_coexist_test
-      - name: BLE protocol and configuration tests with resolved dependencies
-        run: python -m unittest discover -s tests -p "test_ble*.py" -v
-      - name: Companion configuration tests with resolved dependencies
-        run: python -m unittest discover -s tests -p "test_companions*.py" -v
-      - name: NimBLE queued timer shutdown regression
-        run: python -m unittest discover -s tests -p "test_nimble_shutdown.py" -v
-      - name: Web body bounds, isolation, and credential cleanup regressions
-        run: python -m unittest discover -s tests -p "test_pr_review_regressions.py" -v
-      - name: Fleet server and production firmware config contract
-        run: python -m unittest discover -s tests -p "test_fleet_service.py" -v
-      - name: TLS encryption, large transfers, and certificate rejection
-        run: python -m unittest discover -s tests -p "test_tls.py" -v
+      - name: Run all host tests with resolved PlatformIO and TLS dependencies
+        run: python -m unittest discover -s tests -v
       - name: Verify partitions, versions, rollback, and size limits
         run: python scripts/check_layout.py
       - name: Confirm generated sources are reproducible
@@ -81,6 +181,8 @@ jobs:
           git diff --exit-code -- include/web_assets.h src/web_assets.cpp
 
   fleet-container:
+    needs: changes
+    if: needs.changes.outputs.fleet-container == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +215,8 @@ jobs:
           exit 1
 
   ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,18 +224,33 @@ jobs:
       - run: xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
   localization-browser:
+    needs: changes
+    if: needs.changes.outputs.localization-browser == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: fleet/requirements.txt
       - run: pip install -r fleet/requirements.txt
       - run: npm ci --prefix tests/browser
-      - run: npx --prefix tests/browser playwright install --with-deps chromium
+      - name: Cache Playwright Chromium
+        id: chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/browser/package-lock.json') }}
+      - if: steps.chromium.outputs.cache-hit == 'true'
+        run: npx --prefix tests/browser playwright install-deps chromium
+      - if: steps.chromium.outputs.cache-hit != 'true'
+        run: npx --prefix tests/browser playwright install --with-deps chromium
       - run: python scripts/build_i18n.py
       - run: git diff --exit-code
       - run: npm test --prefix tests/browser
