@@ -13,7 +13,7 @@ class SystemMonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'sysmon'
             subprocess.run([
-                os.environ.get('CXX', 'c++'), '-std=c++11', '-Wall', '-Wextra',
+                os.environ.get('CXX', 'c++'), '-std=c++11', '-pthread', '-Wall', '-Wextra',
                 '-Werror', '-Wno-error=unused-variable',
                 '-Itests/engine_stubs', '-Iinclude', 'tests/test_sysmon.cpp',
                 'src/sysmon_engine.cpp', 'src/weather_render.cpp', '-o', str(exe),

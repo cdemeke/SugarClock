@@ -3,6 +3,7 @@
 #define main low_glucose_main
 #include "test_low_glucose.cpp"
 #undef main
+#include <thread>
 
 static void start_clock() {
     cfg = {};
@@ -100,6 +101,34 @@ static void check_order() {
     assert(toggle_count == 1 && user_mode == STATE_SYSMON_DISPLAY);
 }
 
+// A web command may run either side of insertion. Only a complete old or
+// new order is valid, and the following press must start at the chosen mode.
+static void check_concurrent_navigation() {
+    start_clock();
+    cfg.countdown_enabled = true;
+    for (int i = 0; i < 512; ++i) {
+        sysmon_init();
+        engine_init();
+        const bool forward = i % 2 == 0;
+        std::atomic<bool> ready{false};
+        std::thread web([&] {
+            ready = true;
+            assert(forward ? engine_toggle_mode() : engine_toggle_mode_prev());
+        });
+        while (!ready) std::this_thread::yield();
+        sysmon_push("CPU", 50, 100);
+        admit_sysmon(cfg);
+        web.join();
+
+        const DisplayState selected = engine_get_user_mode();
+        assert(toggle_count == 3 && toggle_order[toggle_index] == selected);
+        assert(selected == STATE_COUNTDOWN_DISPLAY || (forward && selected == STATE_SYSMON_DISPLAY));
+        assert(engine_toggle_mode());
+        assert(user_mode == (selected == STATE_SYSMON_DISPLAY ? STATE_COUNTDOWN_DISPLAY : STATE_TIME_DISPLAY));
+        assert(engine_toggle_mode_prev() && user_mode == selected);
+    }
+}
+
 static void check_cycle() {
     start_clock();
     cfg.auto_cycle_enabled = cfg.countdown_enabled = true;
@@ -150,6 +179,7 @@ int main() {
     }
     check_frame_boundary();
     check_order();
+    check_concurrent_navigation();
     check_cycle();
     check_priority();
 }
