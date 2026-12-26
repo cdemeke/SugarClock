@@ -36,17 +36,21 @@
     <script>
         const inp = document.getElementById('msg');
         const fb = document.getElementById('feedback');
+        const btn = document.getElementById('send-btn');
+        let feedbackTimer;
 
         inp.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') sendMsg();
+            if (e.key === 'Enter' && !e.repeat) sendMsg();
         });
 
         async function sendMsg() {
-            const text = inp.value.trim();
+            if (btn.disabled) return;
+            const draft = inp.value;
+            const text = draft.trim();
             if (!text) { inp.focus(); return; }
 
-            const btn = document.getElementById('send-btn');
             btn.disabled = true;
+            clearTimeout(feedbackTimer);
             I18n.text(btn, 'Sending...');
             I18n.text(fb, '', false);
             fb.className = 'notify-feedback';
@@ -60,7 +64,7 @@
                 if (r.ok) {
                     I18n.text(fb, 'Sent!');
                     fb.className = 'notify-feedback feedback-ok';
-                    inp.value = '';
+                    if (inp.value === draft) inp.value = '';
                 } else {
                     const d = await r.json().catch(() => ({}));
                     I18n.text(fb, d.error || 'Failed to send');
@@ -75,7 +79,10 @@
             I18n.text(btn, 'Send');
             inp.focus();
 
-            setTimeout(() => { I18n.text(fb, '', false); fb.className = 'notify-feedback'; }, 3000);
+            feedbackTimer = setTimeout(() => {
+                I18n.text(fb, '', false);
+                fb.className = 'notify-feedback';
+            }, 3000);
         }
     </script>
 </body>
