@@ -42,7 +42,7 @@ Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure
 | `section_viewed` | First intersection of 15% of features/why/process/install per page load; `section` (plus bounded `install_route` on `install`) |
 | `install_cta_clicked` | Setup link by `location`. Filter by page to exclude iOS beta links. The homepage hero opens the instructions |
 | `firmware_install_clicked` | Browser install button click; `method=web` |
-| `setup_link_copied` | Legacy: click on the copy button, whatever the result; `location`. Kept until that markup is removed |
+| `setup_link_copied` | Legacy click count with `location`. The mobile sharing update retires this event. Use `setup_handoff` for copy outcomes. |
 | `setup_handoff` | Result of copying or sharing the setup link; `method`, `outcome`, `route` |
 | `page_engaged` | Page was visible for `engaged_seconds` = 10, 30 or 60 in total; at most once each per page load |
 | `purchase_link_clicked` | Hardware vendor link; `vendor` |
@@ -57,7 +57,7 @@ Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure
 
 A browser installer click is **not a flash start or success**. The former `firmware_flash_started` event overstated intent. ESP Web Tools v10 does not expose a documented install lifecycle on its install button; this integration does not inspect its private dialog internals. Download and video events similarly measure requests, not completion. Navigation is never delayed; events during SDK loading are buffered (up to 100), but very early exits, blockers, or network failures may lose events. Deferred loading also means a click before the analytics script executes is not captured; the queue only covers interactions after the listener attaches. This is an accepted tradeoff for nonblocking page parsing.
 
-Clicks are intent, not completion. `setup_handoff` reports what the browser told the page: `success` means the clipboard write or share sheet resolved, not that the link was received or opened on a computer; `fallback` means a manual option was shown; `cancelled` and `error` mean it did not complete.
+`setup_handoff` reports the browser's response. A `success` means the clipboard write or share request resolved. It cannot confirm receipt or installation. A `fallback` means a manual option appeared. A `cancelled` or `error` outcome means the operation did not complete.
 
 ### Entry source
 
