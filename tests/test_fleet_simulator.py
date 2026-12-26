@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -70,3 +71,64 @@ class SimulatorTests(unittest.TestCase):
             sim.save_state(path, [self.clock, sim.new_clock(1)])
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             self.assertEqual(len(sim.load_state(path, 1)), 2)
+
+    def test_each_visit_checkpoints_partial_results_for_restart(self):
+        command = dict(id='patch', type='config_patch', payload={})
+        authorized = {'authorized': True, 'expires_at': 9999999999, 'update_offer': self.offer}
+        clocks = [self.clock, sim.new_clock(1), sim.new_clock(2)]
+        clocks[2]['extra'] = ['quoted "text"', '☃', {'nested': True}]
+        snapshots = []
+        replace = os.replace
+
+        def capture(source, destination):
+            self.assertEqual(os.stat(source).st_mode & 0o777, 0o600)
+            replace(source, destination)
+            snapshots.append(sim.load_state(destination, 0))
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, 'clocks.json')
+            with open(path, 'w') as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump({'clocks': clocks}, stream, indent=2)
+            argv = ['simulator', '--once', '--count', '2', '--state', path, '--simulate-updates']
+            responses = [
+                {}, {'commands': [command]}, OSError('lost command result'),
+                {}, {'commands': [], 'update_offer': self.offer}, authorized, OSError('lost update result'),
+            ]
+            with mock.patch('sys.argv', argv), mock.patch.object(sim, 'api', side_effect=responses), \
+                 mock.patch.object(sim, 'encode_clock', wraps=sim.encode_clock) as encode, \
+                 mock.patch.object(os, 'replace', side_effect=capture):
+                sim.main()
+
+            self.assertEqual(encode.call_count, len(clocks) + 2)
+            initial, first, second = snapshots
+            self.assertEqual(initial, clocks)
+            self.assertEqual(first[1:], clocks[1:])
+            self.assertEqual(first[0]['completed_commands'], ['patch'])
+            self.assertEqual(first[0]['failures'], 1)
+            self.assertEqual(second[0], first[0])
+            self.assertEqual(second[1]['pending_update'], {'target_id': 'target', 'version': '1.0.0'})
+            self.assertEqual(second[1]['failures'], 1)
+            self.assertEqual(second[2], clocks[2])
+
+            retry = [{'commands': [command]}, {}, {}, {'commands': []}]
+            with mock.patch('sys.argv', argv), mock.patch.object(sim, 'api', side_effect=retry) as api:
+                sim.main()
+            self.assertEqual(api.call_args_list[2].args[1], '/device/v1/updates/target/result')
+            recovered = sim.load_state(path, 0)
+            self.assertEqual(recovered[0]['config_revision'], 'sim-2')
+            self.assertNotIn('pending_update', recovered[1])
+            self.assertEqual([c['failures'] for c in recovered[:2]], [0, 0])
+            self.assertEqual(recovered[2], clocks[2])
+
+    def test_skipped_clock_keeps_its_slot_when_next_visit_is_interrupted(self):
+        self.clock['next_checkin_at'] = 9999999999
+        other = sim.new_clock(1)
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, 'clocks.json')
+            sim.save_state(path, [self.clock, other])
+            with mock.patch('sys.argv', ['simulator', '--count', '2', '--state', path]), \
+                 mock.patch.object(sim, 'api', side_effect=[{}, KeyboardInterrupt()]), \
+                 self.assertRaises(KeyboardInterrupt):
+                sim.main()
+            self.assertEqual(sim.load_state(path, 0), [self.clock, {**other, 'registered': True}])
