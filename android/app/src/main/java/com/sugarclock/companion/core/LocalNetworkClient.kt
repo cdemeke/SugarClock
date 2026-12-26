@@ -97,7 +97,7 @@ object LocalClockIdentity {
     fun identityFromMAC(mac: String): String? {
         val parts = mac.split(':')
         if (parts.size != 6) return null
-        if (!parts.all { it.length == 2 && it.toIntOrNull(16) != null }) return null
+        if (!parts.all { it.length == 2 && it.all { c -> c in "0123456789abcdefABCDEF" } }) return null
         return parts.reversed().joinToString("").uppercase(Locale.US)
     }
 
@@ -404,11 +404,62 @@ class LocalNetworkClockClient(
     }
 
     private suspend fun status(): Map<String, Any?> {
-        val clock = get("/api/status")
+        val (code, clock) = send("GET", "/api/status", companionStatus = true)
+        if (code != 200) throw ClockError.Disconnected
+        if ("companion" in clock) return companionStatus(clock)
+
+        // Old firmware ignored the header. Finish the verified GET without
+        // repeating it, and keep the final check after all optional reads.
+        verifyIdentity()
+        if ((clock["firmware_version"] as? String).isNullOrEmpty()) throw ClockError.Malformed
         val wifi = runCatching { get("/api/wifi/status") }.getOrDefault(emptyMap())
         val config = runCatching { get("/api/config") }.getOrDefault(emptyMap())
         val ota = runCatching { get("/api/ota/status") }.getOrDefault(emptyMap())
         val glucoseResult = runCatching { get("/api/test/glucose/result") }.getOrDefault(emptyMap())
+        verifyIdentity()
+        return statusFields(clock, wifi, config, ota, glucoseResult, !(wifi["ssid"] as? String).isNullOrEmpty())
+    }
+
+    // A present but incomplete extension is never a legacy response. In
+    // particular, do not let fallbacks imply an idle trial or completed OTA.
+    private fun companionStatus(clock: Map<String, Any?>): Map<String, Any?> {
+        val snapshot = clock["companion"].asStringMapOrNull() ?: throw ClockError.Malformed
+        val wifi = snapshot["wifi"].asStringMapOrNull() ?: throw ClockError.Malformed
+        val checks = wifi["checks"].asStringMapOrNull() ?: throw ClockError.Malformed
+        val ota = snapshot["ota"].asStringMapOrNull() ?: throw ClockError.Malformed
+        val result = snapshot["glucose_result"].asStringMapOrNull() ?: throw ClockError.Malformed
+        val saved = wifi["network_saved"] as? Boolean ?: throw ClockError.Malformed
+        val trials = setOf("idle", "associating", "authenticating", "connected", "failed_auth",
+            "failed_no_ap", "failed_save", "failed_timeout")
+        val states = setOf("idle", "checking", "update_available", "deferred", "downloading", "verifying", "pending_reboot", "error")
+        val age = clock["data_age_sec"].asLongOrNull() ?: throw ClockError.Malformed
+        if (snapshot["v"] != 1 || (clock["firmware_version"] as? String).isNullOrEmpty() ||
+            clock["valid"] !is Boolean || clock["wifi_connected"] !is Boolean ||
+            clock["wifi_ip"] !is String || clock["state"] !is String || clock["trend"] !is String ||
+            listOf("glucose", "delta", "wifi_rssi").any { clock[it] !is Int } ||
+            (clock["failure_count"] as? Int ?: -1) < 0 || age !in -1L..0xffff_ffffL ||
+            snapshot["configuration_saved"] !is Boolean ||
+            wifi["state"] !in setOf("idle", "connecting", "connected", "retry_wait", "setup_ap") ||
+            wifi["trial"] !in trials || wifi["detail"] !is String ||
+            listOf("dns", "data").any { checks[it] !in setOf("ok", "fail", "unknown") } ||
+            ota["state"] !in states || (ota["progress"] as? Int ?: -1) !in 0..100 ||
+            ota["current_version"] != clock["firmware_version"] || ota["available_version"] !is String ||
+            ota["last_error"] !is String || ota["safety_reason"] !is String ||
+            ota["pending_verification"] !is Boolean || ota["request_pending"] !is Boolean ||
+            ota["request_failed"] !is Boolean || result["pending"] !is Boolean || result["http_code"] !is Int
+        ) throw ClockError.Malformed
+        verifyIdentity(snapshot["mac"] as? String)
+        return statusFields(clock, wifi, snapshot, ota, result, saved)
+    }
+
+    private fun statusFields(
+        clock: Map<String, Any?>,
+        wifi: Map<String, Any?>,
+        config: Map<String, Any?>,
+        ota: Map<String, Any?>,
+        glucoseResult: Map<String, Any?>,
+        networkSaved: Boolean,
+    ): Map<String, Any?> {
         val pending = ota["request_pending"].asBoolOrNull()
         val failed = ota["request_failed"].asBoolOrNull()
         fun probe(v: Any?): Int = when (v as? String) {
@@ -422,7 +473,7 @@ class LocalNetworkClockClient(
         else ((wifi["state"] as? String) ?: "unknown").uppercase(Locale.US)
         out["trial"] = (wifi["trial"] as? String) ?: "idle"
         out["trial_detail"] = (wifi["detail"] as? String) ?: ""
-        out["network_saved"] = !((wifi["ssid"] as? String).orEmpty().isEmpty())
+        out["network_saved"] = networkSaved
         out["configuration_saved"] = config["configuration_saved"].asBoolOrNull() == true
         out["internet_dns"] = probe(checks["dns"])
         out["provider_reachable"] = probe(checks["data"])
@@ -448,7 +499,6 @@ class LocalNetworkClockClient(
         (clock["trend"] as? String)?.let { out["trend"] = it }
         (clock["state"] as? String)?.let { out["display_state"] = it }
         (clock["wifi_ip"] as? String)?.takeIf { it.isNotEmpty() }?.let { out["wifi_ip"] = it }
-        verifyIdentity()
         return out
     }
 
@@ -489,7 +539,10 @@ class LocalNetworkClockClient(
 
     private suspend fun verifyIdentity(): String {
         val debug = get("/api/debug")
-        val mac = debug["mac"] as? String
+        return verifyIdentity(debug["mac"] as? String)
+    }
+
+    private fun verifyIdentity(mac: String?): String {
         val identity = mac?.let { LocalClockIdentity.identityFromMAC(it) }
         if (identity == null || (expectedIdentity != null && expectedIdentity != identity)) {
             lastConfig = null
@@ -503,6 +556,7 @@ class LocalNetworkClockClient(
         method: String,
         path: String,
         body: Map<String, Any?>? = null,
+        companionStatus: Boolean = false,
     ): Pair<Int, Map<String, Any?>> {
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
@@ -512,6 +566,7 @@ class LocalNetworkClockClient(
                 LocalHttpRequest(
                     method = method,
                     url = url,
+                    headers = if (companionStatus) mapOf("X-SugarClock-Status" to "1", "Cache-Control" to "no-cache") else emptyMap(),
                     body = bodyBytes,
                     timeoutMs = requestTimeoutMs.toInt(),
                 )
@@ -526,8 +581,9 @@ class LocalNetworkClockClient(
             throw ClockError.Disconnected
         }
         coroutineContext.ensureActive()
-        if (response.body.isEmpty()) return response.statusCode to emptyMap()
-        val parsed = JsonCodec.decodeObjectOrNull(response.body.toString(Charsets.UTF_8))
+        if (response.body.isEmpty() && !companionStatus) return response.statusCode to emptyMap()
+        val parsed = if (companionStatus) JsonCodec.decodeSingleObjectOrNull(response.body)
+            else JsonCodec.decodeObjectOrNull(response.body.toString(Charsets.UTF_8))
         if (parsed == null) {
             if (response.statusCode in 200..299) throw ClockError.Malformed
             return response.statusCode to emptyMap()

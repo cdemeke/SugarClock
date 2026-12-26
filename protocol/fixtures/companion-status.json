@@ -1,0 +1,37 @@
+{
+  "glucose": 112,
+  "trend": "Flat",
+  "valid": true,
+  "data_age_sec": 3,
+  "state": "GLUCOSE",
+  "wifi_connected": true,
+  "wifi_ip": "192.0.2.1",
+  "wifi_rssi": -57,
+  "failure_count": 2,
+  "firmware_version": "0.3.6",
+  "delta": -4,
+  "companion": {
+    "v": 1,
+    "mac": "56:34:12:EF:CD:AB",
+    "wifi": {
+      "state": "connected",
+      "trial": "failed_save",
+      "detail": "persistence_failed",
+      "network_saved": true,
+      "checks": { "dns": "ok", "data": "fail" }
+    },
+    "configuration_saved": false,
+    "ota": {
+      "current_version": "0.3.6",
+      "state": "idle",
+      "available_version": "0.3.7",
+      "progress": 0,
+      "last_error": "",
+      "safety_reason": "",
+      "pending_verification": true,
+      "request_pending": true,
+      "request_failed": false
+    },
+    "glucose_result": { "pending": true, "http_code": 503 }
+  }
+}
