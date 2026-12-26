@@ -19,6 +19,10 @@ class Elements(HTMLParser):
 
 
 class ConfigurationUITests(unittest.TestCase):
+    def test_mode_polling(self):
+        import subprocess
+        subprocess.run(['node', '--test', 'tests/test_mode_polling.cjs'], cwd=ROOT, check=True)
+
     def test_hints_are_styled_outside_form_groups(self):
         css = (WEB / 'style.css').read_text()
         rule = re.search(r'^\.hint\s*\{([^}]+)\}', css, re.MULTILINE).group(1)
