@@ -565,7 +565,9 @@ void http_loop() {
     fetch_wifi_generation=wifi_connection_generation();
     if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(cfg.data_source)),1,nullptr)!=pdPASS) {
         if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60);
-        ble_release_network();fetch_running=false;last_response_code=-1000;++failure_count;publish_result();
+        ble_release_network();fetch_running=false;last_response_code=-1000;
+        if(cfg.data_source!=1 || dexcom_schedule.counted) ++failure_count;
+        publish_result();
     }
 }
 

@@ -35,11 +35,14 @@ enum class DexcomFailure {Other,Unreachable,NoReading};
 struct DexcomSchedule {
  uint32_t deadline=0, lastTimestamp=0, backoffUntil=0;
  uint32_t sampleDelay=45; // Seconds from a sample to a poll likely to find it.
- unsigned late=0, failures=0;
+ unsigned late=0, failures=0, countedFailures=0;
  bool scheduled=false;
- // False for a retry made before the ordinary backoff ended. Callers must not
- // add it to the failure count that marks glucose stale and silences alarms.
+ // Enough counted failures mark glucose stale and silence its alarms, so extra
+ // retries must not bring that forward. A failure counts only once the ordinary
+ // backoff since the last counted one has passed, whatever caused either.
+ // Callers must leave their failure count unchanged when this is false.
  bool counted=true;
+ static uint32_t backoff(unsigned count) {return count<=1 ? 60 : count==2 ? 120 : 300;}
  bool ready(uint32_t now) const {return !scheduled || due(now,deadline);}
  uint32_t complete(uint32_t now, uint32_t epoch, uint32_t timestamp,
                    bool success, uint32_t fallbackSeconds,
@@ -50,19 +53,27 @@ struct DexcomSchedule {
   if(why==DexcomFailure::Unreachable && heldMs>30000) why=DexcomFailure::Other;
   counted=true;
   if(!success) {
-   const uint32_t remaining=backoffUntil-(now-heldMs);
-   counted=why!=DexcomFailure::Unreachable || !failures || !remaining || remaining>300000;
-   if(counted && failures<3) ++failures;
-   seconds=failures==1 ? 60 : failures==2 ? 120 : 300;
-   if(counted) backoffUntil=now+seconds*1000;
+   if(failures<3) ++failures;
+   seconds=backoff(failures);
+   uint32_t remaining=backoffUntil-(now-heldMs);
+   counted=!countedFailures || !remaining || remaining>300000;
+   if(counted) {
+    if(countedFailures<3) ++countedFailures;
+    remaining=backoff(countedFailures)*1000;backoffUntil=now+remaining;
+   } else backoffUntil+=heldMs; // The backoff is waiting time between attempts.
    if(why==DexcomFailure::Unreachable) seconds=60;
-   else if(why==DexcomFailure::NoReading && lastTimestamp && epoch>lastTimestamp && epoch<4102444800UL) {
+   else if(why==DexcomFailure::NoReading && failures==3 && lastTimestamp &&
+           epoch>lastTimestamp && epoch<4102444800UL) {
     // Look once per sensor interval, shortly after each expected sample.
     seconds=300+sampleDelay-(epoch-lastTimestamp)%300;
     if(seconds>=315) seconds-=300;
+    // A request takes a second or two, so this lands just before a five-minute
+    // backoff ends. Wait for it, or only every second failure would count.
+    const uint32_t untilCounted=(remaining+999)/1000;
+    if(untilCounted>seconds && untilCounted-seconds<=15) seconds=untilCounted;
    }
   } else {
-   failures=0;
+   failures=countedFailures=0;
    if(epoch<1577836800UL || epoch>=4102444800UL ||
       timestamp<1577836800UL || timestamp>epoch || epoch-timestamp>3600) {
     seconds=fallbackSeconds<15 ? 15 : fallbackSeconds>300 ? 300 : fallbackSeconds;
