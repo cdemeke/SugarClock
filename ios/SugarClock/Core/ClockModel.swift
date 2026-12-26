@@ -79,6 +79,9 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var settingsDurabilityReported=true
     private var pendingSave:PendingSave?
     @Published private(set) var settingsDraft=SettingsDraft()
+    // Only the raw editor observes previews. Send and discard can still settle
+    // a gesture before operating on the draft.
+    let rawBrightness = BrightnessSliderEdit(scale: .raw)
     @Published private(set) var settingsUpdatePhase:SettingsUpdatePhase = .idle
     @Published private(set) var settingsUpdateMessage=""
     @Published private(set) var draftStorageMessage=""
@@ -264,6 +267,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     func discardSettingChange(_ key:String) {
         guard canEditSettingsDraft,settingsUpdatePhase == .idle else {return}
+        if key == "brightness" { rawBrightness.cancel() }
         let previous=settingsDraft,previousSubmission=submittedSettingsDraft
         settingsDraft.discardChange(key,settings:settings,fields:fields)
         // An uncertain submission stays as evidence, but an explicitly discarded
@@ -279,6 +283,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     func discardSettingsChanges() {
         guard settingsUpdatePhase != .sending else {return}
+        rawBrightness.cancel()
         cancelSettingsUpdate()
         let previous=settingsDraft,previousSubmission=submittedSettingsDraft,previousRestoreFailure=localRestoreFailed
         settingsDraft=SettingsDraft(settings:settings,fields:fields)
@@ -342,6 +347,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         settingsUpdateMessage="Update cancelled. Your local changes are kept."
     }
     func updateSettings(timeout:TimeInterval=90,pollDelay:UInt64=100_000_000) async {
+        rawBrightness.flushForSend(in: self)
         guard canRequestSettingsUpdate,let clock=selected else {return}
         let submitted=settingsDraft,requestID=UUID()
         settingsUpdateID=requestID;settingsUpdatePhase = .waiting

@@ -1296,7 +1296,7 @@ struct DisplaySettingsView: View {
     @EnvironmentObject var model: ClockModel
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var brightness = BrightnessSliderEdit()
+    @StateObject private var brightness = BrightnessSliderEdit()
 
     private var brightnessPct: Int { brightness.percent(in: model) }
     private var autoBright: Bool { model.draftBool("auto_brightness", fallback: true) }

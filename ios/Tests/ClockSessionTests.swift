@@ -1334,7 +1334,7 @@ extension ClockSessionTests {
         radio.extraSchemaFields = [["key": "auto_brightness", "type": "bool"]]
         await model.connect(id)
         defer { model.suspend() }
-        var slider = BrightnessSliderEdit()
+        let slider = BrightnessSliderEdit()
         let session = model.draftSessionID
         let before = store.saveCount
         var notifications = 0
@@ -1368,7 +1368,7 @@ extension ClockSessionTests {
         radio.storedSettings["brightness"] = 1
         await model.connect(id)
         defer { model.suspend() }
-        var slider = BrightnessSliderEdit()
+        let slider = BrightnessSliderEdit()
         let session = model.draftSessionID
         let before = store.saveCount
         XCTAssertEqual(slider.percent(in: model), 5)
@@ -1399,7 +1399,7 @@ extension ClockSessionTests {
         let store = FailingLocalSettingsStore()
         let (model, _, _, id) = fixture(store: store)
         await model.connect(id)
-        var slider = BrightnessSliderEdit()
+        let slider = BrightnessSliderEdit()
         let session = model.draftSessionID
         let before = store.saveCount
         slider.editingChanged(true, session: session, model: model)
@@ -1426,7 +1426,7 @@ extension ClockSessionTests {
         await model.connect(id)
         defer { model.suspend() }
         let before = store.saveCount
-        var slider = BrightnessSliderEdit()
+        let slider = BrightnessSliderEdit()
         let session = model.draftSessionID
         slider.editingChanged(true, session: session, model: model)
         slider.set(80, session: session, model: model)
@@ -1443,7 +1443,7 @@ extension ClockSessionTests {
         let (model, radio, _, id) = fixture(store: store)
         await model.connect(id)
         defer { model.suspend() }
-        var slider = BrightnessSliderEdit()
+        let slider = BrightnessSliderEdit()
         let first = model.draftSessionID
         slider.editingChanged(true, session: first, model: model)
         slider.set(90, session: first, model: model)
@@ -1472,6 +1472,157 @@ extension ClockSessionTests {
         slider.editingChanged(false, session: first, model: model)
         XCTAssertEqual(model.settingsDraft.text["brightness"], "77")
         XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "77")
+    }
+}
+
+extension ClockSessionTests {
+    func testRawBrightnessDragPreviewsEveryStepAndSavesLatestDraftOnce() async throws {
+        let store = FailingLocalSettingsStore()
+        let (model, radio, _, id) = fixture(store: store)
+        radio.extraSchemaFields = [["key": "auto_brightness", "type": "bool"]]
+        await model.connect(id)
+        defer { model.suspend() }
+        let slider = model.rawBrightness, session = model.draftSessionID
+        let before = store.saveCount
+        var notifications = 0
+        let subscription = model.objectWillChange.sink { notifications += 1 }
+        defer { subscription.cancel() }
+
+        slider.editingChanged(true, session: session, model: model)
+        for raw in 1...255 {
+            slider.set(Double(raw), session: session, model: model)
+            XCTAssertEqual(slider.rawText(in: model), String(raw))
+        }
+        XCTAssertEqual(notifications, 0)
+        XCTAssertEqual(store.saveCount, before)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "77")
+        var draft = model.settingsDraft
+        draft.setBool(true, key: "auto_brightness")
+        model.setDraft(draft)
+        slider.set(147, session: session, model: model) // A percent round trip would give 148.
+        let beforeFinish = notifications
+        slider.editingChanged(false, session: session, model: model)
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(notifications - beforeFinish, 2)
+        XCTAssertEqual(store.saveCount, before + 2) // Toggle, then release.
+        let saved = try XCTUnwrap(store.load(clockID: "clock-a"))
+        XCTAssertEqual(saved.draft, model.settingsDraft)
+        XCTAssertEqual(saved.draft.changed, ["brightness", "auto_brightness"])
+        XCTAssertEqual(saved.draft.text["brightness"], "147")
+        XCTAssertFalse(radio.operations.contains("settings.patch"))
+    }
+
+    func testRawBrightnessTextAndNewerDraftWinOverPendingDrag() async {
+        let store = FailingLocalSettingsStore()
+        let (model, _, _, id) = fixture(store: store)
+        await model.connect(id)
+        defer { model.suspend() }
+        let slider = model.rawBrightness, session = model.draftSessionID
+        let before = store.saveCount
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(255, session: session, model: model)
+        for text in ["", "1", "12."] {
+            slider.setRawText(text, session: session, model: model)
+            XCTAssertEqual(model.settingsDraft.text["brightness"], text)
+            XCTAssertEqual(slider.rawText(in: model), text)
+        }
+        slider.set(254, session: session, model: model)
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "12.")
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(99, session: session, model: model)
+        editBrightness(model, "101")
+        XCTAssertEqual(slider.rawText(in: model), "101")
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "101")
+        XCTAssertEqual(store.saveCount, before + 4)
+    }
+
+    func testRawBrightnessDirectAdjustmentsNoOpDragAndInterruptedRetry() async throws {
+        let store = FailingLocalSettingsStore()
+        let (model, _, _, id) = fixture(store: store)
+        await model.connect(id)
+        let slider = model.rawBrightness, session = model.draftSessionID
+        let before = store.saveCount
+        slider.set(1, session: session, model: model) // Accessibility can omit editing callbacks.
+        XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "1")
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(2, session: session, model: model)
+        slider.set(1, session: session, model: model)
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(store.saveCount, before + 1)
+
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(255, session: session, model: model)
+        model.suspend()
+        store.failSave = true
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "255")
+        XCTAssertFalse(model.canChooseAnotherClock)
+        store.failSave = false
+        slider.set(255, session: session, model: model)
+        slider.editingChanged(false, session: session, model: model)
+        XCTAssertTrue(model.canChooseAnotherClock)
+        XCTAssertEqual(try store.load(clockID: "clock-a")?.draft.text["brightness"], "255")
+        XCTAssertEqual(store.saveCount, before + 2)
+    }
+
+    func testRawBrightnessDiscardCancelsGestureAndSendUsesPreview() async {
+        let (model, radio, _, id) = fixture()
+        await model.connect(id)
+        defer { model.suspend() }
+        let slider = model.rawBrightness, session = model.draftSessionID
+        for discardAll in [true, false] {
+            if !discardAll { editBrightness(model, "111") }
+            slider.editingChanged(true, session: session, model: model)
+            slider.set(120, session: session, model: model)
+            if discardAll { model.discardSettingsChanges() }
+            else { model.discardSettingChange("brightness") }
+            slider.set(121, session: session, model: model)
+            slider.finish(session: session, model: model)
+            XCTAssertEqual(slider.rawText(in: model), "77")
+            XCTAssertEqual(model.pendingChangeCount, 0)
+        }
+        editBrightness(model, "111")
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(120, session: session, model: model)
+        await model.updateSettings(pollDelay: 1_000_000)
+        XCTAssertEqual(radio.storedSettings["brightness"] as? Int, 120)
+        XCTAssertEqual(radio.operations.filter { $0 == "settings.patch" }.count, 1)
+        XCTAssertEqual(model.pendingChangeCount, 0)
+        slider.set(121, session: session, model: model)
+        slider.set(122, session: session, model: model)
+        XCTAssertEqual(model.pendingChangeCount, 0)
+        slider.finish(session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "122")
+        XCTAssertEqual(radio.storedSettings["brightness"] as? Int, 120)
+    }
+
+    func testRawBrightnessRejectsOldSessionAndChangedSchema() async {
+        let store = FailingLocalSettingsStore()
+        let (model, _, _, id) = fixture(store: store)
+        await model.connect(id)
+        defer { model.suspend() }
+        let slider = model.rawBrightness, first = model.draftSessionID
+        let before = store.saveCount
+        slider.editingChanged(true, session: first, model: model)
+        slider.set(225, session: first, model: model)
+        model.selected = nil
+        model.selected = model.clocks[0]
+        XCTAssertEqual(slider.rawText(in: model), "77")
+        let session = model.draftSessionID
+        slider.editingChanged(true, session: session, model: model)
+        slider.set(99, session: session, model: model)
+        slider.setRawText("1", session: first, model: model)
+        slider.set(2, session: first, model: model)
+        slider.finish(session: first, model: model)
+        XCTAssertEqual(slider.rawText(in: model), "99")
+        model.fields = [["key": "brightness", "type": "int", "max": 80]]
+        slider.finish(session: session, model: model)
+        model.fields = [["key": "auto_brightness", "type": "bool"]]
+        slider.set(70, session: session, model: model)
+        XCTAssertEqual(model.settingsDraft.text["brightness"], "77")
+        XCTAssertEqual(store.saveCount, before)
     }
 }
 

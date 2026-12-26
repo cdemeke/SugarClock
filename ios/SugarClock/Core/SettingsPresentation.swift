@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Device-compatible rules; named locations avoid ambiguous regional abbreviations.
 /// Rules checked against IANA tzdb 2026c (https://data.iana.org/time-zones/tzdb/).
@@ -163,56 +164,117 @@ extension ClockModel {
     }
 }
 
-/// Only the displayed percentage is transient. Never hold a copy of the draft
-/// across a drag, since other fields can change before the user lifts a finger.
-@MainActor struct BrightnessSliderEdit {
-    private var drag: (session: UUID, percent: Int?)?
+/// The slider publishes only to its own controls. Never hold a copy of the
+/// draft across a drag, since other fields can change before release.
+@MainActor final class BrightnessSliderEdit: ObservableObject {
+    enum Scale { case percent, raw }
+    private let scale: Scale
+    private struct Drag {
+        let session: UUID
+        let initialText: String?
+        var value: Int?
+        var cancelled = false
+    }
+    @Published private var drag: Drag?
+
+    init(scale: Scale = .percent) { self.scale = scale }
+
+    private func preview(in model: ClockModel) -> Int? {
+        guard let drag, drag.session == model.draftSessionID,
+              drag.initialText == model.settingsDraft.text["brightness"] else { return nil }
+        return drag.value
+    }
 
     func percent(in model: ClockModel) -> Int {
-        if let drag, drag.session == model.draftSessionID, let percent = drag.percent {
-            return percent
-        }
+        if let value = preview(in: model) { return value }
         let raw = model.draftInt("brightness", fallback: 100)
         return max(5, min(100, Int((Double(raw) / 255.0 * 100.0).rounded())))
     }
 
-    mutating func editingChanged(_ editing: Bool, session: UUID, model: ClockModel) {
+    func rawText(in model: ClockModel) -> String {
+        if let value = preview(in: model) { return String(value) }
+        return model.settingsDraft.text["brightness"] ?? ""
+    }
+
+    func setRawText(_ text: String, session: UUID, model: ClockModel) {
+        guard session == model.draftSessionID, model.canEditSettingsDraft,
+              brightnessField(in: model) != nil else { return }
+        cancel()
+        var draft = model.settingsDraft
+        draft.setText(text, key: "brightness")
+        model.setDraft(draft)
+    }
+
+    func editingChanged(_ editing: Bool, session: UUID, model: ClockModel) {
         if editing {
             guard session == model.draftSessionID, model.canEditSettingsDraft else { return }
-            if drag?.session != session { drag = (session, nil) }
+            if drag?.session != session {
+                drag = Drag(session: session, initialText: model.settingsDraft.text["brightness"])
+            }
         } else {
             finish(session: session, model: model)
         }
     }
 
-    mutating func set(_ value: Double, session: UUID, model: ClockModel) {
+    func set(_ value: Double, session: UUID, model: ClockModel) {
         guard session == model.draftSessionID, model.canEditSettingsDraft else { return }
-        let percent = Int(max(5, min(100, value)).rounded())
+        let step = scale == .raw ? Int(max(1, min(255, value)).rounded())
+                                 : Int(max(5, min(100, value)).rounded())
         if drag?.session == session {
-            drag?.percent = percent
+            guard drag?.cancelled == false else { return }
+            drag?.value = step
         } else {
             // Accessibility adjustments can arrive without a drag.
-            commit(percent, model: model)
+            commit(step, model: model)
         }
     }
 
-    mutating func finish(session: UUID, model: ClockModel) {
-        guard let current = drag, current.session == session else { return }
+    // Ignore remaining samples from the same gesture after typing or discard.
+    func cancel() {
+        guard let current = drag else { return }
+        drag = Drag(session: current.session, initialText: current.initialText, cancelled: true)
+    }
+
+    // Send takes a snapshot. Keep buffering any further movement until release.
+    func flushForSend(in model: ClockModel) {
+        guard preview(in: model) != nil else { return }
+        let session = model.draftSessionID
+        finish(session: session, model: model)
+        editingChanged(true, session: session, model: model)
+    }
+
+    func finish(session: UUID, model: ClockModel) {
+        guard drag?.session == session else { return }
+        let value = preview(in: model)
         drag = nil
-        guard session == model.draftSessionID, let percent = current.percent else { return }
-        commit(percent, model: model)
+        guard let value else { return }
+        commit(value, model: model)
     }
 
-    private func commit(_ percent: Int, model: ClockModel) {
-        guard model.canEditSettingsDraft,
-              model.fields.contains(where: { $0["key"] as? String == "brightness" }) else { return }
-        // Several raw values display as the same percentage. Returning to it
-        // should preserve the exact value, including on a failed save retry.
-        if percent == self.percent(in: model) {
-            if !model.draftStorageMessage.isEmpty { model.setDraft(model.settingsDraft) }
-            return
+    private func brightnessField(in model: ClockModel) -> [String: Any]? {
+        model.fields.first {
+            $0["key"] as? String == "brightness" && (scale == .percent || $0["type"] as? String == "int")
         }
-        let raw = Int((Double(percent) / 100.0 * 255.0).rounded())
-        model.updateDraftInt(raw, key: "brightness")
+    }
+
+    private func commit(_ step: Int, model: ClockModel) {
+        guard model.canEditSettingsDraft, let field = brightnessField(in: model) else { return }
+        let raw: Int
+        switch scale {
+        case .raw:
+            guard step >= (field["min"] as? Int ?? 1), step <= (field["max"] as? Int ?? 255) else { return }
+            raw = step
+        case .percent:
+            // Several raw values display as the same percentage. Returning to
+            // it should preserve the exact value, even on a failed save retry.
+            if step == percent(in: model) {
+                if !model.draftStorageMessage.isEmpty { model.setDraft(model.settingsDraft) }
+                return
+            }
+            raw = Int((Double(step) / 100.0 * 255.0).rounded())
+        }
+        if String(raw) != model.settingsDraft.text["brightness"] || !model.draftStorageMessage.isEmpty {
+            model.updateDraftInt(raw, key: "brightness")
+        }
     }
 }
