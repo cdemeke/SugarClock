@@ -104,28 +104,45 @@ void display_begin_frame() {
     frame_pending = false;
 }
 
+static void commit_frame(bool force);
+
 void display_end_frame() {
     composing_frame = false;
     if (frame_pending) {
         frame_pending = false;
-        display_show();
+        commit_frame(false);
     }
 }
 
 void display_show() {
     // Normal, OTA and pairing renderers share one framebuffer. Sending each
     // intermediate image makes the LEDs alternate even within a single loop.
-    if (composing_frame) {frame_pending = true;return;}
+    if (composing_frame) {
+        frame_pending = true;
+        return;
+    }
+    commit_frame(true);
+}
 
+static void update_leds(bool force) {
+    static uint8_t last_brightness = 0;
+    static uint32_t last_transfer_ms = 0;
+    constexpr uint32_t refresh_ms = 1000;
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
-    uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
+    const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
         transition_level + 127) / 255);
+    // Refresh even a static screen periodically to recover from a lost transfer.
+    bool send = force || output_brightness != last_brightness ||
+        uint32_t(millis() - last_transfer_ms) >= refresh_ms;
+    // Pairing can redraw every loop. At the same brightness an already corrected
+    // image is unchanged by applying the floor again.
+    if (!send && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
+
     const uint8_t minimum = output_brightness == 0 ? 0 :
         (256u + output_brightness) / (output_brightness + 1u);
     for (int i = 0; i < MATRIX_NUM_LEDS; ++i) {
-        output_leds[i] = leds[i];
-        if (output_brightness == 0) continue; // Preserve off and transition black frames.
         const CRGB& source = leds[i];
+        CRGB pixel = source;
         uint8_t peak = source.r > source.g ? source.r : source.g;
         if (source.b > peak) peak = source.b;
         // FastLED 3.10.3's fixed scale8 is channel * (brightness + 1) / 256.
@@ -133,18 +150,31 @@ void display_show() {
         // the strongest channel(s). Black stays black; already-visible colors
         // are unchanged. Equal peaks stay equal (e.g. gray remains neutral).
         if (peak != 0 && peak < minimum) {
-            if (source.r == peak) output_leds[i].r = minimum;
-            if (source.g == peak) output_leds[i].g = minimum;
-            if (source.b == peak) output_leds[i].b = minimum;
+            if (source.r == peak) pixel.r = minimum;
+            if (source.g == peak) pixel.g = minimum;
+            if (source.b == peak) pixel.b = minimum;
+        }
+        const CRGB& previous = output_leds[i];
+        if (pixel.r != previous.r || pixel.g != previous.g || pixel.b != previous.b) {
+            output_leds[i] = pixel;
+            send = true;
         }
     }
+    if (!send) return;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
 #endif
+    last_transfer_ms = millis();
     FastLED.show(output_brightness);
+    last_brightness = output_brightness;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
 #endif
+}
+
+static void commit_frame(bool force) {
+    update_leds(force);
+    // Viewers need the raw frame even when its corrected LED output was identical.
     static_assert(MATRIX_WIDTH == 32 && MATRIX_HEIGHT == 8, "Update DisplayFrame dimensions");
     const uint32_t now = static_cast<uint32_t>(millis());
 #ifdef ARDUINO_ARCH_ESP32

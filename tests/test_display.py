@@ -4,6 +4,34 @@ import tempfile
 import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 class DisplayFrameTests(unittest.TestCase):
+    def test_engine_transfer_counts(self):
+        # Reuse the engine's fake peripherals up to its display mocks. Link
+        # the real display instead and let clock seconds follow simulated time.
+        fixture = (ROOT / 'tests/test_low_glucose.cpp').read_text()
+        fixture = fixture[:fixture.index('void display_set_brightness(')]
+        fixture = fixture.replace('int time_get_second() { return 0; }',
+                                  'int time_get_second() { return now_ms / 1000 % 60; }')
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / 'engine_fixture.inc').write_text(fixture)
+            exe = str(pathlib.Path(tmp) / 'transfers')
+            subprocess.run(['c++', '-std=c++17', '-O2', '-I' + tmp, '-Itests',
+                            '-Itests/engine_stubs', '-Itests/display_stubs', '-Iinclude',
+                            'tests/test_display_transfers.cpp', 'src/weather_render.cpp',
+                            'src/glucose_render.cpp', 'src/display.cpp', '-o', exe],
+                           cwd=ROOT, check=True)
+            # Baseline 72a761a sent 1,200 frames in each simulated minute.
+            # Each row is (transfers, changes in RGB or brightness, first change in ms).
+            for mode, expected in {
+                'glucose': (60, 0, 0),
+                'time': (60, 60, 800),
+                'drop': (83, 48, 10100),
+                'low': (60, 1, 10050),
+                'changing': (1199, 1199, 100),
+            }.items():
+                with self.subTest(mode=mode):
+                    result = subprocess.check_output([exe, mode], cwd=ROOT)
+                    self.assertEqual(tuple(map(int, result.split())), expected)
+
     def test_actual_display_frame_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = str(pathlib.Path(tmp) / 'display')

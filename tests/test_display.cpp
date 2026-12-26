@@ -2,7 +2,17 @@
 #include "FastLED.h"
 #include <cassert>
 FakeLEDs FastLED;
-unsigned long millis() {return 0;}
+static uint32_t now = 0;
+unsigned long millis() {return now;}
+
+static void submit(bool transfer, uint8_t brightness) {
+    const int before = FastLED.shows;
+    display_begin_frame();
+    display_show();
+    display_end_frame();
+    assert(FastLED.shows == before + int(transfer));
+    assert(FastLED.brightness == brightness);
+}
 int main() {
  display_init();assert(FastLED.shows==1); // Boot still displays immediately.
  display_begin_frame();display_end_frame();assert(FastLED.shows==1);
@@ -25,4 +35,28 @@ int main() {
  display_end_frame();assert(FastLED.shows==4 && FastLED.last[0].r=='A');
  display_begin_frame();display_end_frame();assert(FastLED.shows==4);
  display_show();assert(FastLED.shows==5); // Non-composed callers still work.
+
+ // Brightness-only alarm pulse and fade edges must update immediately.
+ submit(false, 40);
+ display_set_brightness(200);
+ submit(true, 200);
+ display_set_brightness(40);
+ submit(true, 40);
+ display_set_transition_level(128);
+ submit(true, 20);
+ display_set_transition_level(127);
+ submit(false, 20); // Same rounded output.
+ display_set_transition_level(0);
+ submit(true, 0);
+ display_set_transition_level(255);
+ submit(true, 40);
+
+ // A direct call restarts the recovery interval, even across millis() wrap.
+ now = UINT32_MAX - 499;
+ display_show();
+ now = 499;
+ submit(false, 40);
+ now = 500;
+ submit(true, 40);
+ submit(false, 40);
 }
