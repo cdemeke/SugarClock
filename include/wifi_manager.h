@@ -120,6 +120,9 @@ unsigned long wifi_scan_age_ms();
 // happens on the next wifi_loop() pass, so the handler never blocks.
 bool wifi_trial_start(const WifiTrialParams& params);
 
+// Accepted by the portal but not yet started by wifi_loop().
+bool wifi_trial_queued();
+
 // Current trial state
 WifiTrialState wifi_trial_get_state();
 

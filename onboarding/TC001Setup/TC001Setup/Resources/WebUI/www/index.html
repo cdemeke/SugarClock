@@ -1457,9 +1457,16 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             try {
                 const data = await wifiRequest('/api/wifi/status', request);
                 if (wifiStatusRequest !== request || !needsWifiStatus()) return;
-                // The POST queues a join. Until wifi_loop starts it, the first
-                // status can still be idle or report the previous trial's result.
-                if (afterJoinPost && data.trial !== 'associating' && data.trial !== 'authenticating') return;
+                // A queued join can outlast several polls. Its trial fields
+                // still describe the previous attempt, even after navigation.
+                if (data.trial_queued) {
+                    wifiTrialActive = true;
+                    document.getElementById('wifi-join-btn').disabled = true;
+                    return;
+                }
+                // Older devices omit the queue flag. Ignore an immediate stale result.
+                if (data.trial_queued === undefined && afterJoinPost &&
+                    data.trial !== 'associating' && data.trial !== 'authenticating') return;
                 renderWifiStatus(data);
             } catch (error) {
                 if (wifiStatusRequest !== request || !needsWifiStatus()) return;

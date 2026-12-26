@@ -865,6 +865,7 @@ static void handle_wifi_status(AsyncWebServerRequest* request) {
     ConfigGuard guard;
     JsonDocument doc;
     doc["state"] = wifi_state_name(wifi_get_state());
+    doc["trial_queued"] = wifi_trial_queued();
     doc["trial"] = wifi_trial_status_str();
     doc["trial_ssid"] = wifi_trial_ssid();
     doc["detail"] = wifi_trial_detail();

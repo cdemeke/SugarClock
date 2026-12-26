@@ -338,6 +338,8 @@ bool wifi_trial_start(const WifiTrialParams& params) {
     return true;
 }
 
+bool wifi_trial_queued() { return trial_requested; }
+
 static void trial_begin() {
     // An explicit join takes precedence over a refresh scan. WiFi.begin() would
     // cancel the driver scan anyway, so keep our bookkeeping in sync.
@@ -346,14 +348,18 @@ static void trial_begin() {
         scan_running = false;
         scan_failed = true;
     }
-    { ConfigGuard guard;
-    trial_params = pending_params;
-    memset(&pending_params,0,sizeof(pending_params));
-    trial_active = true;
-    trial_requested = false; }
-    trial_start_ms = millis();
-    trial_state = WIFI_TRIAL_ASSOCIATING;
-    trial_detail[0] = '\0';
+    {
+        // The status handler holds this same guard. Publish the new state
+        // before it can observe the queue empty and use a previous result.
+        ConfigGuard guard;
+        trial_params = pending_params;
+        memset(&pending_params, 0, sizeof(pending_params));
+        trial_active = true;
+        trial_start_ms = millis();
+        trial_state = WIFI_TRIAL_ASSOCIATING;
+        trial_detail[0] = '\0';
+        trial_requested = false;
+    }
     Serial.printf("[WIFI] Trial connect to '%s' (%s)\n", trial_params.ssid,
                   trial_params.security == 1 ? "enterprise" : "personal/open");
     start_attempt(trial_params);

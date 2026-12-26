@@ -194,3 +194,32 @@ test('a lost join POST and failed status fetch still reach the trial result off-
   await advance(0);
   assert.equal(count('status'), 4, 're-entering after the last trial poll restarts status');
 });
+
+test('queued joins survive repeated previous results off-tab and across visibility changes', async () => {
+  let queued = false;
+  const { context, elements, count, advance, hide } = boot({
+    connect: () => { queued = true; return reply({ status: 'started' }); },
+    status: () => reply(queued
+      ? { trial_queued: true, trial: 'failed_auth', detail: 'Old failure' }
+      : { trial_queued: false, trial: 'connected', detail: 'Joined' }),
+  });
+  await advance(0);
+  await context.joinNetwork();
+  context.switchTab('glucose');
+  await advance(6000);
+  assert.equal(elements['wifi-join-btn'].disabled, true);
+  assert.equal(elements['wifi-progress'].className, 'wifi-progress active');
+  hide(true);
+  await advance(10000);
+  hide(false);
+  await advance(0);
+  assert.equal(elements['wifi-join-btn'].disabled, true);
+  queued = false; // A fast join can complete entirely between two polls.
+  await advance(2000);
+  assert.equal(elements['wifi-progress'].textContent, 'Joined');
+  assert.equal(elements['wifi-join-btn'].disabled, false);
+  const finished = count('status');
+  await advance(6000);
+  assert.equal(count('status'), finished);
+  assert.equal(count('connect'), 1);
+});
