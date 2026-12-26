@@ -47,13 +47,20 @@ const char* netcheck_summary() { return "offline"; }
 bool notify_has_active() { return notification; }
 bool notify_is_urgent() { return true; }
 const char* notify_get_text() { return "message"; }
-bool time_is_available() { return true; }
-int time_get_hour() { return 12; }
-int time_get_minute() { return 0; }
-int time_get_second() { return 0; }
-int time_get_day() { return 1; }
-int time_get_month() { return 1; }
-const char* time_get_month_abbr() { return "JAN"; }
+static int clock_reads = 0, clock_hour = 12;
+bool time_is_available() { return clock_hour >= 0; }
+int time_get_hour() { ++clock_reads; return clock_hour; }
+bool get_valid_local_time(struct tm* out) {
+    ++clock_reads;
+    if (!time_is_available()) return false;
+    *out = {};
+    out->tm_hour = clock_hour;
+    out->tm_min = 58;
+    out->tm_sec = now_ms / 1000 % 60;
+    out->tm_mon = 11;
+    out->tm_mday = 31;
+    return true;
+}
 uint8_t sensors_get_auto_brightness() { return 40; }
 void buzzer_beep(int, int, int) {}
 static AlarmKind buzzer_alarm = ALARM_NONE;
@@ -89,11 +96,16 @@ void display_set_brightness(uint8_t value) { brightness = value; }
 void display_set_transition_level(uint8_t level) { frame_level = level; }
 void display_clear() {}
 void display_show() {}
+static char drawn_text[32];
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
-void display_draw_text(const char*, int, int, uint16_t) {}
+void display_draw_text(const char* text, int, int, uint16_t) {
+    snprintf(drawn_text, sizeof(drawn_text), "%s", text);
+}
 void display_draw_pixel(int, int, uint16_t) {}
-void display_draw_time(int, int, bool, bool, uint16_t) {}
+void display_draw_time(int hour, int minute, bool colon, bool, uint16_t) {
+    snprintf(drawn_text, sizeof(drawn_text), "%d%c%02d", hour, colon ? ':' : ' ', minute);
+}
 void display_draw_trend(int, int, int, uint16_t color) { trend_color = color; }
 void display_draw_bar(int, int, uint16_t) {}
 int display_draw_glucose(int value, uint16_t color, bool) {
@@ -117,7 +129,37 @@ static void assert_low_frame() {
     assert(delta_frames == 0);
 }
 
+static void check_clock_frames() {
+    const AppConfig saved = cfg;
+    // One local reading supplies both night brightness and all visible fields.
+    cfg.brightness = 40; cfg.night_brightness = 5;
+    cfg.night_mode_enabled = true; cfg.night_start_hour = 22; cfg.night_end_hour = 7;
+    clock_hour = 22;
+    render_state(STATE_TIME_DISPLAY);
+    assert(clock_reads == 1 && brightness == 5 && !strcmp(drawn_text, "22:58"));
+    clock_hour = 21; now_ms = 1000;
+    render_state(STATE_TIME_DISPLAY);
+    assert(clock_reads == 2 && brightness == 40 && !strcmp(drawn_text, "21 58"));
+    const char* dates[] = {"12/31", "DEC31", "31/12"};
+    for (int format = 0; format < 3; ++format) {
+        cfg.date_format = format;
+        render_state(STATE_DATE_DISPLAY);
+        assert(clock_reads == 3 + format && !strcmp(drawn_text, dates[format]));
+    }
+    clock_hour = -1;
+    render_state(STATE_DATE_DISPLAY);
+    assert(clock_reads == 6 && brightness == 40 && !strcmp(drawn_text, "--:--"));
+    render_state(STATE_TIME_DISPLAY);
+    assert(clock_reads == 7 && brightness == 40 && !strcmp(drawn_text, "--:--"));
+    cfg.night_mode_enabled = false;
+    render_state(STATE_BOOT);
+    assert(clock_reads == 7);
+    clock_hour = 12; now_ms = 0;
+    cfg = saved;
+}
+
 int main() {
+    check_clock_frames();
     cfg.thresh_low = 80; cfg.thresh_urgent_low = 70; cfg.thresh_urgent_high = 250;
     cfg.stale_timeout_min = 20; cfg.auto_cycle_sec = 3;
     cfg.time_display_enabled = true; cfg.weather_enabled = true;
