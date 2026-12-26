@@ -1045,19 +1045,24 @@ void webserver_init() {
     for (size_t i = 0; i < get_web_assets_count(); ++i) {
         const WebAsset* asset = get_web_asset_at(i);
         server.on(asset->path, HTTP_GET, [asset](AsyncWebServerRequest* request) {
-            // The browser revalidates on every load (no-cache); an unchanged
-            // asset costs a few bytes instead of the whole file.
+            // Pages link css, js and images as ?v=<etag>. Only an exact match may
+            // be kept forever; a page from before an update that asks for an old
+            // tag gets the current bytes but must revalidate, like everything else.
+            const bool permanent = request->hasParam("v") &&
+                request->getParam("v")->value() == asset->etag;
+            const char* cache = permanent ? "max-age=31536000, immutable" : "no-cache";
+            // Revalidating an unchanged asset costs a few bytes, not the whole file.
             if (request->hasHeader("If-None-Match") &&
                 request->getHeader("If-None-Match")->value() == asset->etag) {
                 AsyncWebServerResponse* response = request->beginResponse(304);
-                response->addHeader("Cache-Control", "no-cache");
+                response->addHeader("Cache-Control", cache);
                 response->addHeader("ETag", asset->etag);
                 request->send(response);
                 return;
             }
             AsyncWebServerResponse* response = new FlashAssetResponse(*asset);
             if (asset->content_encoding) response->addHeader("Content-Encoding", asset->content_encoding);
-            response->addHeader("Cache-Control", "no-cache");
+            response->addHeader("Cache-Control", cache);
             response->addHeader("ETag", asset->etag);
             request->send(response);
         });
