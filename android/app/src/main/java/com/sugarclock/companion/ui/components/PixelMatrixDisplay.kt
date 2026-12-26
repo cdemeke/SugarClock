@@ -141,8 +141,8 @@ fun PixelMatrixPreview(
             targetValue = 0.25f,
             animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
             label = "ledBlinkAlpha",
-        ).value
-    } else 1f
+        )
+    } else null
 
     var flashAlpha by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(effectiveAnim, flashToken) {
@@ -158,11 +158,10 @@ fun PixelMatrixPreview(
         }
     }
 
-    val litAlpha = when (effectiveAnim) {
+    val baseAlpha = when (effectiveAnim) {
         LedAnimation.DIM -> 0.28f
-        LedAnimation.BLINK -> (if (dim) 0.28f else brightnessOpacity) * blinkAlpha
         LedAnimation.FLASH -> (if (dim) 0.28f else brightnessOpacity) * flashAlpha
-        LedAnimation.STEADY -> if (dim) 0.28f else brightnessOpacity
+        LedAnimation.STEADY, LedAnimation.BLINK -> if (dim) 0.28f else brightnessOpacity
     }
 
     val cols = remember(segments, tone) { buildLedColumns(segments, tone) }
@@ -180,6 +179,8 @@ fun PixelMatrixPreview(
             .border(1.2.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(cornerRadius)),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Read the continuous blink here so each tick redraws without recomposing the preview.
+            val litAlpha = baseAlpha * (blinkAlpha?.value ?: 1f)
             val padX = size.width * if (columns <= 14) 0.10f else 0.068f
             val padY = size.height * 0.17f
             val gridW = size.width - padX * 2f
