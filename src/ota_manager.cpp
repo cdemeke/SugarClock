@@ -124,6 +124,8 @@ private:
     }
 
     int readChunks(char* body) {
+        static const char token_chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                          "0123456789!#$%&'*+-.^_`|~";
         char line[LINE_BYTES];
         int budget = 6 * OTA_MANIFEST_MAX_BYTES;
         int used = 0;
@@ -133,7 +135,13 @@ private:
             if (!digits) return -1;
             const char* suffix = line + digits;
             suffix += strspn(suffix, " \t");
-            if (*suffix && (*suffix != ';' || !suffix[1])) return -1;
+            if (*suffix) {
+                if (*suffix != ';') return -1;
+                const char* extension = suffix + 1;
+                extension += strspn(extension, " \t");
+                // Ignore extension values, but a semicolon must introduce a name.
+                if (!strspn(extension, token_chars)) return -1;
+            }
             // Check syntax before conversion so signs and 0x prefixes fail.
             unsigned long size = strtoul(line, nullptr, 16);
             if (size > static_cast<unsigned long>(OTA_MANIFEST_MAX_BYTES - used))
@@ -142,8 +150,7 @@ private:
                 // Require the final empty line, even when trailers are present.
                 while (readLine(line, budget)) {
                     if (!line[0]) return used;
-                    size_t name = strspn(line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                               "0123456789!#$%&'*+-.^_`|~");
+                    size_t name = strspn(line, token_chars);
                     if (!name || line[name] != ':') return -1;
                 }
                 return -1;

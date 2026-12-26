@@ -129,6 +129,7 @@ int main() {
         }
     }
     for (const char* tail : {"xyz\r\n", "0x0\r\n\r\n", "-0\r\n\r\n", "0 junk\r\n\r\n",
+                             "0;\r\n\r\n", "0; \t\r\n\r\n", "0;=foo\r\n\r\n",
                              "0\r\n\n", "0\r\nBad trailer\r\n\r\n", "0\r\nX: t\n\r\n"}) {
         peer.encoding = HTTPC_TE_CHUNKED;
         peer.packets = {{0, String("2\r\n{}\r\n") + tail}};
@@ -145,6 +146,9 @@ int main() {
     peer.encoding = HTTPC_TE_CHUNKED;
     peer.packets = {{0, "1;x=y\r\n"}, {12000, "{\r\n1\r\n}"}, {24000, "\r\n0\r\nX: t\r\n"}, {36000, "\r\n"}};
     expect(36000, "{}");
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.packets = {{0, "2\r\n{}\r\n0 ; \t"}, {14000, "mode=ok\r\n\r\n"}};
+    expect(14000, "{}");
 
     // Include worst-case fragmentation, an overlong line and excess metadata.
     String tiny;
