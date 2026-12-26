@@ -117,6 +117,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test --package-path ios
+      - name: Mac installer flow with fake hardware tools
+        run: python3 -m unittest discover -s tests -p "test_mac_installer.py" -v
       - run: xcodebuild -project ios/SugarClock.xcodeproj -scheme SugarClock -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 
   localization-browser:
