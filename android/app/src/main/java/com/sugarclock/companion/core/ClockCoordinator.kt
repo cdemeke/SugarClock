@@ -1174,7 +1174,7 @@ class ClockCoordinator(
         if (!foreground) return
         val current = _state.value
         val others = current.clocks.filter { it.id != current.selected?.id }
-        if (others.isNotEmpty()) {
+        if (others.any { it.id !in current.availability }) {
             val avail = current.availability.toMutableMap()
             for (clock in others) {
                 if (!avail.containsKey(clock.id)) avail[clock.id] = ClockAvailability.Checking
@@ -1184,41 +1184,46 @@ class ClockCoordinator(
 
         val found = LinkedHashMap<String, String>()
         coroutineScope {
-            others.map { clock ->
+            others.mapNotNull { clock ->
+                val host = clock.host ?: return@mapNotNull null
                 async {
-                    val host = clock.host ?: return@async null
                     if (net.isAvailable(host, clock.id)) clock.id to host else null
                 }
             }.awaitAll().filterNotNull().forEach { (id, host) -> found[id] = host }
         }
 
-        val missing = others.filter { !found.containsKey(it.id) }
+        coroutineContext.ensureActive()
+        // Keep the direct-probe misses fixed so repeated sweep matches still use the last host.
+        val missingIds = others.mapTo(HashSet()) { it.id }
+        missingIds.removeAll(found.keys)
         val lastSweep = lastAvailabilitySweepMs
-        if (missing.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
+        if (missingIds.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
             lastAvailabilitySweepMs = nowMs()
             val candidates = net.discover()
-            rememberLocalHosts(candidates)
+            if (candidates.isNotEmpty()) rememberLocalHosts(candidates)
             for (candidate in candidates) {
-                if (missing.any { it.id == candidate.identity }) {
+                if (candidate.identity in missingIds) {
                     found[candidate.identity] = candidate.host
                 }
             }
         }
 
         coroutineContext.ensureActive()
-        val latest = _state.value
-        val next = LinkedHashMap<String, ClockAvailability>()
-        for (clock in latest.clocks) {
-            if (clock.id == latest.selected?.id) continue
-            if (others.any { it.id == clock.id }) {
-                next[clock.id] = found[clock.id]?.let { ClockAvailability.OnWiFi(it) } ?: ClockAvailability.NotFound
-            } else {
-                latest.availability[clock.id]?.let { next[clock.id] = it }
+        _state.update { latest ->
+            val next = LinkedHashMap<String, ClockAvailability>()
+            for (clock in latest.clocks) {
+                if (clock.id == latest.selected?.id) continue
+                val host = found[clock.id]
+                next[clock.id] = when {
+                    host != null -> ClockAvailability.OnWiFi(host)
+                    clock.id in missingIds -> ClockAvailability.NotFound
+                    else -> latest.availability[clock.id] ?: continue
+                }
             }
+            latest.copy(availability = next)
         }
-        _state.update { it.copy(availability = next) }
     }
 
     suspend fun addLocalClock(candidate: LocalClockCandidate) {
