@@ -11,7 +11,7 @@ const {JSDOM} = require('jsdom');
 const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, 'fleet/sugarfleet/static', file), 'utf8');
 // Render the full and filtered pages with the real route, without starting a server.
-const [empty, populated, boston, unknown, missing, changed] = JSON.parse(execFileSync('python3', ['-c', `
+const [empty, populated, boston, unknown, missing, version, changed] = JSON.parse(execFileSync('python3', ['-c', `
 import json, tempfile
 from fleet.sugarfleet import create_app, db
 
@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert response.status_code == 200
         return response.text
     empty = render()
+    assert render(q='1.4.2') == empty
     with app.app_context():
         conn = db.get_db()
         conn.executemany("""INSERT INTO devices
@@ -37,7 +38,7 @@ with tempfile.TemporaryDirectory() as directory:
             ('abc00003', 1, '東京', '1.4.3', '', '')])
         conn.commit()
     pages = [empty, render(), render(location=' BOSTON, us ', q='東京'),
-             render(location='Unknown'), render(location='missing')]
+             render(location='Unknown'), render(location='missing'), render(q='1.4.2')]
     with app.app_context():
         conn = db.get_db()
         conn.execute("""INSERT INTO devices
@@ -132,6 +133,26 @@ test('free text q and edits survive localization', async t => {
   assert.deepEqual(search('ABC00002'), [all[1]]);
   assert.deepEqual(search(''), all);
   assert.equal(requests.length, 0);
+});
+
+test('version links keep local matches on disconnect and apply the latest edit after retry', async t => {
+  const {window, input, visible, search, requests} = boot(t, {q: '1.4.2'}, version);
+  assert.equal(input.value, '1.4.2');
+  assert.deepEqual(visible(), [all[0]]);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(search('Desk'), [all[0]]);
+  await requests[0].finish(null, 0);
+  assert.deepEqual(visible(), [all[0]]);
+  const retry = window.document.getElementById('retry-clocks');
+  assert.equal(retry.hidden, false);
+  retry.click();
+  search('');
+  search('1.4.3');
+  assert.equal(requests.length, 2);
+  await requests[1].finish(populated);
+  assert.deepEqual(visible(), all.slice(1));
+  assert.deepEqual(search(''), all);
+  assert.equal(requests.length, 2);
 });
 
 test('location wins over q and is exact only before the first edit', async t => {
