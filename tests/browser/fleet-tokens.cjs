@@ -106,6 +106,61 @@ test('hidden picker creates no inputs, but existing tokens still resolve all nam
   assert.equal(first.labels[0].hidden, false);
 });
 
+test('search only changes visibility for rows that enter or leave the results', async t => {
+  const {window, start, list, boxes, search} = boot(t, {checked: true});
+  await start();
+  const [desk, unnamed] = boxes().map(box => box.parentElement);
+  const changes = new window.MutationObserver(() => {});
+  changes.observe(list, {subtree: true, attributeFilter: ['hidden']});
+  function checkSearch(query, expectedRow) {
+    search(query);
+    const records = changes.takeRecords();
+    assert.equal(records.length, expectedRow ? 1 : 0);
+    if (expectedRow) assert.equal(records[0].target, expectedRow);
+  }
+  checkSearch(' de ', unnamed);
+  checkSearch('DESK', null);
+  checkSearch('no match', desk);
+  checkSearch('  ABC00001-1234 ', unnamed);
+  checkSearch('   ', desk);
+  assert.ok(!desk.hidden && !unnamed.hidden);
+  changes.disconnect();
+});
+
+test('a deferred device replacement filters fresh rows and retains only eligible selections', async t => {
+  const {window, start, api, scope, boxes, search, get, submit} = boot(t, {checked: true});
+  await start();
+  const [desk, unnamed] = boxes();
+  desk.click();
+  unnamed.click();
+  const clocks = Promise.withResolvers();
+  api.devices = clocks.promise;
+  const loading = window.loadDevices();
+  search('kitchen');
+  scope.click();
+  clocks.resolve([
+    {...devices[0], blocked_at: 1}, devices[1], {...devices[2], blocked_at: null, friendly_name: 'Kitchen'},
+  ]);
+  await loading;
+  assert.equal(boxes()[0], desk);
+  scope.click();
+  const [retained, added] = boxes();
+  assert.deepEqual(boxes().map(box => box.value), [unnamed.value, devices[2].installation_id]);
+  assert.ok(retained.checked && retained.parentElement.hidden);
+  assert.ok(!added.checked && !added.parentElement.hidden);
+  get('token-label').value = 'after refresh';
+  await submit();
+  assert.deepEqual(api.posts[0].body.candidate_devices, [unnamed.value]);
+  search('');
+  assert.equal(retained.parentElement.hidden, false);
+  assert.equal(desk.parentElement.hidden, true);
+  api.devices = [];
+  await window.loadDevices();
+  search('missing');
+  assert.equal(boxes().length, 0);
+  assert.equal(retained.parentElement.hidden, false);
+});
+
 test('opening before devices arrive keeps the loading message and applies the latest search', async t => {
   const {start, api, scope, get, search, submit, list, boxes} = boot(t);
   const slow = Promise.withResolvers();

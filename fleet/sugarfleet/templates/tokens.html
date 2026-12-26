@@ -82,6 +82,7 @@
 {% block scripts %}<script>
 let deviceList = [];
 let deviceChoicesPending = false;
+const deviceSearchRows = [];
 const candidateCheckbox = document.querySelector('#scope-candidate');
 const candidateSection = document.querySelector('#candidate-device-section');
 const candidateDevicesEl = document.querySelector('#candidate-devices');
@@ -97,18 +98,23 @@ function toggleCandidateDevices() {
 
 function filterDeviceChoices() {
   const query = deviceSearch.value.trim().toLowerCase();
-  candidateDevicesEl.querySelectorAll('[data-search]').forEach(row => {
-    row.hidden = !row.dataset.search.includes(query);
-  });
+  for (const row of deviceSearchRows) {
+    const hidden = !row.search.includes(query);
+    if (hidden === row.hidden) continue;
+    row.label.hidden = hidden;
+    row.hidden = hidden;
+  }
 }
 
 function renderDeviceChoices() {
   const selected = new Set([...candidateDevicesEl.querySelectorAll('input:checked')].map(i => i.value));
   candidateDevicesEl.replaceChildren();
+  deviceSearchRows.length = 0;
   const eligible = deviceList.filter(d => !d.blocked_at && d.connectivity !== 'retired');
   for (const device of eligible) {
     const label = fleet.element('label', null, 'choice');
-    label.dataset.search = `${device.friendly_name || ''} ${device.installation_id}`.toLowerCase();
+    const search = `${device.friendly_name || ''} ${device.installation_id}`.toLowerCase();
+    label.dataset.search = search;
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.value = device.installation_id;
@@ -117,6 +123,7 @@ function renderDeviceChoices() {
     span.append(fleet.element('small', `${device.installation_id} · v${device.firmware_version} · ${device.connectivity}`));
     label.append(cb, span);
     candidateDevicesEl.append(label);
+    deviceSearchRows.push({label, search, hidden: false});
   }
   if (!eligible.length) {
     candidateDevicesEl.append(fleet.element('p', I18n.message('No active clocks registered yet.'), 'hint'));
