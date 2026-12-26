@@ -105,12 +105,22 @@ class SearchAsFoundTests {
         vararg saved: String,
         bluetoothOn: Boolean = false,
         bluetoothClock: String? = null,
+        store: PreferencesStore = MemoryPreferencesStore(),
     ) = ClockCoordinator(
         transport = Radio(bluetoothOn, bluetoothClock),
         localNetwork = network,
-        preferences = MemoryPreferencesStore().apply { putString("clocks.v1", saved.joinToString(",", "[", "]")) },
+        preferences = store.apply { putString("clocks.v1", saved.joinToString(",", "[", "]")) },
         scope = scope,
     ).apply { localWatchIntervalMs = 60_000L }
+
+    private class CountingStore(private val inner: PreferencesStore = MemoryPreferencesStore()) : PreferencesStore by inner {
+        var saves = 0
+        override fun putString(key: String, value: String) {
+            if (key == "clocks.v1") saves += 1
+            inner.putString(key, value)
+        }
+        fun hosts() = JsonCodec.decodeArrayOfObjectsOrNull(getString("clocks.v1")!!)!!.associate { it["id"] to it["host"] }
+    }
 
     private fun bounded(block: suspend CoroutineScope.(CoroutineScope) -> Unit) = runBlocking {
         // On a phone, anything that reaches this handler is a crash.
@@ -400,6 +410,59 @@ class SearchAsFoundTests {
         assertEquals(kitchen, end.selected?.id)
         assertTrue(end.activeLink?.host in both)
         assertEquals(1, end.clocks.size)
+    }
+
+    @Test
+    fun aSearchThatMovesManyClocksShowsThemAtOnceButSavesThemTogether() = bounded { scope ->
+        val ids = (1..40).map { "%012X".format(it) }
+        fun mac(id: String) = id.chunked(2).reversed().joinToString(":")
+        val lan = Lan("10.0.1.8" to bedroomMac, *ids.mapIndexed { i, id -> "10.0.2.${i + 1}" to mac(id) }.toTypedArray())
+        // The last clock and a dead address hold the search open after the wanted one has connected.
+        lan.gates["10.0.2.40"] = CompletableDeferred()
+        val network = LocalClockNetwork(lan, lan, hosts = { quiet(1) + (1..40).map { "10.0.2.$it" } })
+        val store = CountingStore()
+        val clocks = coordinator(
+            scope, network, *ids.map { savedClock(it, "10.0.1.8") }.toTypedArray(), store = store,
+        )
+        store.saves = 0
+        clocks.connect(LocalClockIdentity.peripheralIdFor(ids[20])!!)
+        assertTrue(clocks.state.value.sessionReady)
+        assertEquals("10.0.2.21", store.hosts()[ids[20]])
+        clocks.state.first { s -> s.clocks.count { it.host!!.startsWith("10.0.2.") } == 39 }
+        assertTrue(network.searching.value)
+
+        lan.gates.getValue("10.0.2.40").complete(Unit)
+        clocks.state.first { s -> s.clocks.all { it.host!!.startsWith("10.0.2.") } }
+        // Every clock has answered, so all of them are stored without waiting for the dead address.
+        assertEquals(clocks.state.value.clocks.associate { it.id to it.host }, store.hosts())
+        assertTrue("saved ${store.saves} times", store.saves <= 3)
+        network.searching.first { !it }
+    }
+
+    @Test
+    fun leavingMidSearchSavesWhatWasFoundAndALateAnswerCannotUndoANewerAddress() = bounded { scope ->
+        val lan = Lan("10.0.1.7" to "00:00:00:00:00:01", "10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)
+        lan.stubborn = true
+        lan.gates["10.0.1.9"] = CompletableDeferred()
+        val network = LocalClockNetwork(lan, lan, hosts = { quiet(1) + "10.0.1.8" + "10.0.1.9" })
+        val store = CountingStore()
+        val clocks = coordinator(
+            scope, network, savedClock(kitchen, "10.0.1.7"), savedClock(bedroom, "10.0.1.7"), store = store,
+        )
+        launch { clocks.connect(LocalClockIdentity.peripheralIdFor(kitchen)!!) }
+        clocks.state.first { s -> s.clocks.any { it.id == bedroom && it.host == "10.0.1.8" } }
+        assertEquals("10.0.1.7", store.hosts()[bedroom])
+        clocks.suspend()
+        // Stored before the app can be stopped, though the cancelled probes are still blocked.
+        assertTrue(network.searching.value)
+        assertEquals("10.0.1.8", store.hosts()[bedroom])
+
+        clocks.rememberLocalHosts(listOf(LocalClockCandidate("10.0.1.30", bedroom, "0.3.9")))
+        lan.gates.getValue("10.0.1.9").complete(Unit)
+        lan.silent.complete(Unit)
+        network.searching.first { !it }
+        yield()
+        assertEquals(mapOf<Any?, Any?>(kitchen to "10.0.1.7", bedroom to "10.0.1.30"), store.hosts())
     }
 
     /**

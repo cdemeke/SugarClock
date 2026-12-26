@@ -316,6 +316,8 @@ class ClockCoordinator(
     /** The running background search. One that has ended, or was cancelled, no longer blocks the next. */
     private var hostSearch: Job? = null
         get() = field?.takeIf { it.isActive }
+    /** Addresses a search has put in [state] but not yet in storage. Saving writes the whole library. */
+    private var hostsUnsaved = false
     private var upgradeCheck: Job? = null
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
@@ -372,6 +374,7 @@ class ClockCoordinator(
     }
 
     fun remember() {
+        hostsUnsaved = false
         val encoded = JsonCodec.encodeSortedList(_state.value.clocks.map { it.toMap() })
         preferences.putString("clocks.v1", encoded)
         preferences.remove("clock.selected")
@@ -1042,7 +1045,8 @@ class ClockCoordinator(
     /**
      * Sweeps in the background, remembering each saved clock's address as it answers. The result is ready
      * as soon as [expected] is verified, or null if the sweep ends without it. The sweep itself stops once
-     * every saved clock has answered, or if the result is cancelled.
+     * every saved clock has answered, or if the result is cancelled. Only [expected] is saved at once: the
+     * others are current in [state] straight away and saved together.
      */
     private fun startHostSearch(
         net: LocalClockNetwork,
@@ -1053,11 +1057,18 @@ class ClockCoordinator(
         val unseen = _state.value.clocks.mapTo(HashSet()) { it.id }.apply { add(expected) }
         hostSearch?.cancel()
         hostSearch = scope.launch {
-            net.discover { candidate ->
-                rememberLocalHosts(listOf(candidate))
-                if (candidate.identity == expected && match.complete(candidate)) onMatch()
-                unseen.remove(candidate.identity)
-                if (unseen.isEmpty()) this@launch.cancel()
+            try {
+                net.discover { candidate ->
+                    rememberLocalHosts(listOf(candidate), save = candidate.identity == expected)
+                    if (candidate.identity == expected && match.complete(candidate)) onMatch()
+                    unseen.remove(candidate.identity)
+                    if (unseen.isEmpty()) {
+                        saveLocalHosts()
+                        this@launch.cancel()
+                    }
+                }
+            } finally {
+                saveLocalHosts()
             }
         }.also { search ->
             search.invokeOnCompletion { match.complete(null) }
@@ -1177,7 +1188,12 @@ class ClockCoordinator(
         refreshLocalDraft()
     }
 
-    fun rememberLocalHosts(found: List<LocalClockCandidate>) {
+    /** Stores any addresses remembered without saving. It writes the current ones, so it is safe at any time. */
+    fun saveLocalHosts() {
+        if (hostsUnsaved) remember()
+    }
+
+    fun rememberLocalHosts(found: List<LocalClockCandidate>, save: Boolean = true) {
         var changed = false
         val updated = _state.value.clocks.toMutableList()
         var selected = _state.value.selected
@@ -1198,8 +1214,9 @@ class ClockCoordinator(
         }
         if (changed) {
             _state.update { it.copy(clocks = updated, selected = selected) }
-            remember()
+            hostsUnsaved = true
         }
+        if (save) saveLocalHosts()
     }
 
     suspend fun refreshAvailability() {
@@ -1456,6 +1473,7 @@ class ClockCoordinator(
         reconnectJob?.cancel()
         updateMonitor?.cancel()
         hostSearch?.cancel(); hostSearch = null
+        saveLocalHosts()
         upgradeCheck?.cancel(); upgradeCheck = null
         finishPendingAsUnconfirmed()
         closeLink()

@@ -356,9 +356,13 @@ fun OnboardingScreen(
             localCandidates = choices.shown
             selectedLocalId = choices.selectedId
         }
-        val found = net.discover { candidate ->
-            coordinator.rememberLocalHosts(listOf(candidate))
-            show(LocalClockChoices(localCandidates, selectedLocalId).finding(candidate, savedIds))
+        val found = try {
+            net.discover { candidate ->
+                coordinator.rememberLocalHosts(listOf(candidate), save = false)
+                show(LocalClockChoices(localCandidates, selectedLocalId).finding(candidate, savedIds))
+            }
+        } finally {
+            coordinator.saveLocalHosts()
         }
         show(LocalClockChoices(localCandidates, selectedLocalId).finished(found, savedIds))
         searchingWiFiClocks = false
