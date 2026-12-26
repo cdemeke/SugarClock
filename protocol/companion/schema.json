@@ -36,7 +36,8 @@
     "server_url",
     "weather_api_key",
     "libre_email",
-    "libre_password"
+    "libre_password",
+    "libre_patient_id"
   ],
   "fields": [
     {"key": "glucose_enabled", "type": "bool"},
@@ -48,6 +49,7 @@
     {"key": "dexcom_us", "type": "bool"},
     {"key": "libre_email", "type": "secret", "max_length": 63},
     {"key": "libre_password", "type": "secret", "max_length": 63},
+    {"key": "libre_patient_id", "type": "secret", "max_length": 63},
     {"key": "ambient_style", "type": "int", "min": 0, "max": 2},
     {"key": "ambient_use_glucose_colors", "type": "bool"},
     {"key": "glucose_only_when_low", "type": "bool"},

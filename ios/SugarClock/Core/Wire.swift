@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum ClockError: Error, LocalizedError, Equatable {
     case unavailable(String), malformed, oversized, busy, timeout, disconnected, rejected(String)
@@ -89,7 +90,22 @@ public struct Reassembly {
         let progress=progress ?? SchemaProgress()
         if progress.complete {return progress.fields}
         while progress.page<11 {
-            let response=try await request("schema.get",fields:["page":progress.page])
+            var args: [String:Any] = ["page":progress.page]
+            if progress.page == 0 { args["known"] = CompanionSpec.bleFingerprint }
+            var response = try await request("schema.get", fields: args)
+            // Ordinary pages (including future extensions) always take precedence.
+            if progress.page == 0, response["fields"] == nil, response["profile"] != nil {
+                guard response["state"] as? String == "applied" else { throw ClockError.malformed }
+                if response.count == 4, response["profile"] as? String == CompanionSpec.bleFingerprint,
+                   let fields = Self.verifiedSchema() {
+                    try Task.checkCancellation()
+                    progress.fields = fields
+                    progress.complete = true
+                    return fields
+                }
+                // Unrecognized compact response. Retry this read once without the opt-in.
+                response = try await request("schema.get", fields: ["page":0])
+            }
             guard let items=response["fields"] as? [[String:Any]],items.count<=16,
                   let more=response["more"] as? Bool,!more || !items.isEmpty else {throw ClockError.malformed}
             let combined=progress.fields+items
@@ -101,6 +117,15 @@ public struct Reassembly {
         }
         throw ClockError.oversized
     }
+
+    // Recompute over the actual descriptors so a stale or damaged bundle fails back to pages.
+    private static func verifiedSchema() -> [[String:Any]]? {
+        let fields = CompanionSpec.bleFields.map(LocalClockSchema.descriptor)
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) else { return nil }
+        let digest = SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return digest == CompanionSpec.bleFingerprint ? fields : nil
+    }
+
     public func request(_ operation: String, fields: [String:Any]=[:]) async throws -> [String:Any] {
         guard !busy else { throw ClockError.busy }
         guard nextID<UInt16.max else { transport.close();throw ClockError.disconnected }

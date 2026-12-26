@@ -100,6 +100,67 @@ final class WireTests:XCTestCase {
         let starts=try transport.writes.map {try Frame(data:$0)}.filter{$0.flags==0 && $0.offset==0}
         XCTAssertEqual(starts.count,1)
     }
+    @MainActor func testSchemaMatchUsesExactlyTheOrderedWireDescriptors() async throws {
+        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let spec = try JSONSerialization.jsonObject(with:Data(contentsOf:root.appendingPathComponent("protocol/companion/schema.json"))) as! [String:Any]
+        let radio = MockTransport()
+        let progress = SchemaProgress()
+        let reply: [String:Any] = ["v":1,"id":1,"state":"applied","profile":CompanionSpec.bleFingerprint]
+        try radio.response(reply)
+        radio.replies.removeLast() // Drop the last fragment at MTU 23.
+        do { _ = try await ClockClient(transport:radio).schema(progress:progress); XCTFail() }
+        catch { XCTAssertEqual(error as? ClockError, .disconnected) }
+
+        let retry = MockTransport()
+        try retry.response(reply)
+        let fields = try await ClockClient(transport:retry).schema(progress:progress)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject:fields, options:.sortedKeys),
+                       try JSONSerialization.data(withJSONObject:spec["fields"]!, options:.sortedKeys))
+        let packets = try retry.writes.map { try Frame(data:$0) }.filter { $0.flags == 0 }
+        let request = try JSONSerialization.jsonObject(with:Data(packets.flatMap(\.payload))) as! [String:Any]
+        XCTAssertEqual(request["known"] as? String, CompanionSpec.bleFingerprint)
+        XCTAssertEqual(request["page"] as? Int, 0)
+        let snapshot = try LocalSettingsSnapshot(settings:["libre_patient_id":"test","libre_patient_id_configured":true], fields:fields)
+        XCTAssertNil(try snapshot.settings()["libre_patient_id"])
+        XCTAssertEqual(try snapshot.settings()["libre_patient_id_configured"] as? Bool, true)
+        XCTAssertNil(snapshot.draft.text["libre_patient_id"])
+        XCTAssertTrue(LocalClockSchema.fields(supportedBy:["has_libre_patient_id":true]).isEmpty)
+        XCTAssertThrowsError(try LocalClockSchema.httpBody(forPatch:["libre_patient_id":"test"]))
+    }
+
+    @MainActor func testUnknownProfileRetriesOnceAndUsesFirmwarePages() async throws {
+        let radio = MockTransport()
+        radio.packetLimit = 180
+        var replies: [Data] = []
+        for (index, payload) in ([
+            ["profile":"unknown"],
+            ["fields":[["key":"future"]],"more":true,"profile":CompanionSpec.bleFingerprint],
+            ["fields":[["key":"last"]],"more":false]
+        ] as [[String:Any]]).enumerated() {
+            let envelope: [String:Any] = ["v":1,"id":index+1,"state":"applied"]
+            try radio.response(envelope.merging(payload) { _, new in new }, id:UInt16(index+1))
+            replies += radio.replies
+        }
+        radio.replies = replies
+        let fields = try await ClockClient(transport:radio).schema()
+        XCTAssertEqual(fields.compactMap { $0["key"] as? String }, ["future","last"])
+        let requests = try radio.writes.map { try Frame(data:$0) }.filter { $0.flags == 0 }
+            .map { try JSONSerialization.jsonObject(with:$0.payload) as! [String:Any] }
+        XCTAssertEqual(requests.compactMap { $0["page"] as? Int }, [0,0,1])
+        XCTAssertEqual(requests.compactMap { $0["known"] as? String }, [CompanionSpec.bleFingerprint])
+    }
+
+    @MainActor func testSchemaProfileRequiresAppliedAndNoError() async throws {
+        for state in ["queued","failed","applied"] {
+            let radio = MockTransport()
+            var reply: [String:Any] = ["v":1,"id":1,"state":state,"profile":CompanionSpec.bleFingerprint]
+            if state == "applied" { reply["error"] = "denied" }
+            try radio.response(reply)
+            do { _ = try await ClockClient(transport:radio).schema(); XCTFail() }
+            catch { XCTAssertEqual(error as? ClockError, state == "applied" ? .rejected("denied") : .malformed) }
+        }
+    }
+
     @MainActor func testInterruptedSchemaNeverReturnsPartialFieldsAndCanReload() async throws {
         let interrupted=MockTransport()
         try interrupted.response(["v":1,"id":1,"state":"applied","fields":[["key":"brightness"]],"more":true])

@@ -1,3 +1,4 @@
+import json
 import pathlib
 import subprocess
 import tempfile
@@ -35,6 +36,23 @@ class BLEHostTests(unittest.TestCase):
             subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',
                             '-Iinclude','-I'+tmp,'tests/test_ble_session.cpp','-o',exe],cwd=ROOT,check=True)
             subprocess.run([exe],cwd=ROOT,check=True)
+
+    def test_schema_match_and_ordered_wire_metadata(self):
+        library = ROOT / '.pio/libdeps/esp32dev/ArduinoJson/src'
+        if not library.exists():
+            self.skipTest('Run pio pkg install or pio run first for pinned ArduinoJson headers')
+        with tempfile.TemporaryDirectory() as tmp:
+            source = (ROOT / 'src/ble_manager.cpp').read_text()
+            start = source.index('if(!strcmp(op,"schema.get")')
+            end = source.index(' else if(!strcmp(op,"status.get"))', start)
+            (pathlib.Path(tmp) / 'ble_schema_match.inc').write_text(source[start:end])
+            exe = str(pathlib.Path(tmp) / 'ble-match')
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Iinclude',
+                            '-I' + tmp, '-I' + str(library), 'tests/test_ble_schema_match.cpp',
+                            'src/config_patch.cpp', 'src/libre_patient.cpp', '-o', exe], cwd=ROOT, check=True)
+            wire = json.loads(subprocess.check_output([exe], cwd=ROOT))
+            spec = json.loads((ROOT / 'protocol/companion/schema.json').read_text())
+            self.assertEqual(wire, spec['fields'])
 
     def test_protocol_and_configuration(self):
         library=ROOT/'.pio/libdeps/esp32dev/ArduinoJson/src'

@@ -49,6 +49,65 @@ class WireAndFixtureTests {
     }
 
     @Test
+    fun matchedSchemaUsesExactlyTheOrderedWireDescriptors() = runTest {
+        val expected = JsonCodec.decodeObject(File(repoRoot(), "protocol/companion/schema.json").readText())
+        val reply = mapOf("v" to 1, "id" to 1, "state" to "applied", "profile" to CompanionSpec.BLE_FINGERPRINT)
+        val progress = SchemaProgress()
+        val interrupted = MockClockTransport()
+        interrupted.enqueueResponse(reply)
+        interrupted.replies.removeLast() // Drop the last fragment at MTU 23.
+        assertThrowsSuspend<ClockError.Disconnected> { ClockClient(interrupted).schema(progress) }
+
+        val retry = MockClockTransport()
+        retry.enqueueResponse(reply)
+        val fields = ClockClient(retry).schema(progress)
+        assertEquals(expected["fields"], fields)
+        val packets = retry.writes.map(Frame::parse).filter { it.flags == 0 }
+        val request = JsonCodec.decodeObject(packets.flatMap { it.payload.toList() }.toByteArray().decodeToString())
+        assertEquals(CompanionSpec.BLE_FINGERPRINT, request["known"])
+        assertEquals(0, request["page"])
+        val snapshot = LocalSettingsSnapshot.create(
+            mapOf("libre_patient_id" to "test", "libre_patient_id_configured" to true), fields,
+        )
+        assertNull(snapshot.settings()["libre_patient_id"])
+        assertEquals(true, snapshot.settings()["libre_patient_id_configured"])
+        assertNull(snapshot.draft.text["libre_patient_id"])
+        assertTrue(LocalClockSchema.fieldsSupportedBy(mapOf("has_libre_patient_id" to true)).isEmpty())
+        assertThrows<ClockError.Rejected> { LocalClockSchema.httpBodyForPatch(mapOf("libre_patient_id" to "test")) }
+    }
+
+    @Test
+    fun unknownProfileRetriesOnceAndUsesFirmwarePages() = runTest {
+        val radio = MockClockTransport(packetLimit = 180)
+        listOf(
+            mapOf("profile" to "unknown"),
+            mapOf("fields" to listOf(mapOf("key" to "future")), "more" to true, "profile" to CompanionSpec.BLE_FINGERPRINT),
+            mapOf("fields" to listOf(mapOf("key" to "last")), "more" to false),
+        ).forEachIndexed { index, payload ->
+            val envelope = mapOf("v" to 1, "id" to index + 1, "state" to "applied")
+            radio.enqueueResponse(envelope + payload, id = index + 1)
+        }
+        assertEquals(listOf("future", "last"), ClockClient(radio).schema().map { it["key"] })
+        val requests = radio.writes.map(Frame::parse).filter { it.flags == 0 }
+            .map { JsonCodec.decodeObject(it.payload.decodeToString()) }
+        assertEquals(listOf(0, 0, 1), requests.map { it["page"] })
+        assertEquals(listOf(CompanionSpec.BLE_FINGERPRINT), requests.mapNotNull { it["known"] })
+    }
+
+    @Test
+    fun schemaProfileRequiresAppliedAndNoError() = runTest {
+        val reply = mapOf("v" to 1, "id" to 1, "profile" to CompanionSpec.BLE_FINGERPRINT)
+        for (state in listOf("queued", "failed")) {
+            val radio = MockClockTransport()
+            radio.enqueueResponse(reply + ("state" to state))
+            assertThrowsSuspend<ClockError.Malformed> { ClockClient(radio).schema() }
+        }
+        val radio = MockClockTransport()
+        radio.enqueueResponse(reply + mapOf("state" to "applied", "error" to "denied"))
+        assertThrowsSuspend<ClockError.Rejected> { ClockClient(radio).schema() }
+    }
+
+    @Test
     fun pairingSheetDoesNotEndForegroundSession() {
         for (phase in listOf(ForegroundSessionPhase.ACTIVE, ForegroundSessionPhase.INACTIVE)) {
             assertFalse(phase.mustDisconnect)

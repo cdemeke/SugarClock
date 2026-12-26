@@ -1,5 +1,6 @@
 #include "ble_manager.h"
 #include "ble_protocol.h"
+#include "ble_schema_fingerprint.h"
 #include "ble_discovery.h"
 #include "ble_memory_policy.h"
 #include "config_patch.h"
@@ -233,6 +234,9 @@ void execute(JsonDocument& in,JsonDocument& out) {
   for(auto cap:{"settings.patch","wifi.trial","wifi.enterprise.preserve","ota.signed_wifi","bonds.physical_reset","schema","network.pause","identify","alarm.test"}) a.add(cap);
  } else if(!strcmp(op,"settings.get")) {
   ConfigGuard guard;config_public(out["settings"].to<JsonObject>(),config_get());out["saved"]=config_is_durable();
+ } else if(!strcmp(op,"schema.get") && in["page"].is<int>() && in["page"].as<int>()==0 &&
+           in["known"]==BleSchemaFingerprint) {
+  out["profile"]=BleSchemaFingerprint;
  } else if(!strcmp(op,"schema.get")) {
   // Page to stay below the fixed message budget.
   JsonDocument all;config_schema(all.to<JsonArray>());int page=in["page"]|0;
