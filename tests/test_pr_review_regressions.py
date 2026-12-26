@@ -26,7 +26,7 @@ class ReviewRegressionTests(unittest.TestCase):
             parts.append('#define PUBLIC_STATUS ' + public)
             (pathlib.Path(tmp) / 'public_json.inc').write_text('\n'.join(parts))
             self.compile_run(tmp, 'test_public_json', [
-                '-O1', '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',
+                '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',
                 '-fno-omit-frame-pointer'])
 
     def test_actual_settings_application_for_all_persistence_outcomes(self):
