@@ -65,16 +65,26 @@ function fillCandidates(){
  const selected=stableSelection||checkedIds();
  candidateList.replaceChildren();
  candidateRows=eligible.map(device=>{
-  const label=fleet.element('label',null,'choice');label.dataset.search=`${device.friendly_name} ${device.installation_id}`.toLowerCase();
+  const label=fleet.element('label',null,'choice');
+  const search=`${device.friendly_name} ${device.installation_id}`.toLowerCase();
+  label.dataset.search=search;
   const checkbox=fleet.element('input');checkbox.type='checkbox';checkbox.value=device.installation_id;
   checkbox.checked=selected.has(device.installation_id);checkbox.addEventListener('change',updateCount);
   const text=fleet.element('span',device.friendly_name || device.installation_id.slice(0,8));text.append(fleet.element('small',device.friendly_name ? `${device.installation_id.slice(0,8)} · v${device.firmware_version} · ${device.connectivity}` : `v${device.firmware_version} · ${device.connectivity}`));label.append(checkbox,text);candidateList.append(label);
-  return {device,checkbox};
+  return {device,checkbox,label,search,hidden:false};
  });
  if(!eligible.length)candidateList.append(fleet.element('p',I18n.message('No eligible test clocks yet. Connect a clock running fleet-aware firmware.'),'hint'));
  filterCandidates();updateCount();
 }
-function filterCandidates(){const query=candidateSearch.value.trim().toLowerCase();candidateList.querySelectorAll('[data-search]').forEach(row=>row.hidden=!row.dataset.search.includes(query));}
+function filterCandidates(){
+ const query=candidateSearch.value.trim().toLowerCase();
+ for(const row of candidateRows||[]){
+  const hidden=!row.search.includes(query);
+  if(row.hidden===hidden)continue;
+  row.label.hidden=hidden;
+  row.hidden=hidden;
+ }
+}
 function fillReleases(){const previous=releaseSelect.value;releaseSelect.replaceChildren();const available=releases.filter(release=>kind.value==='candidate'||release.channel==='stable');releaseSelect.append(new Option(available.length?'Choose a release':'No matching releases — synchronize GitHub',''));for(const release of available){const option=new Option(`v${release.version} · ${release.channel}${release.metadata_complete===false?' · synchronize required':''}`,release.id);option.disabled=release.metadata_complete===false;releaseSelect.append(option);}if(available.some(release=>String(release.id)===previous))releaseSelect.value=previous;if(tbody){tbody.replaceChildren();if(!releases.length){const tr=fleet.element('tr');const td=fleet.element('td',I18n.message('No signed manifests imported. Synchronize GitHub to load releases.'),'empty');td.colSpan=4;tr.append(td);tbody.append(tr);}else{for(const release of releases){const tr=fleet.element('tr');const link=fleet.element('a',I18n.message('Signed manifest'));link.href=release.manifest_url;link.rel='noreferrer';const td=fleet.element('td');td.append(link);tr.append(fleet.element('td',release.version),fleet.element('td',release.channel),fleet.element('td',release.published_at),td);tbody.append(tr);}}}fillCandidates();}
 kind.addEventListener('change',()=>{
  const stable=kind.value==='stable';
