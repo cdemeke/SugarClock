@@ -84,6 +84,7 @@ struct {
 struct IPAddress { uint32_t value; explicit IPAddress(uint32_t address): value(address) {} };
 std::string lookedUp, connectedTo;
 unsigned long probeLimitMs = 0;
+uint32_t providerAddress = 0x04030201, connectedAddress = 0;
 using err_t = int;
 enum : err_t { ERR_OK = 0, ERR_MEM = -1, ERR_INPROGRESS = -5 };
 constexpr int LWIP_DNS_ADDRTYPE_IPV4 = 0;
@@ -103,7 +104,7 @@ err_t dns_gethostbyname_addrtype(const char* host, ip_addr_t* address,
         ++udp.lookups;
         ok = udp.failure != Failure::Lookup;
     }
-    const ip_addr_t answer{{0x04030201}};
+    const ip_addr_t answer{{strcmp(host, "pool.ntp.org") ? providerAddress : 0x04030201}};
     if (dnsCached && ok) {
         *address = answer;
         return ERR_OK;
@@ -125,13 +126,17 @@ bool memoryRunsOut = false;
 struct WiFiClientSecure {
     unsigned long handshake = 120; // The framework default outlasts the watchdog.
     void setInsecure() {}
-    void setTimeout(int) {}
+    void setTimeout(int seconds) {timeout = seconds;}
     void setHandshakeTimeout(unsigned long seconds) {handshake = seconds;}
-    bool connect(const char* host, int port, int timeout) {
+    unsigned long timeout = 30;
+    // connect() with only a hostname is deliberately missing: it blocks on another
+    // lookup, for up to 15 s, with the network lease held.
+    bool connect(IPAddress address, int port, const char* host, const char*, const char*, const char*) {
         assert(inWorker && leases == releases + 1);
-        assert(port == 443 && timeout + handshake * 1000 < 30000);
+        assert(port == 443 && (timeout + handshake) * 1000 < 30000);
+        connectedAddress = address.value;
         connectedTo = host;
-        probeLimitMs = timeout + handshake * 1000;
+        probeLimitMs = (timeout + handshake) * 1000;
         ++probes;
         if (memoryRunsOut) allocationFailed(16717, MALLOC_CAP_8BIT, "calloc");
         return dataOk;
@@ -698,7 +703,7 @@ void test_task_creation_failure() {
             netcheck_loop();
         }
         const uint32_t began = now = UINT32_MAX - 5000; // Back off across the rollover.
-        step_ready_ms = began;
+        step_ready_ms = data_address_ms = began;
         const unsigned before = taskAttempts, leasesBefore = leases;
         taskFails = true;
         for (; now - began < 180000; now += 10) {
@@ -730,10 +735,12 @@ void test_low_memory() {
         const uint32_t began = now;
         for (; now - began < 3600000; now += 100) {
             netcheck_loop();
-            assert(leases == releases && !worker);
+            assert(leases == releases && (!worker || taskStack == 0)); // Never the TLS worker.
+            if (worker) finish_worker();
         }
         // At 0, 1, 3, 7, 15, 30 and 45 minutes, rather than 60 Bluetooth pauses an hour.
-        assert(taskAttempts == before && leases == leasesBefore + 7);
+        // The last four first look up an address that has become too old to use.
+        assert(taskAttempts == before + 4 && leases == leasesBefore + 7);
         assert(netcheck_data() == NC_UNKNOWN && !netcheck_has_problem());
 
         // Reconnecting still gets a prompt lookup. Once memory returns, so does TLS.
@@ -906,6 +913,56 @@ void test_out_of_memory_is_not_a_network_failure() {
     assert(!netcheck_running() && netcheck_dns() == NC_OK && netcheck_data() == NC_OK);
 }
 
+void test_probe_uses_the_address_it_was_given() {
+    // The time server's address, looked up in an earlier run, must not be used.
+    providerAddress = 0x0a0b0c0d;
+    start_tls();
+    finish_worker();
+    assert(connectedAddress == 0x0a0b0c0d && connectedTo == "example.test"); // Still sent for TLS.
+    netcheck_loop();
+    run_pass();
+    netcheck_request();
+    providerAddress = 0x0a0b0c0e;
+    finish_probes();
+    assert(connectedAddress == 0x0a0b0c0e);
+
+    // A reading skips the TLS probe, then a failure resumes it after the time lookup.
+    start_lookup();
+    finish_worker();
+    netcheck_loop();
+    connectedAddress = 0;
+    responseWifiGeneration = wifi_connection_generation();
+    responseCode = 200;
+    ++generation;
+    netcheck_loop();
+    assert(worker && step == STEP_NTP);
+    finish_worker();
+    assert(lookedUp == "pool.ntp.org");
+    responseCode = -1;
+    ++generation;
+    netcheck_loop();
+    run_pass();
+    assert(connectedAddress == 0x0a0b0c0e);
+    finish_probes();
+
+    // Waiting for memory can outlast an address. It is looked up again before use.
+    start_lookup();
+    finish_worker();
+    netcheck_loop();
+    const auto healthy = heap;
+    heap.free = 1000;
+    const uint32_t began = now;
+    for (; now - began < 1000000; now += 100) {
+        netcheck_loop();
+        if (worker) finish_worker();
+    }
+    heap = healthy;
+    providerAddress = 0x0a0b0c0f;
+    for (; now - began < 1900000; now += 100) run_pass();
+    assert(connectedAddress == 0x0a0b0c0f && netcheck_data() == NC_OK && leases == releases);
+    providerAddress = 0x04030201;
+}
+
 void test_demo_mode_leaves_bluetooth_alone() {
     start_lookup();
     finish_worker();
@@ -935,5 +992,6 @@ int main() {
     test_glucose_goes_first();
     test_lookups_add_no_task();
     test_out_of_memory_is_not_a_network_failure();
+    test_probe_uses_the_address_it_was_given();
     test_demo_mode_leaves_bluetooth_alone();
 }

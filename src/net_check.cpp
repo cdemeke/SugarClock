@@ -20,8 +20,7 @@
 #define NTP_POLL_MS        20
 #define TLS_TIMEOUT_MS     6000
 #define TLS_HANDSHAKE_SEC  15
-// Longest time the TLS probe can hold the network lease, plus a margin. Its own
-// lookup is normally cached, since the DNS stage has just resolved the same host.
+// Longest time the TLS probe can hold the network lease, plus a margin.
 #define TLS_PROBE_MAX_MS   (TLS_TIMEOUT_MS + TLS_HANDSHAKE_SEC * 1000UL + 1000)
 // A run waits this long for a gap between glucose requests that fits the whole probe,
 // then as long again for one that fits a probe that gives up sooner. After that the
@@ -42,6 +41,8 @@
 #define SETTLE_MS          4000
 // Cheap enough to redo periodically; a school firewall can change under us.
 #define RERUN_INTERVAL_MS  (15UL * 60 * 1000)
+// Low memory can postpone the TLS probe for longer than an address stays good.
+#define ADDRESS_MAX_AGE_MS (5UL * 60 * 1000)
 
 enum Step {
     STEP_IDLE,
@@ -65,6 +66,10 @@ static NetCheckResult run_dns = NC_UNKNOWN, run_data = NC_UNKNOWN;
 static unsigned long last_run_ms = 0;
 static char summary[128] = "";
 static char data_host[96] = "";
+// The DNS stage's answer for data_host. Looking it up again inside the TLS probe
+// could hold the network lease for another 15 s.
+static uint32_t data_address = 0;
+static uint32_t data_address_ms = 0;
 static std::atomic<bool> configuration_changed{false};
 static unsigned long observed_fetch_generation = 0;
 static bool provider_response_ok = false;
@@ -189,13 +194,12 @@ static void begin_lookup(void*) {
 static std::atomic<uint32_t> failed_allocations{0};
 static void IRAM_ATTR allocation_failed(size_t, uint32_t, const char*) { ++failed_allocations; }
 
-static bool probe_data(const char* host, bool hurried) {
-    const int timeout_ms = hurried ? HURRIED_TIMEOUT_MS : TLS_TIMEOUT_MS;
+static bool probe_data(const char* host, uint32_t address, bool hurried) {
     WiFiClientSecure client;
     client.setInsecure();          // reachability only, not a trust decision
-    client.setTimeout(timeout_ms / 1000);
+    client.setTimeout((hurried ? HURRIED_TIMEOUT_MS : TLS_TIMEOUT_MS) / 1000);
     client.setHandshakeTimeout(hurried ? HURRIED_HANDSHAKE_SEC : TLS_HANDSHAKE_SEC);  // the default is 120 s
-    bool ok = client.connect(host, 443, timeout_ms);
+    bool ok = client.connect(IPAddress(address), 443, host, nullptr, nullptr, nullptr);
     client.stop();
     return ok;
 }
@@ -205,7 +209,7 @@ static unsigned usable_heap() { return heap_caps_get_free_size(MALLOC_CAP_8BIT);
 
 static void tls_worker(void*) {
     const uint32_t failures = failed_allocations;
-    probe.result = probe_data(probe.host, probe.hurried) ? NC_OK : failed_allocations == failures ? NC_FAIL : NC_UNKNOWN;
+    probe.result = probe_data(probe.host, probe.address, probe.hurried) ? NC_OK : failed_allocations == failures ? NC_FAIL : NC_UNKNOWN;
     Serial.printf("[NETCHK MEM] end usable=%u min=%u stack_unused=%u\n", usable_heap(),
                   unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
@@ -239,7 +243,8 @@ static NetCheckResult run_probe(Step wanted, const char* host) {
     if (probe_state == PROBE_DONE) {
         probe_state = PROBE_IDLE;
         if (probe.result == NC_UNKNOWN) return postpone_probe();
-        probe_backoff_ms = 0;
+        // Refreshing an old address says nothing about memory for TLS.
+        if (probe.step == STEP_DATA || run_dns == NC_UNKNOWN) probe_backoff_ms = 0;
         if (probe.run == current_run && probe.step == wanted) return probe.result;
     }
     const bool data = wanted == STEP_DATA;
@@ -256,8 +261,13 @@ static NetCheckResult run_probe(Step wanted, const char* host) {
             (waited < GLUCOSE_FIRST_MS || http_fetch_due_within(HURRIED_PROBE_MAX_MS))) {
             return NC_UNKNOWN;
         }
+        if (uint32_t(millis()) - data_address_ms > ADDRESS_MAX_AGE_MS) {
+            step = STEP_DNS;
+            return NC_UNKNOWN;
+        }
         if (!ble_acquire_network()) return NC_UNKNOWN;
         probe.hurried = due;
+        probe.address = data_address;
     }
     probe.step = wanted;
     probe.run = current_run;
@@ -440,6 +450,8 @@ void netcheck_loop() {
             if (result == NC_UNKNOWN) return;
             Serial.printf("[NETCHK] DNS %s -> %s\n", probe.host, result == NC_OK ? "ok" : "FAILED");
             res_dns = run_dns = result;
+            data_address = probe.address;
+            data_address_ms = millis();
             step = (res_dns == NC_OK) ? STEP_DATA : STEP_DONE;
             break;
         case STEP_DATA:
