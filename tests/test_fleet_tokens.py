@@ -236,6 +236,37 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 403, f"{method} {path}: {resp.text}")
             self.assertEqual(resp.get_json()["error"]["code"], "insufficient_scope")
 
+    def test_recent_devices_preserve_order_count_and_full_inventory(self):
+        _, secret = self._mint(["read"])
+        headers = self._bearer(secret)
+        path = "/admin/api/devices"
+        full = self.client.get(path, headers=headers).json
+        self.assertEqual(set(full), {"devices"})
+        # Both seeded clocks have the same last_seen.
+        self.assertEqual([row["id"] for row in full["devices"]], [1, 2])
+        page = self.client.get(path + "?recent_limit=1", headers=headers).json
+        self.assertEqual(page, {"devices": full["devices"][:1], "total_matching": 2})
+        filtered = self.client.get(path + "?channel=stable&recent_limit=1", headers=headers)
+        self.assertEqual(filtered.json, full)
+
+        with self.app.app_context():
+            get_db().execute("DELETE FROM devices")
+            get_db().commit()
+        empty = self.client.get(path + "?recent_limit=200", headers=headers)
+        self.assertEqual(empty.json, {"devices": [], "total_matching": 0})
+
+    def test_recent_devices_require_read_scope_and_valid_limit(self):
+        path = "/admin/api/devices?recent_limit="
+        self.assertEqual(self.client.get(path + "1").status_code, 401)
+        _, denied = self._mint(["releases:sync"])
+        self.assertEqual(self.client.get(path + "1", headers=self._bearer(denied)).status_code, 403)
+        _, secret = self._mint(["read"])
+        for limit in ("", "0", "-1", "201", "1.5", "bad"):
+            with self.subTest(limit=limit):
+                response = self.client.get(path + limit, headers=self._bearer(secret))
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json["error"]["code"], "invalid_limit")
+
     def test_candidate_scope_enforces_dev_clock_allowlist_and_blocks_stable(self):
         _rec, secret = self._mint(
             ["read", "rollouts:candidate"],

@@ -3,10 +3,12 @@
 import io
 import json
 import os
+from http.client import IncompleteRead
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -19,7 +21,7 @@ from fleet.client import (
     validate_token_format,
 )
 from fleet.demo import build_demo
-from fleet.mcp_server import FleetMCPServer, build_stage_summary, main as mcp_main
+from fleet.mcp_server import FleetMCPServer, _handle_list_devices, build_stage_summary, main as mcp_main
 from fleet.sugarfleet.db import get_db
 
 
@@ -67,6 +69,60 @@ class FleetClientSecurityTests(unittest.TestCase):
         with self.assertRaises(FleetClientError) as ctx:
             client.request("GET", "/not-an-api")
         self.assertNotIn(valid, str(ctx.exception))
+
+    def test_interrupted_device_page_does_not_retry_full_inventory(self):
+        client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
+        for failure in (TimeoutError(), ConnectionResetError(), IncompleteRead(b'{"devices":')):
+            with self.subTest(failure=failure), patch.object(client._opener, "open") as opener:
+                opener.return_value.__enter__.return_value.read.side_effect = failure
+                with self.assertRaisesRegex(FleetClientError, "request failed"):
+                    _handle_list_devices(client, {})
+                opener.assert_called_once()
+
+
+class FleetListDevicesTests(unittest.TestCase):
+    def setUp(self):
+        self.client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
+        request = patch.object(self.client, "request")
+        self.request = request.start()
+        self.addCleanup(request.stop)
+
+    def test_default_page_and_legacy_server(self):
+        devices = [{"id": i} for i in range(51)]
+        self.request.return_value = {"devices": devices[:50], "total_matching": 10000}
+        result = _handle_list_devices(self.client, {})
+        self.request.assert_called_once_with("GET", "/admin/api/devices", params={"recent_limit": "50"})
+        self.assertEqual((result["total_matching"], result["returned"]), (10000, 50))
+
+        self.request.return_value = {"devices": devices}
+        result = _handle_list_devices(self.client, {"limit": 1})
+        self.request.assert_called_with("GET", "/admin/api/devices", params={"recent_limit": "1"})
+        self.assertEqual((result["total_matching"], result["returned"]), (51, 1))
+        self.assertEqual([row["id"] for row in result["devices"]], [0])
+
+    def test_filters_apply_before_limit(self):
+        self.request.return_value = {
+            "devices": [{"id": 1}, {"id": 2, "friendly_name": "Desk"}, {"id": 3, "friendly_name": "desk"}]
+        }
+        for filters, total, first_id in (
+            ({"query": "DESK"}, 2, 2),
+            ({"state": "online"}, 3, 1),
+            ({"channel": "preview"}, 3, 1),
+        ):
+            with self.subTest(filters=filters):
+                result = _handle_list_devices(self.client, {**filters, "limit": 1})
+                self.request.assert_called_with(
+                    "GET", "/admin/api/devices",
+                    params={"state": filters.get("state", ""), "channel": filters.get("channel", "")},
+                )
+                self.assertEqual(result["total_matching"], total)
+                self.assertEqual([row["id"] for row in result["devices"]], [first_id])
+
+    def test_invalid_limits_do_not_request_inventory(self):
+        for limit in (True, "50", 0, -1, 201):
+            with self.subTest(limit=limit), self.assertRaises(FleetClientError):
+                _handle_list_devices(self.client, {"limit": limit})
+        self.request.assert_not_called()
 
 
 class FleetMCPServerEndToEndTests(unittest.TestCase):

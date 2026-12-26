@@ -187,6 +187,28 @@ def releases_page():
 @admin_required
 @scope_required("read")
 def api_devices():
+    # Only an unfiltered request can be limited before MCP's local search.
+    if set(request.args) == {"recent_limit"}:
+        limit = request.args.get("recent_limit", type=int)
+        if limit is None or not 1 <= limit <= 200:
+            raise ApiError("invalid_limit", "recent_limit must be between 1 and 200")
+        # Sort only IDs before fetching wide rows. Keep the count and page
+        # in one statement so a concurrent check-in can't change the snapshot.
+        rows = get_db().execute(
+            """
+            SELECT *, (SELECT COUNT(*) FROM devices) AS total_matching
+            FROM devices WHERE id IN (
+                SELECT id FROM devices ORDER BY last_seen DESC, id LIMIT ?
+            )
+            ORDER BY last_seen DESC, id
+            """,
+            (limit,),
+        ).fetchall()
+        return {
+            "devices": [_device_json(row) for row in rows],
+            "total_matching": rows[0]["total_matching"] if rows else 0,
+        }
+
     state = request.args.get("state")
     channel = request.args.get("channel")
     devices = [

@@ -412,7 +412,11 @@ def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str,
     channel = _optional_str(args, "channel")
     query = _optional_str(args, "query")
     limit = _optional_int(args, "limit", default=50, minimum=1, maximum=200)
-    data = client.list_devices(state=state, channel=channel)
+    filtered = bool(state or channel or query)
+    if filtered:
+        data = client.list_devices(state=state, channel=channel)
+    else:
+        data = client.list_recent_devices(limit)
     devices = data.get("devices", [])
     if query:
         needle = query.lower()
@@ -425,7 +429,8 @@ def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str,
         ]
     return {
         "observed_at": _utc_now_iso(),
-        "total_matching": len(devices),
+        # Older servers ignore recent_limit and return the full list.
+        "total_matching": len(devices) if filtered else data.get("total_matching", len(devices)),
         "returned": min(len(devices), limit),
         "devices": [_summarize_device(item) for item in devices[:limit]],
     }
