@@ -466,3 +466,150 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals("Bedroom", coordinator.state.value.settingsDraft.text["device_name"])
     }
 }
+
+class SavedWiFiReconnectTests {
+    private val fixture = generateSequence(java.io.File(".").absoluteFile) { it.parentFile }
+        .map { java.io.File(it, "protocol/fixtures/companion-status.json") }.first { it.isFile }.readText()
+    private val saved = SavedClock("ABCDEF123456", "p1", "Desk", "192.0.2.1")
+    private val mac = "56:34:12:EF:CD:AB"
+    private val other = "00:00:00:00:00:01"
+    private val debug = """{"mac":"$mac"}"""
+    private val hello = """{"firmware_version":"0.3.6","hardware":"test","device_name":"Desk","glucose":90}"""
+    private val config = """{"brightness":42,"configuration_saved":true}"""
+
+    private fun TestScope.model(http: LocalHTTP): ClockCoordinator {
+        val prefs = MemoryPreferencesStore()
+        prefs.putString("clocks.v1", JsonCodec.encodeSortedList(listOf(saved.toMap())))
+        return ClockCoordinator(StubConnectionTransport(), LocalClockNetwork(http, http, { emptyList() }),
+            preferences = prefs, scope = backgroundScope)
+    }
+
+    @Test fun reconnectUsesPostConfigReadingAndRebuildsFieldsOnEverySession() = runTest {
+        val replies = listOf(debug, hello, debug, config, fixture,
+            debug, hello, debug, """{"use_mmol":true}""", fixture.replace("112", "133")).iterator()
+        val http = StubLocalHTTP { req ->
+            assertEquals("GET", req.method)
+            LocalHttpResponse(200, replies.next().toByteArray())
+        }
+        val model = model(http)
+        for ((key, glucose) in listOf("brightness" to 112, "use_mmol" to 133)) {
+            model.connect(saved.peripheral)
+            val state = model.state.value
+            assertTrue(state.sessionReady)
+            assertEquals(glucose, state.status["glucose"])
+            assertEquals(false, state.status["configuration_saved"])
+            assertEquals("test", state.hello["hardware"])
+            assertEquals(listOf(key), state.fields.map { it["key"] })
+            assertEquals(setOf(key), state.settings.keys)
+            model.stopReconnecting()
+        }
+        val route = listOf("debug", "status", "debug", "config", "full")
+        assertEquals(route + route, http.requests.map {
+            if (it.headers["X-SugarClock-Status"] == "1") "full" else it.url.substringAfterLast('/')
+        })
+    }
+
+    @Test fun lateReconnectCannotPublishAfterBackgroundOrSelection() = runTest {
+        for (switchClock in listOf(false, true)) {
+            val second = debug.replace(mac, other)
+            val replies = listOf(debug, hello, debug, config, fixture,
+                second, hello, second, """{"use_mmol":true}""", second, fixture.replace(mac, other), second).iterator()
+            val waiting = CompletableDeferred<Unit>()
+            val http = StubLocalHTTP {
+                val reply = replies.next()
+                if (reply == fixture) {
+                    waiting.complete(Unit)
+                    runCatching { kotlinx.coroutines.awaitCancellation() } // Deliver late success anyway.
+                }
+                LocalHttpResponse(200, reply.toByteArray())
+            }
+            val model = model(http)
+            val job = launch { model.connect(saved.peripheral) }
+            waiting.await()
+            assertNull(model.state.value.lastSettingsRefreshMs)
+            assertFalse(model.state.value.sessionReady)
+            if (switchClock) {
+                val next = SavedClock("010000000000", "p2", "Other", "192.0.2.2")
+                model.applyPreviewState { it.copy(clocks = it.clocks + next) }
+                model.connect(next.peripheral)
+                assertEquals(next.id, model.state.value.selected?.id)
+                assertEquals(true, model.state.value.settings["use_mmol"])
+                assertTrue(model.state.value.sessionReady)
+            } else {
+                model.suspend()
+                assertNull(model.state.value.lastStatusRefreshMs)
+            }
+            job.join()
+            assertNull(model.state.value.settings["brightness"])
+            model.suspend()
+        }
+    }
+
+    private suspend fun rejects(replies: List<String>, expected: ClockError, calls: Int = replies.size) {
+        val responses = replies.iterator()
+        val http = StubLocalHTTP { LocalHttpResponse(200, responses.next().toByteArray()) }
+        try {
+            LocalNetworkClockClient(saved.host!!, http, saved.id).reconnect("0.3.6") {
+                assertTrue("Published before verification", http.requests.size >= 3 && calls > 3)
+            }
+            fail("Accepted invalid reconnect")
+        } catch (error: ClockError) {
+            assertEquals(expected, error)
+        }
+        assertEquals(calls, http.requests.size)
+    }
+
+    @Test fun rejectsChangedIdentityVersionAndPartialTransfers() = runTest {
+        for (partialAt in 0..1) {
+            var index = 0
+            val http = StubLocalHTTP {
+                val code = if (index == partialAt) 206 else 200
+                LocalHttpResponse(code, listOf(config, fixture)[index++].toByteArray())
+            }
+            try {
+                LocalNetworkClockClient(saved.host!!, http, saved.id).reconnect("0.3.6") { fail("Published partial settings") }
+                fail("Accepted HTTP 206")
+            } catch (error: ClockError) {
+                assertEquals(ClockError.Disconnected, error)
+            }
+            assertEquals(partialAt + 1, index)
+        }
+        rejects(listOf(config, fixture.replace(mac, other)), ClockError.Disconnected)
+        rejects(listOf(config, fixture.replace("0.3.6", "0.3.7")), ClockError.Disconnected)
+        rejects(listOf(config, fixture.take(60)), ClockError.Malformed)
+        rejects(listOf(config, """{"companion":null}"""), ClockError.Malformed)
+        for (bad in listOf(config.dropLast(1), "{}", config + "{}")) rejects(listOf(bad), ClockError.Malformed)
+    }
+
+    @Test fun missingCompanionKeepsLegacyChecksAndRejectsTransientSwap() = runTest {
+        val replies = listOf(config, hello, debug, "{}", debug, """{"configuration_saved":false}""", debug,
+            "{}", debug, "{}", debug, debug)
+        val responses = replies.iterator()
+        val http = StubLocalHTTP { LocalHttpResponse(200, responses.next().toByteArray()) }
+        var settingsSaved: Boolean? = null
+        val read = LocalNetworkClockClient(saved.host!!, http, saved.id).reconnect("0.3.6") {
+            assertEquals(3, http.requests.size)
+            settingsSaved = it.saved
+        }
+        assertEquals(true, settingsSaved)
+        assertEquals(false, read.status["configuration_saved"])
+        assertEquals(listOf("config", "status", "debug", "wifi/status", "debug", "config", "debug",
+            "ota/status", "debug", "test/glucose/result", "debug", "debug"),
+            http.requests.map { it.url.substringAfter("/api/") })
+        val old = replies.toMutableList().apply {
+            this[0] = """{"brightness":35}"""
+            this[1] = """{"firmware_version":"0.2.18"}"""
+            this[5] = this[0]
+        }.iterator()
+        val legacyHttp = StubLocalHTTP { LocalHttpResponse(200, old.next().toByteArray()) }
+        val legacy = LocalNetworkClockClient(saved.host!!, legacyHttp, saved.id).reconnect("0.2.18") {
+            assertFalse(it.durabilityReported)
+            assertFalse(it.saved)
+        }
+        assertEquals(false, legacy.status["configuration_saved"])
+        for (index in listOf(2, 4, 11)) {
+            val swapped = replies.toMutableList().apply { this[index] = debug.replace(mac, other) }
+            rejects(swapped, ClockError.Disconnected, if (index == 2) 3 else replies.size)
+        }
+    }
+}

@@ -245,6 +245,7 @@ class LocalNetworkClockClient(
     private var nextId = 1
     private var lastConfig: Map<String, Any?>? = null
     private var expectedIdentity: String? = expecting
+    private var identityRejected = false
 
     override suspend fun request(operation: String, fields: Map<String, Any?>): Map<String, Any?> {
         val id = nextId
@@ -386,15 +387,43 @@ class LocalNetworkClockClient(
         return greeting
     }
 
-    private data class SettingsRead(
+    internal data class SettingsRead(
         val values: Map<String, Any?>,
         val saved: Boolean,
         val durabilityReported: Boolean,
     )
 
+    internal data class ReconnectRead(
+        val status: Map<String, Any?>,
+        val fields: List<Map<String, Any?>>,
+    )
+
+    // The greeting has already pinned the host. Keep config private until the
+    // very next read verifies it (in-band MAC, or debug on legacy firmware).
+    // Derive both outputs from this response, never a previous lastConfig.
+    internal suspend fun reconnect(firmware: String, onSettings: (SettingsRead) -> Unit): ReconnectRead {
+        if (expectedIdentity == null || identityRejected) throw ClockError.Disconnected
+        val (code, config) = send("GET", "/api/config", strictJson = true)
+        if (code != 200) throw ClockError.Disconnected
+        val fields = LocalClockSchema.fieldsSupportedBy(config)
+        if (fields.isEmpty()) throw ClockError.Malformed
+        val current = status(expectedFirmware = firmware) {
+            coroutineContext.ensureActive()
+            onSettings(settings(config))
+        }
+        coroutineContext.ensureActive()
+        // Legacy diagnostics tolerate missing endpoints, never a different MAC.
+        if (identityRejected) throw ClockError.Disconnected
+        return ReconnectRead(current, fields)
+    }
+
     private suspend fun settings(): SettingsRead {
         val config = get("/api/config")
         lastConfig = config
+        return settings(config)
+    }
+
+    private fun settings(config: Map<String, Any?>): SettingsRead {
         val durabilityReported = config.containsKey("configuration_saved")
         return SettingsRead(
             values = LocalClockSchema.settingsFromHttp(config),
@@ -403,15 +432,26 @@ class LocalNetworkClockClient(
         )
     }
 
-    private suspend fun status(): Map<String, Any?> {
+    private suspend fun status(
+        expectedFirmware: String? = null,
+        verified: suspend () -> Unit = {},
+    ): Map<String, Any?> {
         val (code, clock) = send("GET", "/api/status", companionStatus = true)
         if (code != 200) throw ClockError.Disconnected
-        if ("companion" in clock) return companionStatus(clock)
+        val version = clock["firmware_version"] as? String
+        if (expectedFirmware != null && version != null && version != expectedFirmware) throw ClockError.Disconnected
+        if ("companion" in clock) {
+            val current = companionStatus(clock)
+            verified()
+            return current
+        }
 
         // Old firmware ignored the header. Finish the verified GET without
         // repeating it, and keep the final check after all optional reads.
         verifyIdentity()
-        if ((clock["firmware_version"] as? String).isNullOrEmpty()) throw ClockError.Malformed
+        if (version.isNullOrEmpty()) throw ClockError.Malformed
+        // Release verified settings before waiting on optional legacy diagnostics.
+        verified()
         val wifi = runCatching { get("/api/wifi/status") }.getOrDefault(emptyMap())
         val config = runCatching { get("/api/config") }.getOrDefault(emptyMap())
         val ota = runCatching { get("/api/ota/status") }.getOrDefault(emptyMap())
@@ -546,6 +586,7 @@ class LocalNetworkClockClient(
         val identity = mac?.let { LocalClockIdentity.identityFromMAC(it) }
         if (identity == null || (expectedIdentity != null && expectedIdentity != identity)) {
             lastConfig = null
+            identityRejected = true
             throw ClockError.Disconnected
         }
         expectedIdentity = identity
@@ -557,6 +598,7 @@ class LocalNetworkClockClient(
         path: String,
         body: Map<String, Any?>? = null,
         companionStatus: Boolean = false,
+        strictJson: Boolean = companionStatus,
     ): Pair<Int, Map<String, Any?>> {
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
@@ -581,8 +623,8 @@ class LocalNetworkClockClient(
             throw ClockError.Disconnected
         }
         coroutineContext.ensureActive()
-        if (response.body.isEmpty() && !companionStatus) return response.statusCode to emptyMap()
-        val parsed = if (companionStatus) JsonCodec.decodeSingleObjectOrNull(response.body)
+        if (response.body.isEmpty() && !strictJson) return response.statusCode to emptyMap()
+        val parsed = if (strictJson) JsonCodec.decodeSingleObjectOrNull(response.body)
             else JsonCodec.decodeObjectOrNull(response.body.toString(Charsets.UTF_8))
         if (parsed == null) {
             if (response.statusCode in 200..299) throw ClockError.Malformed
