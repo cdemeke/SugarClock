@@ -140,15 +140,43 @@ def index():
     return redirect(url_for("admin.overview_page"))
 
 
+# String.trim() includes the byte order mark and excludes e.g. U+0085, unlike str.strip().
+_SEARCH_WHITESPACE = (
+    "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
 @bp.get("/devices")
 @admin_required
 def device_list_page():
     connection = get_db()
+    location = request.args.get("location")
+    if location:
+        # Match the overview's grouping and the search field's trim/toLowerCase.
+        # SQLite's built-in lower() only handles ASCII.
+        connection.create_function(
+            "location_key", 3,
+            lambda city, region, code: location_summary(city, region, code).lower(),
+        )
+        with connection:
+            # Keep the heading and the filtered rows on the same read snapshot.
+            connection.execute("BEGIN")
+            total = connection.execute("SELECT count(*) FROM devices").fetchone()[0]
+            rows = connection.execute(
+                """SELECT * FROM devices
+                   WHERE location_key(detected_city, detected_region, detected_country_code) = ?
+                   ORDER BY last_seen DESC""",
+                (location.strip(_SEARCH_WHITESPACE).lower(),),
+            )
+            devices = [_device_json(row) for row in rows]
+        return render_template("devices.html", devices=devices, total=total)
+
     devices = [
         _device_json(row)
         for row in connection.execute("SELECT * FROM devices ORDER BY last_seen DESC")
     ]
-    return render_template("devices.html", devices=devices)
+    return render_template("devices.html", devices=devices, total=len(devices))
 
 
 @bp.get("/devices/<int:device_id>")

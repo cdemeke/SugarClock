@@ -1,9 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Devices · SugarClock Fleet{% endblock %}
 {% block content %}
-<div class="heading"><div><h1><span data-i18n="Devices">Devices</span></h1><p>{{ devices|length }} <span data-i18n="registered installations · New clocks connect automatically">registered installations · New clocks connect automatically</span></p></div><a class="button" href="{{ url_for('admin.releases_page') }}"><span data-i18n="Deploy a release">Deploy a release</span></a></div>
+<div class="heading"><div><h1><span data-i18n="Devices">Devices</span></h1><p><span id="device-count">{{ total }}</span> <span data-i18n="registered installations · New clocks connect automatically">registered installations · New clocks connect automatically</span></p></div><a class="button" href="{{ url_for('admin.releases_page') }}"><span data-i18n="Deploy a release">Deploy a release</span></a></div>
 <label><span data-i18n="Find a clock">Find a clock</span><input type="search" id="device-search" placeholder="Nickname, installation ID, version, or location" data-i18n-placeholder="Nickname, installation ID, version, or location"></label>
 <p class="hint"><span data-i18n="Find the installation ID in a clock’s local settings, then open its row to give it a nickname.">Find the installation ID in a clock’s local settings, then open its row to give it a nickname.</span></p>
+{% if devices|length < total %}
+<div role="status">
+  <span id="loading-clocks" hidden data-i18n="Loading clocks…">Loading clocks…</span>
+  <button id="retry-clocks" class="secondary" hidden type="button">⚠ <span data-i18n="Refresh results">Refresh results</span></button>
+</div>
+{% endif %}
 <div class="card table-wrap">
   <table id="devices-table">
     <thead><tr><th><span data-i18n="Clock">Clock</span></th><th><span data-i18n="Approximate location">Approximate location</span></th><th><span data-i18n="Status">Status</span></th><th><span data-i18n="Firmware">Firmware</span></th><th><span data-i18n="Updates">Updates</span></th><th><span data-i18n="Last seen">Last seen</span></th></tr></thead>
@@ -17,42 +23,90 @@
         <td>{{ 'Fleet controlled' if device.rollout_capable else 'Legacy updater' }}{% if device.last_ota_result %}<small>{{ device.last_ota_result }}</small>{% endif %}</td>
         <td data-time="{{ device.last_seen }}"></td>
       </tr>
-    {% else %}<tr><td colspan="6" class="empty"><span data-i18n="No clocks have connected yet. Install SugarClock and connect it to Wi-Fi to get started.">No clocks have connected yet. Install SugarClock and connect it to Wi-Fi to get started.</span></td></tr>{% endfor %}
+    {% endfor %}
+    {% if not total %}
+      <tr><td colspan="6" class="empty"><span data-i18n="No clocks have connected yet. Install SugarClock and connect it to Wi-Fi to get started.">No clocks have connected yet. Install SugarClock and connect it to Wi-Fi to get started.</span></td></tr>
+    {% endif %}
     </tbody>
   </table>
 </div>
-<p class="hint"><span data-i18n="Counts represent installations, not unique people. An erased clock can acquire a new installation ID.">Counts represent installations, not unique people. An erased clock can acquire a new installation ID.</span></p>
+<p class="hint" id="devices-footer"><span data-i18n="Counts represent installations, not unique people. An erased clock can acquire a new installation ID.">Counts represent installations, not unique people. An erased clock can acquire a new installation ID.</span></p>
 {% endblock %}
 {% block scripts %}<script>
 const deviceSearch = document.getElementById('device-search');
-// The server renders a fixed set of rows. Only this filter changes their visibility.
-const devices = [];
-const deviceBody = document.getElementById('devices-table').tBodies[0];
-for (let row = deviceBody.firstElementChild; row; row = row.nextElementSibling) {
-  const search = row.getAttribute('data-search');
-  if (search !== null) devices.push({row, search, hidden: row.hidden});
+const table = document.getElementById('devices-table');
+function indexDevices(body) {
+  const devices = [];
+  for (let row = body.firstElementChild; row; row = row.nextElementSibling) {
+    const search = row.getAttribute('data-search');
+    if (search !== null) devices.push({row, search, hidden: row.hidden});
+  }
+  return devices;
 }
+let devices = indexDevices(table.tBodies[0]);
 
-function filterDevices(exactLocation = null) {
-  const query = (exactLocation || deviceSearch.value).trim().toLowerCase();
+function filterDevices() {
+  const query = deviceSearch.value.trim().toLowerCase();
   for (const device of devices) {
-    const hidden = exactLocation
-      ? device.row.dataset.location.toLowerCase() !== query
-      : !device.search.includes(query);
+    const hidden = !device.search.includes(query);
     if (device.hidden !== hidden) {
       device.row.hidden = hidden;
       device.hidden = hidden;
     }
   }
 }
-deviceSearch.addEventListener('input', () => filterDevices());
+deviceSearch.addEventListener('input', filterDevices);
 
-// Only the initial overview location link is exact. Edits always use free text.
+// Flask handles the initial exact location. Every edit is free text.
 const params = new URLSearchParams(location.search);
 const initialLocation = params.get('location');
-const initialQuery = initialLocation || params.get('q');
-if (initialQuery) {
-  deviceSearch.value = initialQuery;
-  filterDevices(initialLocation);
+deviceSearch.value = initialLocation || params.get('q') || '';
+if (!initialLocation && deviceSearch.value) filterDevices();
+
+{% if devices|length < total %}
+// On the first edit, load the ordinary Devices page as an inert document.
+// Adopt only its server-escaped table body, keeping the input and focus intact.
+const loading = document.getElementById('loading-clocks');
+const retry = document.getElementById('retry-clocks');
+function loadAllDevices() {
+  if (!loading.hidden) return;
+  loading.hidden = false;
+  retry.hidden = true;
+  const url = new URL({{ url_for('admin.device_list_page')|tojson }}, location.href);
+  const request = new XMLHttpRequest();
+  request.open('GET', url);
+  request.responseType = 'document';
+  request.timeout = 30000;
+  request.onloadend = async () => {
+    const page = request.response;
+    const body = page?.getElementById('devices-table')?.tBodies?.[0];
+    const count = page?.getElementById('device-count');
+    // A login redirect or interrupted response must never replace the current rows.
+    if (request.status !== 200 || request.responseURL !== url.href ||
+        !body || !count || !page.getElementById('devices-footer')) {
+      loading.hidden = true;
+      retry.hidden = false;
+      return;
+    }
+    // Yield during date formatting on large fleets. Keep filtering the current
+    // rows until the replacement is ready, then apply the latest input once.
+    let formatted = 0;
+    for (const cell of body.querySelectorAll('[data-time]')) {
+      cell.textContent = fleet.date(cell.dataset.time);
+      if (++formatted % 250 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const empty = body.querySelector('.empty [data-i18n]');
+    if (empty) empty.textContent = I18n.t(empty.dataset.i18n);
+    deviceSearch.removeEventListener('input', loadAllDevices);
+    devices = indexDevices(body);
+    filterDevices();
+    table.tBodies[0].replaceWith(body);
+    document.getElementById('device-count').textContent = count.textContent;
+    loading.hidden = true;
+  };
+  request.send();
 }
+deviceSearch.addEventListener('input', loadAllDevices);
+retry.addEventListener('click', loadAllDevices);
+{% endif %}
 </script>{% endblock %}

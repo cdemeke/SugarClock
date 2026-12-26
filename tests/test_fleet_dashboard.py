@@ -83,6 +83,34 @@ class FleetDashboardTests(unittest.TestCase):
         self.assertIn('data-location="London, GB"', response.text)
         self.assertIn('data-location="Toronto, CA"', response.text)
 
+    def test_location_links_render_only_exact_rows_in_order_and_keep_the_total(self):
+        with self.app.app_context():
+            connection = get_db()
+            connection.executemany(
+                """UPDATE devices SET detected_city=?, detected_region=?,
+                   detected_country_code=?, last_seen=? WHERE id=?""",
+                [('Portland', 'Oregon', 'US', 2, 1), ('Portland', 'Maine', 'US', 1, 2),
+                 ('Portland', 'or', 'US', 3, 3), ('', '', '', 4, 4),
+                 ('São Paulo', 'São Paulo', 'BR', 5, 5)],
+            )
+            connection.commit()
+
+        for location, ids in [
+            ('  portland, OR, us ', [3, 1]), ('Portland, ME, US', [2]),
+            ('\ufeffSÃO PAULO, br\u2002', [5]), ('unknown', [4]), ('Portland', []),
+            ('\x85Portland, ME, US', []),
+            ('   ', []), ("' OR 1=1 --", []),
+        ]:
+            with self.subTest(location=location):
+                page = self.get('/admin/devices', query_string={'location': location, 'q': 'Boston'}).text
+                self.assertIn('id="device-count">24</span>', page)
+                self.assertNotIn('No clocks have connected yet.', page)
+                self.assertEqual([int(i) for i in re.findall(r'href="/admin/devices/(\d+)"', page)], ids)
+        for params in ({}, {'q': 'Boston'}, {'location': '', 'q': 'Boston'}):
+            page = self.get('/admin/devices', query_string=params).text
+            self.assertEqual(page.count('<tr data-search='), 24)
+            self.assertNotIn('loadAllDevices', page)
+
     def test_breakdowns_use_checkin_windows_and_exclude_disabled_and_unseen_clocks(self):
         now = 2_000_000_000
         with self.app.app_context():
