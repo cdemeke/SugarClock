@@ -29,9 +29,13 @@ print(f"[PRE-BUILD] Authoritative SugarClock Version: {version_str}")
 # Generate flash-embedded web assets
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 from generate_web_assets import generate_web_assets
-generate_web_assets()
+embedded = generate_web_assets()
 
 if RUNNING_IN_PIO:
+    if {"buildfs", "uploadfs", "uploadfsota"}.intersection(COMMAND_LINE_TARGETS):
+        from installer_files import stage_filesystem
+        stage_filesystem(env, embedded)
+
     fleet_url = os.environ.get("SUGARCLOCK_FLEET_BASE_URL", "https://fleet.sugarclock.com").rstrip("/")
     allow_insecure = os.environ.get("SUGARCLOCK_FLEET_ALLOW_INSECURE", "0") == "1"
     if fleet_url.startswith("http://") and not allow_insecure:

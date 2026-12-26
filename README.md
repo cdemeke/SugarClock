@@ -108,7 +108,9 @@ For browser-based installation (Chrome or Edge on any computer), see the **[Setu
 <details>
 <summary><strong>Advanced: Build from source (all platforms)</strong></summary>
 
-If you'd rather build and flash manually (or you're on Windows/Linux):
+Use these commands for a **fresh install**. The filesystem upload replaces
+existing files, including certificates. For a configured clock, follow the
+[upgrade guide](docs/BLE_MIGRATION.md).
 
 ```bash
 pip install -r requirements-build.txt
@@ -116,7 +118,7 @@ git clone https://github.com/cdemeke/SugarClock.git
 cd SugarClock
 pio run && pio run --target buildfs      # build firmware + filesystem
 pio run --target upload                   # flash firmware
-pio run --target uploadfs                 # flash filesystem
+pio run --target uploadfs                 # initialize LittleFS for a new clock
 ```
 
 Then set your WiFi credentials in `src/config_manager.cpp`, rebuild, and re-flash. Use `pio device monitor` to find the device IP, then open `http://<device-ip>/` to configure your glucose source.

@@ -9,6 +9,14 @@ DATA_WWW_DIR = os.path.join(ROOT_DIR, "data", "www")
 INCLUDE_DIR = os.path.join(ROOT_DIR, "include")
 SRC_DIR = os.path.join(ROOT_DIR, "src")
 
+# Reject incomplete checkouts before overwriting the generated firmware UI.
+REQUIRED_ASSETS = (
+    "index.html", "device.html", "display.html", "debug.html", "notify.html",
+    "style.css", "i18n.css", "i18n.js", "companions.js", "glucose-format.js",
+    "help.js", "live-display.js", "matrix-display.js", "logo.png",
+    "configuration-icon.png", "dashboard-icon.png", "diagnostics-icon.png",
+)
+
 MIME_MAP = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -38,10 +46,7 @@ def encode_asset(data):
     return (compressed, "gzip") if len(compressed) < len(data) else (data, None)
 
 def generate_web_assets():
-    if not os.path.exists(DATA_WWW_DIR):
-        print(f"Warning: {DATA_WWW_DIR} does not exist.")
-        return
-
+    originals = {}
     assets = []
     # Translation catalogs are served by sugarclock.com, not embedded here.
     sources = [(DATA_WWW_DIR, "/")]
@@ -58,6 +63,7 @@ def generate_web_assets():
 
                 with open(full_path, "rb") as fp:
                     raw_data = fp.read()
+                originals["www" + rel_path] = raw_data
 
                 # mtime=0 makes identical source assets produce byte-identical
                 # firmware. SHA-256 is also used for the cache tag so MD5 is not
@@ -75,6 +81,10 @@ def generate_web_assets():
                     "encoding": encoding,
                     "etag": etag
                 })
+
+    missing = [name for name in REQUIRED_ASSETS if not originals.get("www/" + name)]
+    if missing:
+        raise RuntimeError(f"Missing or empty embedded web assets: {', '.join(missing)}")
 
     # Generate header
     header_content = """#ifndef WEB_ASSETS_H
@@ -168,6 +178,7 @@ const WebAsset* get_web_asset_at(size_t index) {
             fp.write(src_content)
 
     print(f"Generated web assets from {len(assets)} files in {DATA_WWW_DIR}")
+    return originals
 
 if __name__ == "__main__":
     generate_web_assets()
