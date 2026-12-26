@@ -810,7 +810,7 @@ void test_glucose_goes_first() {
     finish_worker();
     netcheck_loop();
     // Due but unable to start, as when Libre waits for network time. The diagnosis
-    // is not put off forever, and the network comes back within 8 s, not 21 s.
+    // is not put off forever, and the network comes back within 11 s, not 21 s.
     glucoseDue = true;
     dueWindow = 0;
     unsigned before = leases;
@@ -822,7 +822,7 @@ void test_glucose_goes_first() {
     netcheck_loop();
     assert(worker && leases == before + 1);
     finish_worker();
-    assert(probeLimitMs == 8000);
+    assert(probeLimitMs == 11000);
 
     // Frequent polling leaves gaps too short for a full probe. After a minute the
     // short one uses such a gap, but never starts just before a scheduled request.
@@ -830,15 +830,15 @@ void test_glucose_goes_first() {
     finish_worker();
     netcheck_loop();
     glucoseDue = true;
-    glucoseDueIn = 8000;
+    glucoseDueIn = 11000;
     before = leases;
     for (; now - step_ready_ms < 90000; now += 100) netcheck_loop();
     assert(!worker && leases == before);
-    glucoseDueIn = 10000;
+    glucoseDueIn = 13000;
     netcheck_loop();
     assert(worker && leases == before + 1);
     finish_worker();
-    assert(probeLimitMs == 8000);
+    assert(probeLimitMs == 11000);
     glucoseDueIn = 0;
 
     start_lookup();
