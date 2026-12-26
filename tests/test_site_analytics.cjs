@@ -281,5 +281,177 @@ test('preserves queued pageview and early click across navigation before SDK loa
     ['$pageview', 'faq'],
   ]);
   assert.equal(faq.events[1][1].location, 'navigation');
-  assert.equal(store.size, 0);
+  assert.equal(store.has('sugarclock.analytics.queue'), false);
+});
+
+// A page with a controllable referrer, URL, visibility, clock and SDK.
+function visit({ pathname = '/', search = '', hash = '', referrer = '', userAgent = '', touchPoints = 0,
+  serial = true, store = new Map(), visibility = 'visible', loadSdk = true, clock = { now: 1000 } } = {}) {
+  const events = [], sent = [], scripts = [], listeners = {}, winListeners = {}, removed = [], timers = new Map();
+  let options, nextTimer = 1;
+  const sessionStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  };
+  const document = {
+    referrer, visibilityState: visibility, readyState: 'interactive', head: { appendChild: s => scripts.push(s) },
+    createElement: () => ({}), addEventListener: (e, cb) => { listeners[e] = cb; }, querySelectorAll: () => [],
+  };
+  const sdk = {
+    capture: (e, p, o) => { events.push([e, p]); sent.push(o); },
+    unregister: key => removed.push(key),
+    unregister_for_session: key => removed.push('session:' + key),
+  };
+  const window = {
+    SUGARCLOCK_ANALYTICS: { token: 'phc_test', enabledHosts: ['sugarclock.com', 'www.sugarclock.com'], assetHost: 'https://us-assets.i.posthog.com', apiHost: 'https://us.i.posthog.com' },
+    location: { hostname: 'sugarclock.com', pathname, search, hash }, isSecureContext: true, sessionStorage,
+    addEventListener: (e, cb) => { winListeners[e] = cb; },
+    setTimeout: (cb, ms) => { const id = nextTimer++; timers.set(id, { cb, ms }); return id; },
+    clearTimeout: id => timers.delete(id),
+    posthog: { init: (token, opts) => { options = opts; opts.loaded(sdk); } },
+  };
+  const navigator = { userAgent, maxTouchPoints: touchPoints };
+  if (serial) navigator.serial = {};
+  vm.runInNewContext(source, { window, document, location: window.location, navigator, URL, Date: class extends Date {
+    static now() { return clock.now; }
+  } });
+  const load = () => { winListeners.load(); [...timers].filter(([, t]) => t.ms === 0).forEach(([id, t]) => { timers.delete(id); t.cb(); }); scripts[0].onload(); };
+  if (loadSdk) load();
+  return {
+    events, sent, removed, listeners, winListeners, store, load, clock, options: () => options,
+    pendingTicks: () => [...timers.values()].filter(t => t.ms === 1000).length,
+    wait(seconds) {
+      for (let i = 0; i < seconds; i++) {
+        const due = [...timers].filter(([, t]) => t.ms === 1000);
+        due.forEach(([id, t]) => { timers.delete(id); t.cb(); });
+      }
+    },
+    setVisibility(state) { document.visibilityState = state; listeners.visibilitychange(); },
+    handoff: detail => listeners['sugarclock:handoff']({ detail }),
+    named: name => events.filter(e => e[0] === name).map(e => e[1]),
+  };
+}
+
+test('classifies the entry source into fixed labels without keeping the referrer', () => {
+  for (const [referrer, expected] of [
+    ['', 'direct'],
+    ['https://www.google.com/', 'google'], ['https://google.co.uk/search?q=sentinel', 'google'],
+    ['android-app://com.google.android.googlequicksearchbox/', 'google'],
+    ['https://www.bing.com/', 'bing'], ['https://duckduckgo.com/', 'duckduckgo'],
+    ['https://uk.search.yahoo.com/', 'yahoo'], ['https://old.reddit.com/r/sentinel', 'reddit'],
+    ['https://l.facebook.com/', 'facebook'], ['https://t.co/sentinel', 'x'],
+    ['https://m.youtube.com/', 'youtube'], ['https://news.ycombinator.com/', 'hacker_news'],
+    ['https://github.com/sentinel', 'github'],
+    ['https://mail.google.com/', 'other'], ['https://google.com.sentinel.example/', 'other'],
+    ['https://notreddit.com/', 'other'], ['https://sentinel.example/private?q=1', 'other'],
+    ['not a url sentinel', 'unknown'],
+  ]) {
+    const page = visit({ referrer });
+    assert.equal(page.events[0][1].entry_source, expected, referrer);
+    assert.doesNotMatch(JSON.stringify([page.events, [...page.store]]), /sentinel/, referrer);
+  }
+});
+
+test('internal navigation keeps the source and a new external entry replaces it', () => {
+  const store = new Map();
+  visit({ store, referrer: 'https://www.reddit.com/' });
+  const faq = visit({ store, pathname: '/faq.html', referrer: 'https://sugarclock.com/' });
+  assert.equal(faq.events[0][1].entry_source, 'reddit');
+  const guide = visit({ store, referrer: 'https://www.sugarclock.com/faq.html' });
+  assert.equal(guide.events[0][1].entry_source, 'reddit');
+  assert.equal(visit({ store, referrer: 'https://www.bing.com/' }).events[0][1].entry_source, 'bing');
+  assert.equal(visit({ referrer: 'https://sugarclock.com/' }).events[0][1].entry_source, 'unknown');
+  store.set('sugarclock.analytics.entry', 'sentinel');
+  assert.equal(visit({ store, referrer: 'https://sugarclock.com/' }).events[0][1].entry_source, 'unknown');
+});
+
+test('events queued before the SDK loads keep their own time and entry source', () => {
+  const store = new Map(), clock = { now: 5000 };
+  const home = visit({ store, clock, loadSdk: false, referrer: 'https://www.google.com/' });
+  home.winListeners.pagehide();
+  clock.now = 9000;
+  const faq = visit({ store, clock, loadSdk: false, pathname: '/faq.html', referrer: 'https://sugarclock.com/' });
+  clock.now = 12000;
+  faq.load();
+  assert.deepEqual(faq.events.map(e => [e[0], e[1].page, e[1].entry_source]), [
+    ['$pageview', 'home', 'google'], ['$pageview', 'faq', 'google'],
+  ]);
+  assert.deepEqual(faq.sent.map(o => o.timestamp.getTime()), [5000, 9000]);
+  faq.handoff({ method: 'copy', outcome: 'success', route: 'mobile' });
+  assert.equal(faq.sent[2], undefined);
+});
+
+test('counts visible time at three fixed milestones only', () => {
+  const page = visit();
+  page.wait(9);
+  assert.equal(page.named('page_engaged').length, 0);
+  page.wait(1);
+  assert.deepEqual(page.named('page_engaged').map(p => p.engaged_seconds), [10]);
+  page.wait(600);
+  assert.deepEqual(page.named('page_engaged').map(p => p.engaged_seconds), [10, 30, 60]);
+  assert.equal(page.pendingTicks(), 0);
+});
+
+test('hidden time does not count as engagement', () => {
+  const page = visit({ visibility: 'hidden' });
+  assert.equal(page.pendingTicks(), 0);
+  page.wait(60);
+  page.setVisibility('visible');
+  page.setVisibility('visible');
+  assert.equal(page.pendingTicks(), 1);
+  page.wait(6);
+  page.setVisibility('hidden');
+  assert.equal(page.pendingTicks(), 0);
+  page.wait(60);
+  assert.equal(page.named('page_engaged').length, 0);
+  page.setVisibility('visible');
+  page.wait(4);
+  assert.deepEqual(page.named('page_engaged').map(p => p.engaged_seconds), [10]);
+});
+
+test('records setup handoff only for allowlisted values', () => {
+  const page = visit();
+  const valid = { method: 'share', outcome: 'cancelled', route: 'mobile' };
+  page.handoff({ ...valid, url: 'sentinel', text: 'sentinel' });
+  for (const detail of [
+    undefined, null, {}, 'sentinel',
+    { ...valid, method: 'sentinel' }, { ...valid, outcome: 'sentinel' }, { ...valid, route: 'sentinel' },
+    { ...valid, method: 'toString' }, { method: 'copy', outcome: 'success' },
+  ]) page.handoff(detail);
+  const tracked = page.named('setup_handoff');
+  assert.equal(tracked.length, 1);
+  assert.deepEqual([tracked[0].method, tracked[0].outcome, tracked[0].route], ['share', 'cancelled', 'mobile']);
+  assert.doesNotMatch(JSON.stringify(page.events), /sentinel/);
+});
+
+test('marks only a shared setup link opened on a computer', () => {
+  const link = { search: '?from=setup-share', hash: '#install' };
+  const marker = options => visit({ ...link, ...options }).events[0][1].handoff_source;
+  assert.equal(marker({}), 'setup_share');
+  assert.equal(marker({ pathname: '/de/' }), 'setup_share');
+  assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (Macintosh) Safari' }), 'setup_share');
+  assert.equal(marker({ search: '?x=sentinel&from=setup-share' }), 'setup_share');
+  assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (iPhone)' }), undefined);
+  assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (Macintosh)', touchPoints: 5 }), undefined);
+  assert.equal(marker({ hash: '' }), undefined);
+  assert.equal(marker({ search: '?from=setup-share-sentinel' }), undefined);
+  assert.equal(marker({ search: '?from=sentinel' }), undefined);
+  assert.equal(marker({ pathname: '/faq.html' }), undefined);
+});
+
+test('removes campaign, search and referrer data from payloads and SDK storage', () => {
+  const page = visit();
+  assert.deepEqual([...new Set(page.removed)], ['$client_session_props', 'session:ph_keyword', 'session:$search_engine']);
+  const count = page.removed.length;
+  page.handoff({ method: 'copy', outcome: 'success', route: 'web_serial' });
+  assert.equal(page.removed.length, count + 3);
+  const event = { properties: {
+    utm_source: 'sentinel', $session_entry_utm_campaign: 'sentinel', $initial_gclid: 'sentinel', fbclid: 'sentinel',
+    ph_keyword: 'sentinel', $referring_domain: 'sentinel.example', $session_entry_referring_domain: 'sentinel.example',
+    $referrer: 'https://sentinel.example/private', $session_entry_referrer: 'https://sentinel.example/',
+    entry_source: 'google', section: 'install',
+  } };
+  page.options().before_send(event);
+  assert.deepEqual(Object.keys(event.properties), ['entry_source', 'section']);
 });

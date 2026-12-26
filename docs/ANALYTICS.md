@@ -1,6 +1,6 @@
 # Marketing site analytics
 
-The public homepage and FAQ use PostHog. Device dashboards and credentials are outside this integration. Mixpanel has been removed; historical Mixpanel data is not migrated.
+The public marketing pages (homepage and its translations, FAQ, app, TestFlight and guides) use PostHog. Device dashboards and credentials are outside this integration. Mixpanel has been removed; historical Mixpanel data is not migrated.
 
 ## Activate
 
@@ -8,11 +8,19 @@ Edit `js/analytics-config.js` with the **public project token** (`phc_…`) from
 
 US Cloud uses `https://us.i.posthog.com` and asset host `https://us-assets.i.posthog.com`. EU Cloud uses `https://eu.i.posthog.com` and `https://eu-assets.i.posthog.com`. For self-hosting, configure both ingestion and SDK asset hosts. Production hosts are explicitly allowed; add a preview hostname locally only when testing with a separate test project.
 
-Configuration follows [PostHog's JavaScript SDK documentation](https://posthog.com/docs/libraries/js/config). We disable autocapture, replay, profiles, surveys, exception capture, heatmaps, and performance capture. Anonymous IDs persist in localStorage. SDK URL/referrer properties (including initial and session-entry keys in `properties`, `$set`, and `$set_once`, including nested person maps) have query strings/fragments stripped before sending, and campaign/referrer persistence is disabled. No input values, FAQ text, device identifiers, glucose readings, or credentials are explicitly collected.
+Configuration follows [PostHog's JavaScript SDK documentation](https://posthog.com/docs/libraries/js/config). We disable autocapture, replay, profiles, surveys, exception capture, heatmaps, and performance capture. Anonymous IDs persist in localStorage. Campaign/referrer persistence is disabled. No input values, FAQ text, device identifiers, glucose readings, credentials, or Fleet data are collected.
+
+Before sending, `analytics.js` sanitizes `properties`, `$set`, and `$set_once` (including nested person maps):
+
+- URL properties lose their query string and fragment.
+- Referrer URLs from other sites are removed entirely.
+- Referring domains, search keywords, `utm_*` tags and ad click IDs are removed.
+
+The SDK still stores the full referrer, landing URL and search keyword in browser storage despite those settings, so the script removes them after SDK load and after each capture (`unregister` / `unregister_for_session`). This depends on SDK internal key names; recheck it if attribution values reappear in storage.
 
 ## Event contract (schema_version = 2)
 
-Every event includes `page`, `web_serial_supported`, and `secure_context`, plus PostHog's standard browser/session metadata. The bounded `page` labels distinguish guide visits from homepage traffic:
+Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure_context`, plus PostHog's standard browser/session metadata. The bounded `page` labels distinguish guide visits from homepage traffic:
 
 | Path | `page` |
 | --- | --- |
@@ -29,11 +37,13 @@ Every event includes `page`, `web_serial_supported`, and `secure_context`, plus 
 
 | Event | Meaning / additional properties |
 | --- | --- |
-| `$pageview` | Once per page load; replaces Mixpanel `page_viewed` |
+| `$pageview` | Once per page load; replaces Mixpanel `page_viewed`. Optional `handoff_source=setup_share` (below) |
 | `section_viewed` | First intersection of 15% of features/why/process/install per page load; `section` (plus bounded `install_route` on `install`) |
 | `install_cta_clicked` | Link to install section; `location` |
 | `firmware_install_clicked` | Browser install button click; `method=web` |
-| `setup_link_copied` | Click to copy the setup URL; `location` |
+| `setup_link_copied` | Legacy: click on the copy button, whatever the result; `location`. Kept until that markup is removed |
+| `setup_handoff` | Result of copying or sharing the setup link; `method`, `outcome`, `route` |
+| `page_engaged` | Page was visible for `engaged_seconds` = 10, 30 or 60 in total; at most once each per page load |
 | `purchase_link_clicked` | Hardware vendor link; `vendor` |
 | `demo_video_requested` | Demo thumbnail click; `video_id`; replaces `youtube_video_played` |
 | `guide_link_clicked` | Connection guide link; `location`, optional `target` |
@@ -46,6 +56,42 @@ Every event includes `page`, `web_serial_supported`, and `secure_context`, plus 
 
 A browser installer click is **not a flash start or success**. The former `firmware_flash_started` event overstated intent. ESP Web Tools v10 does not expose a documented install lifecycle on its install button; this integration does not inspect its private dialog internals. Download and video events similarly measure requests, not completion. Navigation is never delayed; events during SDK loading are buffered (up to 100), but very early exits, blockers, or network failures may lose events. Deferred loading also means a click before the analytics script executes is not captured; the queue only covers interactions after the listener attaches. This is an accepted tradeoff for nonblocking page parsing.
 
+Clicks are intent, not completion. `setup_handoff` reports what the browser told the page: `success` means the clipboard write or share sheet resolved, not that the link was received or opened on a computer; `fallback` means a manual option was shown; `cancelled` and `error` mean it did not complete.
+
+### Entry source
+
+`entry_source` is one of `google`, `bing`, `duckduckgo`, `yahoo`, `ecosia`, `brave`, `baidu`, `yandex`, `reddit`, `facebook`, `instagram`, `x`, `youtube`, `linkedin`, `tiktok`, `hacker_news`, `github`, `other`, `direct`, or `unknown`. It comes from the referrer's hostname and only this label is kept (in `sessionStorage`), so internal navigation in the same tab inherits it. A new external or empty referrer replaces it.
+
+Limits:
+
+- `direct` means no referrer: typed URLs, bookmarks, and also many apps, email clients, and sites that suppress referrers.
+- `unknown` is an unreadable referrer, or internal navigation with no stored label (for example a `noopener` new tab or blocked storage).
+- Only the listed hosts are recognised; everything else is `other`. A host label does not distinguish ads from organic results.
+- PostHog's built-in Referrer, Channel and UTM reports are not meaningful here; use `entry_source`.
+
+### Shared setup link
+
+A computer pageview of a homepage at `?from=setup-share#install` gets `handoff_source=setup_share`. No other query parameter is read. It undercounts: the recipient may strip the parameter, and it cannot be tied to the phone visit that shared it.
+
+### Engagement and visit length
+
+`capture_pageleave` stays off, so before `page_engaged` a one-page visit with no clicks had no measured duration. PostHog derives session duration from event timestamps and by default counts a one-pageview session under 10 seconds as a bounce. Visible time of 10 seconds or more now registers, so **bounce rate and visit duration change at release even if visitor behaviour does not**. Do not compare across that date.
+
+Time is counted in one-second ticks only while the tab is visible. It does not show that someone was reading, and background throttling or an early exit can lose it. Durations stop at the last event, so they are lower bounds.
+
+Events buffered before the SDK loads keep their original time.
+
+The installer section reports handoff results with a DOM event. `analytics.js` records it only when all three values are on the list, and ignores any other detail:
+
+```js
+document.dispatchEvent(new CustomEvent("sugarclock:handoff", {
+  detail: { method: "copy", outcome: "success", route: "mobile" },
+}));
+// method: copy | share
+// outcome: success | fallback | cancelled | error
+// route: mobile | web_serial | unsupported_desktop
+```
+
 Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method`. The demo event reads the same `data-video-id` used for playback. Other attributes and DOM text are not collected. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
 
 ## Suggested PostHog insights
@@ -54,10 +100,19 @@ Add `data-track-event` to clickable markup and optional `data-track-location`, `
 - Separate funnel for `installer_download_clicked`, since it measures a different installation route.
 - CTA clicks by location; purchase clicks by vendor; popular FAQ answers by question_id.
 - Browser install intent / unique homepage visitors. Do not label this an installation success rate.
+- Short visits: unique sessions with `page_engaged` (10s) / sessions with `$pageview`, broken down by `entry_source`, `page` and device type.
+- Mobile handoff: `setup_handoff` by `outcome` and `method`; compare with `$pageview` where `handoff_source=setup_share` as a trend, not a per-person funnel.
+
+## Evaluate the change
+
+1. Note the release date. Events without `entry_source` are from before it.
+2. Wait at least two full weeks and check there are enough sessions per source to compare.
+3. Compare the 10s engagement share by `entry_source`, `page` and device type. A low share for one source suggests a mismatched audience; low everywhere on one page or device suggests a page or load problem.
+4. Check `section_viewed` for install and `install_cta_clicked` among engaged sessions.
 
 ## Validate before merging
 
-Run `node --test tests/test_site_analytics.cjs` from the repository root; the dedicated `site` CI job also runs this suite with Node 22. Both analytics scripts are deferred in document order, keeping configuration in one shared file without blocking parsing. Configure a test project and allow a local hostname, serve `docs` with `python3 -m http.server --directory docs 8000`, then check PostHog live events while opening the homepage, FAQ, guide hub and each guide, clicking each CTA, opening/closing FAQs, and scrolling through sections. Expect one pageview per load with the matching `page` label and one section event per observed section per load. Verify nested icon clicks and keyboard activation. Block the SDK request and confirm navigation, video, FAQs, and the installer remain usable. Restore production config before committing.
+Run `node --test tests/test_site_analytics.cjs` from the repository root; the dedicated `site` CI job also runs this suite with Node 22. Both analytics scripts are deferred in document order, keeping configuration in one shared file without blocking parsing. Configure a test project and allow a local hostname, serve `docs` with `python3 -m http.server --directory docs 8000`, then check PostHog live events while opening the homepage, FAQ, guide hub and each guide, clicking each CTA, opening/closing FAQs, and scrolling through sections. Expect one pageview per load with the matching `page` label, one section event per observed section per load, and `page_engaged` at 10, 30 and 60 visible seconds (none while the tab is hidden). After the SDK loads, `localStorage` and `sessionStorage` should not contain the referrer, search keyword or landing query. Verify nested icon clicks and keyboard activation. Block the SDK request and confirm navigation, video, FAQs, and the installer remain usable. Restore production config before committing.
 
 The project token and US region have been configured. Live browser ingestion still needs verification before merging. Existing anonymous Mixpanel IDs are not transferred, so visitor counts restart at migration.
 
@@ -65,4 +120,4 @@ The project token and US region have been configured. Live browser ingestion sti
 
 SDK source review confirms that `capture` can attach top-level `$set_once` before `before_send`. In the reviewed SDK, automatic initial/session person properties are skipped when person processing is disabled; sanitization nevertheless covers these maps defensively. Regression tests include `$session_entry_url`, `$initial_current_url`, and session referrers in all supported maps. This source review and synthetic payload coverage do not replace a live ingestion check.
 
-Before merging, use a synthetic landing URL such as `?privacy_probe=test-only&utm_source=probe-only#test-only` in the browser test above. Inspect the actual event in PostHog's event debugger, including `$set_once` and initial/session URL fields, and confirm that no query or fragment sentinel reaches any URL property. Also inspect all event/person property maps for `utm` keys, including `utm_source`, `$utm_source`, `$initial_utm_source`, and `$session_entry_utm_source`, and record whether any appear. The URL sanitizer does not remove standalone campaign properties; preventing SDK campaign persistence relies on `save_campaign_params: false`, which must be checked against the actual SDK payload. Do not put real sensitive data in the test URL.
+Before merging, use a synthetic landing URL such as `?privacy_probe=test-only&utm_source=probe-only#test-only` in the browser test above. Inspect the actual event in PostHog's event debugger, including `$set_once` and initial/session URL fields, and confirm that no query or fragment sentinel reaches any URL property. Also confirm that no property map contains a `utm` key, `ph_keyword`, or a referring domain. Do not put real sensitive data in the test URL.
