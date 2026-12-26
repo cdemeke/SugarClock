@@ -51,7 +51,11 @@ int main() {
     weather_set_paused(true);weather_loop();
     assert(weather_has_data() && weather_get_reading().temp==70);
     assert(weather_last_force_ok() && weather_force_generation()==1 && !weather_force_pending());
-    weather_set_paused(false);taskFails=true;assert(weather_force_fetch());weather_loop();
+    // A force inside the minimum interval survives a pause and runs on resume.
+    weather_set_paused(false);assert(weather_force_fetch());
+    weather_set_paused(true);weather_loop();
+    assert(weather_force_pending() && !fetch_running && !lease);
+    weather_set_paused(false);taskFails=true;weather_loop();
     assert(!fetch_running && !lease && !weather_force_pending());
     assert(!weather_last_force_ok() && weather_force_generation()==2);
     assert(weather_snapshot().http_code==-1000);
@@ -60,8 +64,23 @@ int main() {
     pendingWorker(nullptr);weather_loop();
     assert(weather_force_generation()==3 && !weather_last_force_ok());
     assert(weather_snapshot().http_code==503 && releases==acquisitions);
-    // Regular polling uses the same worker and lease, even with no queued test.
-    cfg.weather_enabled=true;now+=300001;weather_loop();
+    // Start a regular poll just before unsigned millis() wraps.
+    cfg.weather_enabled=true;fetchOK=true;now=~0UL-1000;weather_loop();
+    assert(fetch_running && !weather_force_pending() && lease);
+    pendingWorker(nullptr);
+    assert(weather_get_last_http_code()==503);
+    now+=299999;weather_loop();
+    assert(weather_get_last_http_code()==200 && !fetch_running && !lease);
+    ++now;weather_loop();
+    assert(fetch_running && lease);
+    pendingWorker(nullptr);weather_loop();
+
+    // Re-read the current interval at five minutes and on every eligible pass.
+    cfg.weather_poll_min=15;now+=300000;weather_loop();
+    assert(!fetch_running);
+    cfg.weather_poll_min=5;online=false;weather_loop();
+    assert(!fetch_running && !lease);
+    online=true;weather_loop();
     assert(fetch_running && !weather_force_pending() && lease);
     pendingWorker(nullptr);weather_loop();
     assert(!lease && weather_force_generation()==3);
