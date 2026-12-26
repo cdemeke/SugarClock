@@ -313,6 +313,7 @@ class ClockCoordinator(
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
     private var healthJob: Job? = null
+    private var suspendedAtMs: Long? = null
 
     init {
         updateTransportMeta()
@@ -727,15 +728,34 @@ class ClockCoordinator(
     }
 
     fun resume() {
+        val now = nowMs()
+        val away = suspendedAtMs
+        val due = _state.value.lastStatusRefreshMs?.takeIf {
+            away != null && now - maxOf(away, it) >= HEALTH_INTERVAL_MS
+        }
+        suspendedAtMs = null
         foreground = true
         automaticReconnect = true
         transport.refreshRadioState()
         _state.update { it.copy(foreground = true) }
-        startReconnect()
+        if (healthJob == null) scheduleHealthChecks()
+        startReconnect(dueStatus = due)
+    }
+
+    private fun scheduleHealthChecks(resumed: ClockClient? = null) {
         healthJob?.cancel()
+        val previous = _state.value.lastStatusRefreshMs
         healthJob = scope.launch {
+            // Give controls first use of the verified session. This replaces the
+            // first heartbeat, so a slow read cannot overlap the next one.
+            if (resumed != null) {
+                delay(250L)
+                if (client === resumed && transport.connected && transport.packetLimit >= Frame.MAX_PACKET &&
+                    _state.value.lastStatusRefreshMs == previous && upgradeCheck == null
+                ) checkConnection()
+            }
             while (isActive) {
-                delay(20_000L)
+                delay(HEALTH_INTERVAL_MS)
                 if (!foreground) return@launch
                 checkConnection()
             }
@@ -743,6 +763,7 @@ class ClockCoordinator(
     }
 
     fun suspend() {
+        suspendedAtMs = nowMs()
         foreground = false
         automaticReconnect = false
         healthJob?.cancel()
@@ -751,16 +772,17 @@ class ClockCoordinator(
         _state.update { it.copy(foreground = false, connectionState = "Not connected") }
     }
 
-    private fun startReconnect() {
+    private fun startReconnect(dueStatus: Long? = null) {
         val s = _state.value
         val selected = s.selected ?: return
         if (!foreground || !automaticReconnect || updateMonitor != null || s.busy ||
             reconnectJob != null || s.sessionReady || !canAttemptConnectionInternal()
         ) return
-        launchConnection(selected.peripheral)
+        launchConnection(selected.peripheral, dueStatus)
     }
 
-    private fun launchConnection(id: String) {
+    private fun launchConnection(id: String, dueStatus: Long? = null) {
+        val previousBoot = dueStatus?.let { SchemaIdentity.fromHello(_state.value.hello) }
         val addingNewClock = _state.value.clocks.none { it.peripheral == id }
         _state.update {
             it.copy(
@@ -798,6 +820,14 @@ class ClockCoordinator(
                             )
                         }
                         preferLocalNetwork()
+                        // Small packets can make a status read monopolize a newly usable link.
+                        val verified = _state.value
+                        if (dueStatus != null && dueStatus == verified.lastStatusRefreshMs &&
+                            previousBoot != null && previousBoot == SchemaIdentity.fromHello(verified.hello) &&
+                            verified.activeLink == ClockLink.Bluetooth && transport.packetLimit >= Frame.MAX_PACKET
+                        ) {
+                            (client as? ClockClient)?.let { scheduleHealthChecks(it) }
+                        }
                         return@launch
                     } catch (e: CancellationException) {
                         closeLink()
@@ -1241,6 +1271,9 @@ class ClockCoordinator(
         _state.update { it.copy(busy = true, checkingConnection = true) }
         try {
             refreshStatus()
+        } catch (_: ClockError.Busy) {
+            // Direct controls such as Identify can own the client without state.busy.
+            return
         } catch (_: Exception) {
             client = null
             closeLink()
@@ -1322,6 +1355,7 @@ class ClockCoordinator(
         val activeClient = client ?: throw ClockError.Disconnected
         val loadedStatus = activeClient.request("status.get")["status"].asStringMapOrNull() ?: emptyMap()
         coroutineContext.ensureActive()
+        if (client !== activeClient) throw ClockError.Disconnected
         _state.update { it.copy(status = loadedStatus, lastStatusRefreshMs = nowMs()) }
     }
 
@@ -1873,6 +1907,8 @@ class ClockCoordinator(
     }
 
     companion object {
+        private const val HEALTH_INTERVAL_MS = 20_000L
+
         fun canRetryConnection(error: Throwable): Boolean =
             error is ClockError.Disconnected || error is ClockError.Timeout
 
