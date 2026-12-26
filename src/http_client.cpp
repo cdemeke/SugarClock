@@ -534,26 +534,38 @@ void http_configuration_changed() {
 }
 void http_loop() {
     if(fetch_running) return;
-    const bool complete=fetch_complete.exchange(false);
+    bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
-    if(configuration_changed.exchange(false)) {http_init();}
-    else if(complete && config_snapshot().glucose_enabled) {publish_result();++fetch_generation;}
+    if(configuration_changed.exchange(false)) {http_init();complete=false;}
+    if(!complete && http_paused) return;
+
+    // Keep credential readiness and the source passed to the worker in sync.
+    bool enabled, has_server;
+    int source, poll_seconds;
+    {
+        ConfigGuard guard;
+        const auto& cfg=config_get();
+        enabled=cfg.glucose_enabled;
+        source=cfg.data_source;
+        poll_seconds=max(15,cfg.poll_interval_sec);
+        has_server=enabled && config_has_server();
+    }
+    if(complete && enabled) {publish_result();++fetch_generation;}
     if(http_paused) return;
-    AppConfig cfg=config_snapshot();
-    polling_source=cfg.data_source;
-    if(!cfg.glucose_enabled) {force_requested=false;return;}
+    polling_source=source;
+    if(!enabled) {force_requested=false;return;}
     bool force=force_requested.exchange(false);
-    if(cfg.data_source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
-    if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
-    unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
-    if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
+    if(source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
+    if(!wifi_is_connected() || !has_server) {if(force) force_requested=true;return;}
+    unsigned long interval_ms=poll_seconds*1000UL;
+    if(!force && (source==1 ? !dexcom_schedule.ready(millis()) :
        last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
-    dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
+    dexcom_fallback_seconds=uint32_t(poll_seconds);
     last_poll_ms=millis();fetch_running=true;
     fetch_wifi_generation=wifi_connection_generation();
-    if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(cfg.data_source)),1,nullptr)!=pdPASS) {
-        if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60);
+    if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(source)),1,nullptr)!=pdPASS) {
+        if(source==1) dexcom_schedule.complete(millis(),0,0,false,60);
         ble_release_network();fetch_running=false;last_response_code=-1000;++failure_count;publish_result();
     }
 }

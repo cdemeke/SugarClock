@@ -19,7 +19,12 @@ int polling_source=0;
 scnet::DexcomSchedule dexcom_schedule;
 unsigned long millis() {return 1000;}
 struct AppConfig {bool glucose_enabled=true;int data_source=0,poll_interval_sec=60;} cfg;
-AppConfig config_snapshot() {return cfg;}
+bool configLocked=false;
+struct ConfigGuard {
+    ConfigGuard() {assert(!configLocked);configLocked=true;}
+    ~ConfigGuard() {configLocked=false;}
+};
+AppConfig& config_get() {assert(configLocked);return cfg;}
 bool wifi_is_connected() {return false;}
 bool config_has_server() {return true;}
 bool ble_acquire_network() {return false;}

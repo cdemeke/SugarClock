@@ -5,20 +5,32 @@
 #include "fleet_policy.h"
 using std::max;
 uint32_t now=100000;
-uint32_t millis() {return now;}
-struct Config {int data_source=1,poll_interval_sec=60;bool glucose_enabled=true;} config;
+bool configLocked=false;
+uint32_t millis() {assert(!configLocked);return now;}
+struct Config {
+ int data_source=1,poll_interval_sec=60;
+ bool glucose_enabled=true;
+ Config()=default;
+ Config(const Config&)=delete;
+ Config& operator=(const Config&)=delete;
+} config;
 using AppConfig=Config;
+struct ConfigGuard {
+ ConfigGuard() {assert(!configLocked);configLocked=true;}
+ ~ConfigGuard() {configLocked=false;}
+};
+Config& config_get() {assert(configLocked);return config;}
+bool server=true;
+bool config_has_server() {assert(configLocked);return server;}
 uint32_t dexcom_fallback_seconds=60;
 uint32_t wifi_generation=10,fetch_wifi_generation=0;
-uint32_t wifi_connection_generation() {return wifi_generation;}
+uint32_t wifi_connection_generation() {assert(!configLocked);return wifi_generation;}
 int polling_source=0;
 bool glucoseExpected=false;
 bool http_dexcom_due_within(uint32_t) {return glucoseExpected;}
-Config config_snapshot() {return config;}
-bool online=true,server=true,pausedWindow=false,trustedTime=true,otaBusy=false;
+bool online=true,pausedWindow=false,trustedTime=true,otaBusy=false;
 bool lease=false,failTask=false;
-bool wifi_is_connected() {return online;}
-bool config_has_server() {return server;}
+bool wifi_is_connected() {assert(!configLocked);return online;}
 bool wifi_is_ap_mode() {return false;}
 bool time_is_available() {return trustedTime;}
 bool ota_is_busy() {return otaBusy;}
@@ -29,17 +41,17 @@ void http_set_paused(bool value) {http_paused=value;}
 bool weatherPaused=false;
 void weather_set_paused(bool value) {weatherPaused=value;}
 unsigned fetch_generation=0,publications=0;
-void publish_result() {++publications;}
+void publish_result() {assert(!configLocked);++publications;}
 unsigned long last_poll_ms=0,demo_last_update_ms=0;
-void demo_generate() {demo_last_update_ms=now;}
+void demo_generate() {assert(!configLocked);demo_last_update_ms=now;}
 scnet::DexcomSchedule dexcom_schedule;
 void http_init() {dexcom_schedule={};last_poll_ms=0;}
 int last_response_code=0;
 unsigned failure_count=0;
 uint32_t next_attempt_ms=0;
 unsigned acquisitions=0,glucoseTasks=0,fleetTasks=0;
-bool ble_acquire_network() {if(lease)return false;lease=true;++acquisitions;return true;}
-void ble_release_network() {lease=false;}
+bool ble_acquire_network() {assert(!configLocked);if(lease)return false;lease=true;++acquisitions;return true;}
+void ble_release_network() {assert(!configLocked);lease=false;}
 bool ble_network_batch_window() {return pausedWindow && !lease;}
 void fetch_worker(void*) {}
 void fleet_worker(void*) {}
@@ -49,9 +61,12 @@ void portENTER_CRITICAL(int*) {}
 void portEXIT_CRITICAL(int*) {}
 std::atomic<bool> local_request_pending{false},local_request_failed{false};
 constexpr int pdPASS=1;
-int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
+int taskSource=-1;
+int xTaskCreate(void (*worker)(void*),const char*,int,void* arg,int,void*) {
+ assert(!configLocked);
  if(failTask) return 0;
- if(worker==fetch_worker) ++glucoseTasks;else ++fleetTasks;
+ if(worker==fetch_worker) {++glucoseTasks;taskSource=int(reinterpret_cast<intptr_t>(arg));}
+ else ++fleetTasks;
  return pdPASS;
 }
 struct {template<class... T> void printf(const char*,T...) {} void println(const char*) {}} Serial;
@@ -124,5 +139,17 @@ int main() {
  fetch_complete=true;http_loop();assert(publications==readsBefore);
  config.glucose_enabled=true;config.data_source=1;configuration_changed=true;
  http_loop();assert(glucoseTasks==tasksBefore+1 && fetch_running);
-
+ assert(taskSource==1 && polling_source==1);
+ // A shorter interval, changed source and restored credentials apply immediately.
+ fetch_running=false;lease=false;config.data_source=3;now+=15000;
+ http_loop();assert(!fetch_running && polling_source==3);
+ config.poll_interval_sec=15;server=false;http_loop();assert(!fetch_running && !lease);
+ force_requested=true;http_loop();assert(force_requested && !lease);
+ server=true;http_loop();assert(fetch_running && !force_requested && taskSource==3);
+ fetch_running=false;lease=false;config.data_source=0;config.poll_interval_sec=60;
+ now+=15000;http_loop();assert(!fetch_running);
+ config.poll_interval_sec=15;http_loop();assert(fetch_running && taskSource==0);
+ fetch_running=false;lease=false;online=false;server=false;config.data_source=2;
+ unsigned generation=fetch_generation;
+ http_loop();assert(!lease && !fetch_running && fetch_generation==generation+1);
 }

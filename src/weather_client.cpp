@@ -218,17 +218,43 @@ void weather_loop() {
         publish_weather(worker_result);force_inflight=false;
     }
     if (weather_paused) return;
-    const AppConfig cfg=config_snapshot();
     bool forced=force_requested;
-    if(!forced) {
-        if(!cfg.weather_enabled || !strlen(cfg.weather_api_key) || !wifi_is_connected()) return;
-        const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
-        if(last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
+    const unsigned long now=millis();
+    enum class Request { Skip, LocalError, Fetch };
+    const auto request_for=[forced,now](const AppConfig& cfg) -> Request {
+        if(!forced) {
+            if(!cfg.weather_enabled || !cfg.weather_api_key[0]) return Request::Skip;
+            const unsigned long interval_ms=max(5,cfg.weather_poll_min)*60UL*1000UL;
+            if(last_poll_ms && now-last_poll_ms<interval_ms) return Request::Skip;
+        }
+        return cfg.weather_api_key[0] && cfg.weather_city[0] ? Request::Fetch : Request::LocalError;
+    };
+    Request request;
+    {
+        ConfigGuard guard;
+        request=request_for(config_get());
     }
-    const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
+    if(request==Request::Skip) return;
+    const bool online=wifi_is_connected();
+    if(!forced && !online) return;
+    const bool needs_network=request==Request::Fetch && online;
     if(needs_network && !ble_acquire_network()) return;
+
+    // Settings can change while acquiring the lease. Only stage a due request
+    // whose network requirements still match, leaving any force queued otherwise.
+    bool ready;
+    {
+        ConfigGuard guard;
+        const auto& cfg=config_get();
+        ready=request_for(cfg)==request;
+        if(ready) worker_config=cfg;
+    }
+    if(!ready) {
+        if(needs_network) ble_release_network();
+        return;
+    }
     forced=force_requested.exchange(false);force_inflight=forced;worker_holds_network=needs_network;
-    worker_config=cfg;worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
+    worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
     if(xTaskCreate(weather_worker,"weather_https",12288,nullptr,1,nullptr)!=pdPASS) {
