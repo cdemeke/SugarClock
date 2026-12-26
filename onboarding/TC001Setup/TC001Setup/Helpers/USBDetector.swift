@@ -2,117 +2,160 @@ import Foundation
 import Combine
 import IOKit
 import IOKit.serial
-import IOKit.usb
 
-/// Monitors USB serial ports for SugarClock (ESP32-based) device connections.
-///
-/// Looks for /dev/cu.usbserial-* ports that match common ESP32 USB-serial
-/// bridge chips (CP210x, CH340, FTDI).
+/// Monitors serial callout paths used by common ESP32 USB bridges.
 @MainActor
 final class USBDetector: ObservableObject {
+    @Published private(set) var detectedPorts: [String] = []
+    @Published private(set) var isScanning = false
 
-    @Published var detectedPorts: [String] = []
-    @Published var isScanning: Bool = false
-
+    typealias Observe = (@escaping @MainActor () -> Void) -> AnyCancellable?
+    private let observe: Observe
+    private let serialPaths: () -> [String]
+    private let deviceNames: () -> [String]
+    private var observation: AnyCancellable?
     private var timer: Timer?
-    private let knownPatterns = [
-        "/dev/cu.usbserial-",
-        "/dev/cu.wchusbserial",
-        "/dev/cu.SLAB_USBtoUART",
-        "/dev/cu.usbmodem",
-    ]
+    private var pendingScan: Timer?
 
-    /// Start polling for USB serial devices every 2 seconds.
-    func startScanning() {
-        isScanning = true
-        scan()
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.scan()
-            }
-        }
+    convenience init() {
+        self.init(observe: SerialPortEvents.observe, serialPaths: Self.calloutPaths,
+                  deviceNames: { (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? [] })
     }
 
-    /// Stop polling.
+    init(observe: @escaping Observe, serialPaths: @escaping () -> [String],
+         deviceNames: @escaping () -> [String]) {
+        self.observe = observe
+        self.serialPaths = serialPaths
+        self.deviceNames = deviceNames
+    }
+
+    func startScanning() {
+        guard !isScanning else { return }
+        isScanning = true
+        // Keep polling even when registration succeeds. A driver can publish
+        // the service before the callout path becomes visible.
+        let poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scan() }
+        }
+        timer = poll
+        observation = observe { [weak self, weak poll] in
+            // Ignore callbacks from an earlier visit to Connect, even after restart.
+            guard let self, let poll, self.timer === poll, self.pendingScan == nil else { return }
+            // One fixed window per burst. Further notifications cannot postpone the scan.
+            self.pendingScan = Timer.scheduledTimer(withTimeInterval: 0.025, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scan() }
+            }
+        }
+        scan()
+    }
+
     func stopScanning() {
-        isScanning = false
+        guard isScanning else { return }
         timer?.invalidate()
         timer = nil
+        pendingScan?.invalidate()
+        pendingScan = nil
+        observation = nil
+        isScanning = false
     }
 
-    /// Perform a single scan using IOKit to enumerate serial ports.
-    func scan() {
-        var ports: [String] = []
-
-        // Use IOKit to find serial ports
-        var iterator: io_iterator_t = 0
-        let matchingDict = IOServiceMatching(kIOSerialBSDServiceValue) as NSMutableDictionary
-        matchingDict[kIOSerialBSDTypeKey] = kIOSerialBSDAllTypes
-
-        let kernResult = IOServiceGetMatchingServices(kIOMainPortDefault, matchingDict, &iterator)
-        guard kernResult == KERN_SUCCESS else {
-            // Fallback: check the filesystem directly
-            ports = scanFilesystem()
-            detectedPorts = ports
-            return
-        }
-
-        var service: io_object_t = IOIteratorNext(iterator)
-        while service != 0 {
-            if let pathAsCFString = IORegistryEntryCreateCFProperty(
-                service,
-                kIOCalloutDeviceKey as CFString,
-                kCFAllocatorDefault,
-                0
-            ) {
-                let path = pathAsCFString.takeUnretainedValue() as! String
-                if isESP32Port(path) {
-                    ports.append(path)
-                }
-            }
-            IOObjectRelease(service)
-            service = IOIteratorNext(iterator)
-        }
-        IOObjectRelease(iterator)
-
-        // If IOKit found nothing, try filesystem scan as fallback
-        if ports.isEmpty {
-            ports = scanFilesystem()
-        }
-
-        detectedPorts = ports
-    }
-
-    /// Check whether a given port path matches known ESP32 USB-serial patterns.
-    private func isESP32Port(_ path: String) -> Bool {
-        for pattern in knownPatterns {
-            if path.hasPrefix(pattern) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Fallback: list /dev/ for cu.usbserial-* entries.
-    private func scanFilesystem() -> [String] {
-        let fm = FileManager.default
-        do {
-            let devContents = try fm.contentsOfDirectory(atPath: "/dev")
-            return devContents
-                .filter { name in
-                    knownPatterns.contains(where: { pattern in
-                        let prefix = String(pattern.dropFirst(5))  // strip "/dev/"
-                        return name.hasPrefix(prefix)
-                    })
-                }
-                .map { "/dev/\($0)" }
-                .sorted()
-        } catch {
-            return []
-        }
-    }
-
-    deinit {
+    isolated deinit {
         timer?.invalidate()
+        pendingScan?.invalidate()
+        observation?.cancel()
+    }
+
+    private func scan() {
+        pendingScan?.invalidate()
+        pendingScan = nil
+        var ports = serialPaths().filter(isESP32Port)
+        if ports.isEmpty {
+            ports = deviceNames().map { "/dev/" + $0 }.filter(isESP32Port).sorted()
+        }
+        if detectedPorts != ports {
+            detectedPorts = ports
+        }
+    }
+
+    private func isESP32Port(_ path: String) -> Bool {
+        path.hasPrefix("/dev/cu.usbserial-") || path.hasPrefix("/dev/cu.wchusbserial")
+            || path.hasPrefix("/dev/cu.SLAB_USBtoUART") || path.hasPrefix("/dev/cu.usbmodem")
+    }
+
+    private static func calloutPaths() -> [String] {
+        var iterator: io_iterator_t = 0
+        guard let matching = serialServices(),
+              IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS,
+              iterator != 0 else { return [] }
+        defer { IOObjectRelease(iterator) }
+
+        var paths: [String] = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            if let path = IORegistryEntryCreateCFProperty(
+                service, kIOCalloutDeviceKey as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? String {
+                paths.append(path)
+            }
+        }
+        return paths
+    }
+}
+
+// IOKit consumes a separate matching dictionary for each request.
+private func serialServices() -> CFMutableDictionary? {
+    guard let matching = IOServiceMatching(kIOSerialBSDServiceValue) else { return nil }
+    (matching as NSMutableDictionary)[kIOSerialBSDTypeKey] = kIOSerialBSDAllTypes
+    return matching
+}
+
+/// Both delivery and cancellation run on the main run loop. Notifications are
+/// hints only. The detector always enumerates again before publishing a list.
+@MainActor
+private final class SerialPortEvents {
+    let changed: @MainActor () -> Void
+
+    init(_ changed: @escaping @MainActor () -> Void) {
+        self.changed = changed
+    }
+
+    static func observe(_ changed: @escaping @MainActor () -> Void) -> AnyCancellable? {
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return nil }
+        let events = SerialPortEvents(changed)
+        let context = Unmanaged.passUnretained(events).toOpaque()
+        var iterators: [io_iterator_t] = []
+        // Retain the callback context until the run loop source is invalidated.
+        // This also unwinds partial registration if either notification fails.
+        let subscription = AnyCancellable {
+            withExtendedLifetime(events) {
+                IONotificationPortDestroy(port)
+                for iterator in iterators { IOObjectRelease(iterator) }
+            }
+        }
+        guard let source = IONotificationPortGetRunLoopSource(port)?.takeUnretainedValue() else { return nil }
+        for kind in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var iterator: io_iterator_t = 0
+            guard let matching = serialServices(),
+                  IOServiceAddMatchingNotification(port, kind, matching, receive, context, &iterator) == KERN_SUCCESS,
+                  iterator != 0 else { return nil }
+            iterators.append(iterator)
+            drain(iterator)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        return subscription
+    }
+
+    private nonisolated static let receive: IOServiceMatchingCallback = { context, iterator in
+        drain(iterator)
+        guard let context else { return }
+        let events = Unmanaged<SerialPortEvents>.fromOpaque(context).takeUnretainedValue()
+        MainActor.assumeIsolated { events.changed() }
+    }
+
+    // Exhaust each iterator to arm it initially and rearm it after delivery.
+    private nonisolated static func drain(_ iterator: io_iterator_t) {
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            IOObjectRelease(service)
+        }
     }
 }

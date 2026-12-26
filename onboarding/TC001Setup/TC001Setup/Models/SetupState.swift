@@ -75,8 +75,24 @@ final class SetupState: ObservableObject {
 
     // MARK: - Step 1: Connect
 
-    @Published var detectedPort: String? = nil
+    @Published var detectedPort: String? {
+        didSet { selectedFromList = false }
+    }
+    private var selectedFromList = false
     @Published var isScanning: Bool = false
+
+    func selectDetectedPort(_ port: String) {
+        detectedPort = port
+        selectedFromList = true
+    }
+
+    // A bridge name alone cannot identify a SugarClock. Never substitute
+    // another adapter for a disconnected selection or overwrite manual input.
+    func updateDetectedPorts(_ ports: [String]) {
+        if selectedFromList, let detectedPort, !ports.contains(detectedPort) {
+            self.detectedPort = nil
+        }
+    }
 
     var isDeviceConnected: Bool {
         detectedPort != nil

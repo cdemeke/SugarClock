@@ -3,7 +3,7 @@ import SwiftUI
 /// Step 2: USB device detection.
 ///
 /// Scans for a SugarClock device connected via USB serial and lets the user
-/// select the correct port if multiple are found.
+/// select the correct port.
 struct ConnectView: View {
 
     @EnvironmentObject var state: SetupState
@@ -16,7 +16,7 @@ struct ConnectView: View {
                 Text("Connect Your Device")
                     .font(.largeTitle.bold())
 
-                Text("Plug your SugarClock into your Mac using a USB-C cable. It should appear below automatically.")
+                Text("Plug your SugarClock into your Mac using a USB-C cable. Select its port below.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -44,7 +44,7 @@ struct ConnectView: View {
                 }
 
                 if !usbDetector.detectedPorts.isEmpty {
-                    Text("Device Found")
+                    Text("Available Ports")
                         .font(.headline)
 
                     ForEach(usbDetector.detectedPorts, id: \.self) { port in
@@ -94,15 +94,13 @@ struct ConnectView: View {
         }
         .onAppear {
             usbDetector.startScanning()
+            state.updateDetectedPorts(usbDetector.detectedPorts)
         }
         .onDisappear {
             usbDetector.stopScanning()
         }
         .onChange(of: usbDetector.detectedPorts) { newPorts in
-            // Auto-select the first port if nothing is selected yet
-            if state.detectedPort == nil, let first = newPorts.first {
-                state.detectedPort = first
-            }
+            state.updateDetectedPorts(newPorts)
         }
     }
 
@@ -117,7 +115,7 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(port)
                     .font(.system(size: 13, design: .monospaced))
-                Text("SugarClock")
+                Text("USB serial port")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -133,7 +131,7 @@ struct ConnectView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            state.detectedPort = port
+            state.selectDetectedPort(port)
         }
     }
 }
