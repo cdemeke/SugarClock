@@ -25,7 +25,10 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_weather_worker_keeps_main_loop_free_and_serializes_requests(self):
         source = (ROOT / 'src/weather_client.cpp').read_text()
-        self.run_cpp('test_weather_worker', {'weather_worker.inc':
+        main = (ROOT / 'src/main.cpp').read_text()
+        self.run_cpp('test_weather_worker', {
+            'network_pass.inc': main[main.index('// 2. HTTP polling'):main.index('// 3. Time management')],
+            'weather_worker.inc':
             source[source.index('static WeatherSnapshot published;'):source.index('// Detect whether')] +
             source[source.index('static void weather_worker('):source.index('void weather_set_pre_fetch_callback(')]})
 
