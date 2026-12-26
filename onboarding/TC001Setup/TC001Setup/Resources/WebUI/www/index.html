@@ -337,7 +337,7 @@
                             </div>
                             <div class="ambient-matrix" aria-label="Selected pixel companion preview" data-i18n-aria-label="Selected pixel companion preview">
                                 <span class="matrix-sensor" aria-hidden="true"></span>
-                                <canvas id="ambient-companion-preview" width="1280" height="320" role="img" aria-label="Pip the goldfish preview" data-i18n-aria-label="Pip the goldfish preview"></canvas>
+                                <canvas id="ambient-companion-preview" width="1280" height="320" role="img" aria-label="Pip the goldfish preview"></canvas>
                             </div>
                         </div>
                         <div class="ambient-preview-controls" role="group" aria-label="Preview companion poses" data-i18n-aria-label="Preview companion poses">
@@ -1136,32 +1136,40 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         let companionPreviewMs = 0;
         const companionReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
         let companionPreviewPlaying = !companionReducedMotion.matches;
+        const companionCanvas = document.getElementById('ambient-companion-preview');
+        const companionMoodButtons = document.querySelectorAll('[data-companion-mood]');
+        let lastCompanionControls;
 
         function drawCompanionPreview() {
-            const canvas = document.getElementById('ambient-companion-preview');
             const id = Number(document.getElementById('ambient_character').value);
-            const name = PixelCompanions.names[id] || PixelCompanions.names[0];
             const style = Number(document.getElementById('ambient_style').value);
             const range = Number(document.getElementById('companion-preview-range').value);
-            canvas.setAttribute('aria-label', name + ' preview: ' + ['in range', 'low', 'high'][range]);
             const customColors = document.getElementById('ambient_use_glucose_colors').checked;
             const colors = {ambient_use_glucose_colors: customColors};
             ['low','in_range','high'].forEach(key => colors['color_'+key] = document.getElementById('color_'+key).value);
+            const displayedMood = range === 0 ? companionPreviewMood : 'awake';
+            PixelCompanions.draw(companionCanvas, id, companionPreviewMs, displayedMood, style, range, colors);
+
+            // Read live form values even after silent form restoration. Only the canvas
+            // depends on time and palette values. I18n keeps bound text up to date.
+            const controls = [id, style, range, customColors, displayedMood, companionPreviewPlaying].join(':');
+            if (controls === lastCompanionControls) return;
+            const name = PixelCompanions.names[id] || PixelCompanions.names[0];
+            companionCanvas.setAttribute('aria-label', name + ' preview: ' + ['in range', 'low', 'high'][range]);
             I18n.text(document.getElementById('ambient-style-hint'), [
                 customColors ? 'LOW / OK / HIGH use your Blood Sugar colors.' : 'Red LOW, green OK, red HIGH.',
                 customColors ? 'Bottom = low, middle = in range, top = high, using your Blood Sugar colors.' : 'Lit marker: bottom = low (red), middle = in range (green), top = high (red).',
                 'Your pet stays centered, with no range text or icon.'
             ][style]);
             I18n.text(document.getElementById('ambient-preview-name'), name);
-            const displayedMood = range === 0 ? companionPreviewMood : 'awake';
-            PixelCompanions.draw(canvas, id, companionPreviewMs, displayedMood, style, range, colors);
-            document.querySelectorAll('[data-companion-mood]').forEach(button => {
+            companionMoodButtons.forEach(button => {
                 button.disabled = range !== 0 && button.dataset.companionMood !== 'awake';
                 button.setAttribute('aria-pressed', String(button.dataset.companionMood === displayedMood));
             });
             const pause = document.getElementById('ambient-preview-pause');
             I18n.text(pause, companionPreviewPlaying ? 'Pause preview' : 'Play preview');
             pause.setAttribute('aria-pressed', String(!companionPreviewPlaying));
+            lastCompanionControls = controls;
         }
 
         function setupToggleCards() {
@@ -2033,7 +2041,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 drawCompanionPreview();
             });
         });
-        document.querySelectorAll('[data-companion-mood]').forEach(button => {
+        companionMoodButtons.forEach(button => {
             button.addEventListener('click', () => {
                 companionPreviewMood = button.dataset.companionMood;
                 companionPreviewMs = 0;
@@ -2050,7 +2058,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         drawCompanionPreview();
         setInterval(() => {
             if (!companionPreviewPlaying || document.hidden ||
-                !document.getElementById('ambient-companion-preview').getClientRects().length) return;
+                !companionCanvas.getClientRects().length) return;
             companionPreviewMs += 100;
             drawCompanionPreview();
         }, 100);
