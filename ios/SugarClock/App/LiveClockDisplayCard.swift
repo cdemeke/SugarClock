@@ -156,31 +156,28 @@ import SwiftUI
                 return 1500
             }
             guard await verifyFrameIdentity(host: host, expectedIdentity: expectedIdentity, response: http) else {
-                live = false
-                hasFrame = false
+                if live { live = false }
+                if hasFrame { hasFrame = false }
                 etag = nil
                 consecutiveFailures = 0
                 return 2000
             }
+            // @Published invalidates the card even on equal assignments. Mode and
+            // connection state can change independently of the pixel bytes.
+            consecutiveFailures = 0
             if let mode = http.value(forHTTPHeaderField: "X-Display-Mode"), !mode.isEmpty {
-                modeName = Self.friendlyMode(mode)
+                let name = Self.friendlyMode(mode)
+                if modeName != name { modeName = name }
             }
-            switch http.statusCode {
-            case 204:
-                consecutiveFailures = 0
-                return 250
-            case 304:
-                consecutiveFailures = 0
-                live = true
-                return 350
-            default:
-                consecutiveFailures = 0
-                rgb = [UInt8](data)
+            if http.statusCode == 204 { return 250 }
+            if http.statusCode == 200 {
+                let frame = [UInt8](data)
+                if rgb != frame { rgb = frame }
                 etag = http.value(forHTTPHeaderField: "ETag")
-                hasFrame = true
-                live = true
-                return 350
+                if !hasFrame { hasFrame = true }
             }
+            if !live { live = true }
+            return 350
         } catch {
             recordFailure()
             return 1500
@@ -188,10 +185,10 @@ import SwiftUI
     }
 
     private func recordFailure() {
-        live = false
+        if live { live = false }
         consecutiveFailures += 1
         if consecutiveFailures >= 2 {
-            hasFrame = false
+            if hasFrame { hasFrame = false }
             etag = nil
         }
     }
