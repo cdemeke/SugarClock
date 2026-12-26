@@ -6,7 +6,11 @@ window.fleet = {
     const response = await fetch(url, {method, headers, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
     const contentType = response.headers.get('content-type') || '';
     const value = contentType.includes('application/json') ? await response.json().catch(() => null) : null;
-    if (!response.ok) throw new Error(value?.error?.message || `Request failed (${response.status})`);
+    if (!response.ok) {
+      const error = new Error(value?.error?.message || `Request failed (${response.status})`);
+      error.status = response.status;
+      throw error;
+    }
     if (value === null) throw new Error(`Unexpected response (${response.status})`);
     return value;
   },

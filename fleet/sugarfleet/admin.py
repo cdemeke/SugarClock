@@ -680,9 +680,24 @@ def tokens_page():
 @admin_required
 @session_only
 def api_list_tokens():
+    connection = get_db()
+    items = tokens.list_tokens(connection)
+    ids = {iid.lower() for item in items for iid in item["candidate_devices"]}
+    names = {}
+    if ids:
+        # Match the devices list's last-wins order for case variants, including
+        # blocked and retired clocks. One JSON parameter avoids SQLite bind limits.
+        rows = connection.execute(
+            "SELECT lower(installation_id) AS iid, friendly_name FROM devices "
+            "WHERE lower(installation_id) IN (SELECT value FROM json_each(?)) "
+            "ORDER BY last_seen DESC",
+            (json_text(list(ids)),),
+        )
+        names = {row["iid"]: row["friendly_name"] for row in rows}
     return {
         "enabled": bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
-        "tokens": tokens.list_tokens(get_db()),
+        "tokens": items,
+        "candidate_names": names,
     }
 
 

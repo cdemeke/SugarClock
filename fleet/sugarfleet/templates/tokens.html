@@ -43,7 +43,9 @@
       <label><span data-i18n="Allowed test clocks">Allowed test clocks</span>
         <input type="search" id="device-search" placeholder="Nickname or installation ID" data-i18n-placeholder="Nickname or installation ID">
       </label>
-      <div class="choice-list" id="candidate-devices"><span data-i18n="Loading clocks…">Loading clocks…</span></div>
+      <span id="device-status" role="status"></span>
+      <button type="button" id="retry-devices" class="secondary" hidden><span data-i18n="Refresh">Refresh</span></button>
+      <div class="choice-list" id="candidate-devices" hidden></div>
     </div>
 
     <button type="submit" id="create-token"{% if not tokens_enabled %} disabled{% endif %}><span data-i18n="Create API token">Create API token</span></button>
@@ -80,7 +82,16 @@
 </section>
 {% endblock %}
 {% block scripts %}<script>
-let deviceList = [];
+const createButton = document.querySelector('#create-token');
+const formResult = document.querySelector('#token-form-result');
+const creationEnabled = !createButton.disabled;
+const deviceStatus = document.querySelector('#device-status');
+const retryDevices = document.querySelector('#retry-devices');
+let tokenData = null;
+let tokenVersion = 0;
+let creating = false;
+let deviceRequest = null;
+let deviceList = null;
 let deviceChoicesPending = false;
 const deviceSearchRows = [];
 const candidateCheckbox = document.querySelector('#scope-candidate');
@@ -88,12 +99,20 @@ const candidateSection = document.querySelector('#candidate-device-section');
 const candidateDevicesEl = document.querySelector('#candidate-devices');
 const deviceSearch = document.querySelector('#device-search');
 
+function updateCreateButton() {
+  createButton.disabled = !creationEnabled || !tokenData?.enabled || creating ||
+    (candidateCheckbox.checked && (!deviceList || deviceChoicesPending));
+}
+
 function toggleCandidateDevices() {
   candidateSection.hidden = !candidateCheckbox.checked;
+  if (!candidateSection.hidden && !deviceList && !deviceRequest) return loadDevices();
   if (!candidateSection.hidden && deviceChoicesPending) {
     renderDeviceChoices();
     deviceChoicesPending = false;
+    candidateDevicesEl.hidden = false;
   }
+  updateCreateButton();
 }
 
 function filterDeviceChoices() {
@@ -131,7 +150,8 @@ function renderDeviceChoices() {
   if (deviceSearch.value) filterDeviceChoices();
 }
 
-function renderTokens(items) {
+function renderTokens() {
+  const items = tokenData.tokens;
   const tbody = document.querySelector('#tokens-tbody');
   tbody.replaceChildren();
   if (!items.length) {
@@ -142,7 +162,8 @@ function renderTokens(items) {
     tbody.append(tr);
     return;
   }
-  const byInstall = new Map(deviceList.map(d => [d.installation_id.toLowerCase(), d]));
+  const names = tokenData.candidate_names ??
+    Object.fromEntries((deviceList || []).map(d => [d.installation_id.toLowerCase(), d.friendly_name]));
   for (const token of items) {
     const tr = document.createElement('tr');
     const labelTd = fleet.element('td', token.label);
@@ -151,8 +172,8 @@ function renderTokens(items) {
     const scopesTd = fleet.element('td', (token.scopes || []).join(', '), 'mono');
 
     const clocks = (token.candidate_devices || []).map(id => {
-      const match = byInstall.get(id.toLowerCase());
-      return match && match.friendly_name ? `${match.friendly_name} (${id.slice(0, 8)})` : id.slice(0, 8);
+      const name = names[id.toLowerCase()];
+      return name ? `${name} (${id.slice(0, 8)})` : id.slice(0, 8);
     });
     const clocksTd = fleet.element('td', clocks.length ? clocks.join(', ') : '—');
 
@@ -170,7 +191,7 @@ function renderTokens(items) {
       btn.type = 'button';
       const out = fleet.element('span', null, 'form-result');
       btn.addEventListener('click', () => fleet.action(btn, out, async () => {
-        await fleet.request(`/admin/api/tokens/${encodeURIComponent(token.id)}/revoke`, {});
+        await writeToken(`/admin/api/tokens/${encodeURIComponent(token.id)}/revoke`, {});
         await loadTokens();
       }));
       actionTd.append(btn, out);
@@ -182,19 +203,97 @@ function renderTokens(items) {
   }
 }
 
+function invalidateDevices() {
+  deviceRequest = null;
+  deviceList = null;
+  deviceChoicesPending = false;
+  candidateDevicesEl.hidden = true;
+  retryDevices.hidden = true;
+  I18n.text(deviceStatus, '', false);
+}
+
+function handleDenied(error) {
+  if (error.status !== 401 && error.status !== 403) return;
+  // A late response from before session loss cannot restore either list.
+  tokenVersion++;
+  tokenData = null;
+  invalidateDevices();
+  candidateDevicesEl.replaceChildren();
+  deviceSearchRows.length = 0;
+  document.querySelector('#tokens-tbody').replaceChildren();
+  I18n.text(formResult, error.message, false);
+  updateCreateButton();
+}
+
+async function writeToken(url, body) {
+  try {
+    return await fleet.request(url, body);
+  } catch (error) {
+    handleDenied(error);
+    throw error;
+  }
+}
+
 async function loadTokens() {
-  const data = await fleet.request('/admin/api/tokens', undefined, 'GET');
-  renderTokens(data.tokens || []);
+  const version = ++tokenVersion;
+  if (!tokenData) I18n.text(formResult, '', false);
+  tokenData = null;
+  updateCreateButton();
+  try {
+    const data = await fleet.request('/admin/api/tokens', undefined, 'GET');
+    if (version !== tokenVersion) return;
+    if (!Array.isArray(data.tokens)) throw new Error('Invalid token list');
+    tokenData = data;
+    renderTokens();
+    // Older services have no name map. Share the picker's single request.
+    if (!data.candidate_names && data.tokens.some(t => t.candidate_devices?.length) && !deviceList) {
+      await loadDevices();
+    }
+  } catch (error) {
+    if (version !== tokenVersion) return;
+    handleDenied(error);
+    I18n.text(formResult, error.message, false);
+  } finally {
+    updateCreateButton();
+  }
 }
 
 async function loadDevices() {
-  const data = await fleet.request('/admin/api/devices', undefined, 'GET');
-  deviceList = data.devices || [];
-  // Existing tokens need names immediately. Build checkboxes only on first use.
-  deviceChoicesPending = true;
-  toggleCandidateDevices();
+  if (deviceRequest) return;
+  invalidateDevices();
+  updateCreateButton();
+  I18n.text(deviceStatus, I18n.message('Loading clocks…'));
+  const request = fleet.request('/admin/api/devices', undefined, 'GET');
+  deviceRequest = request;
+  try {
+    const data = await request;
+    if (request !== deviceRequest) return;
+    if (!Array.isArray(data.devices) || data.devices.some(d =>
+      typeof d?.installation_id !== 'string' || !d.installation_id ||
+      !d.connectivity || !('blocked_at' in d))) {
+      throw new Error('Invalid device list');
+    }
+    deviceList = data.devices;
+    deviceChoicesPending = true;
+    I18n.text(deviceStatus, '', false);
+    toggleCandidateDevices();
+    if (tokenData && !tokenData.candidate_names) renderTokens();
+  } catch (error) {
+    if (request !== deviceRequest) return;
+    deviceList = null;
+    handleDenied(error);
+    I18n.text(deviceStatus, error.message, false);
+    retryDevices.hidden = false;
+  } finally {
+    if (request === deviceRequest) deviceRequest = null;
+    updateCreateButton();
+  }
 }
 
+retryDevices.addEventListener('click', () => {
+  loadDevices();
+  if (!tokenData) loadTokens();
+});
 candidateCheckbox.addEventListener('change', toggleCandidateDevices);
 deviceSearch.addEventListener('input', filterDeviceChoices);
 document.querySelector('#token-form').addEventListener('reset', () => {
@@ -204,7 +303,11 @@ document.querySelector('#token-form').addEventListener('reset', () => {
     filterDeviceChoices();
   });
 });
-document.querySelector('#refresh-tokens').addEventListener('click', () => loadTokens());
+document.querySelector('#refresh-tokens').addEventListener('click', () => {
+  invalidateDevices();
+  toggleCandidateDevices();
+  loadTokens();
+});
 
 document.querySelector('#copy-secret').addEventListener('click', async () => {
   const value = document.querySelector('#created-secret-value').textContent;
@@ -219,8 +322,10 @@ document.querySelector('#copy-secret').addEventListener('click', async () => {
 
 document.querySelector('#token-form').addEventListener('submit', event => {
   event.preventDefault();
-  const output = document.querySelector('#token-form-result');
-  fleet.action(event.submitter, output, async () => {
+  updateCreateButton();
+  if (createButton.disabled) return;
+  creating = true;
+  fleet.action(createButton, formResult, async () => {
     const scopes = [...document.querySelectorAll('#token-scopes input:checked')].map(i => i.value);
     if (!scopes.length) throw new Error(I18n.t('Select at least one scope.'));
     const body = {
@@ -233,23 +338,18 @@ document.querySelector('#token-form').addEventListener('submit', event => {
       body.candidate_devices = [...candidateDevicesEl.querySelectorAll('input:checked')].map(i => i.value);
       if (!body.candidate_devices.length) throw new Error(I18n.t('Select at least one test clock.'));
     }
-    const created = await fleet.request('/admin/api/tokens', body);
+    const created = await writeToken('/admin/api/tokens', body);
     document.querySelector('#created-secret-value').textContent = created.secret;
     document.querySelector('#created-secret-card').hidden = false;
     document.querySelector('#copy-status').textContent = '';
     document.querySelector('#token-label').value = '';
-    I18n.text(output, I18n.message('Token created.'));
+    I18n.text(formResult, I18n.message('Token created.'));
     await loadTokens();
+  }).finally(() => {
+    creating = false;
+    updateCreateButton();
   });
 });
 
-toggleCandidateDevices();
-(async () => {
-  try {
-    await loadDevices();
-    await loadTokens();
-  } catch (error) {
-    I18n.text(document.querySelector('#token-form-result'), error.message, false);
-  }
-})();
+Promise.all([toggleCandidateDevices(), loadTokens()]);
 </script>{% endblock %}
