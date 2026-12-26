@@ -150,6 +150,30 @@ final class WireTests:XCTestCase {
         XCTAssertEqual(requests.compactMap { $0["known"] as? String }, [CompanionSpec.bleFingerprint])
     }
 
+    @MainActor func testMatchingProfileWithDamagedBundleRetriesOnceWithoutKnown() async throws {
+        var damaged = CompanionSpec.bleFields
+        let index = try XCTUnwrap(damaged.firstIndex { $0.key == "brightness" })
+        let field = damaged[index]
+        damaged[index] = .init(key: field.key, type: field.type, min: field.min, max: try XCTUnwrap(field.max) - 1)
+
+        let radio = MockTransport()
+        radio.packetLimit = 180
+        try radio.response(["v":1, "id":1, "state":"applied", "profile":CompanionSpec.bleFingerprint])
+        let match = radio.replies
+        let clockFields = [["key":"clock_only", "type":"bool"]]
+        try radio.response(["v":1, "id":2, "state":"applied", "fields":clockFields, "more":false], id:2)
+        radio.replies = match + radio.replies
+
+        let fields = try await ClockClient(transport:radio).schema(progress:nil, bundledFields:damaged)
+        XCTAssertEqual(fields as? [[String:String]], clockFields)
+        let requests = try radio.writes.map { try Frame(data:$0) }.filter { $0.flags == 0 }
+            .map { try JSONSerialization.jsonObject(with:$0.payload) as! [String:Any] }
+        XCTAssertEqual(requests.map { $0["op"] as? String }, ["schema.get", "schema.get"])
+        XCTAssertEqual(requests.map { $0["page"] as? Int }, [0, 0])
+        XCTAssertEqual(requests.first?["known"] as? String, CompanionSpec.bleFingerprint)
+        XCTAssertNil(requests.last?["known"])
+    }
+
     @MainActor func testSchemaProfileRequiresAppliedAndNoError() async throws {
         for state in ["queued","failed","applied"] {
             let radio = MockTransport()

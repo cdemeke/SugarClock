@@ -159,14 +159,20 @@ class ClockClient(
     private var busy: Boolean = false
 
     // Recompute over the actual descriptors so a stale or damaged bundle fails back to pages.
-    private fun verifiedSchema(): List<Map<String, Any?>>? {
-        val fields = CompanionSpec.bleFields.map(LocalClockSchema::descriptor)
+    private fun verifiedSchema(bundledFields: List<CompanionSpec.FieldSpec>): List<Map<String, Any?>>? {
+        val fields = bundledFields.map(LocalClockSchema::descriptor)
         val bytes = JsonCodec.encodeSortedList(fields).toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes).take(12).joinToString("") { "%02x".format(it) }
         return fields.takeIf { digest == CompanionSpec.BLE_FINGERPRINT }
     }
 
-    override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> {
+    override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> =
+        schema(progress, CompanionSpec.bleFields)
+
+    internal suspend fun schema(
+        progress: SchemaProgress?,
+        bundledFields: List<CompanionSpec.FieldSpec>,
+    ): List<Map<String, Any?>> {
         val state = progress ?: SchemaProgress()
         if (state.complete) return state.fields
         while (state.page < 11) {
@@ -177,7 +183,7 @@ class ClockClient(
             if (state.page == 0 && "fields" !in response && "profile" in response) {
                 if (response["state"] != "applied") throw ClockError.Malformed
                 if (response.size == 4 && response["profile"] == CompanionSpec.BLE_FINGERPRINT) {
-                    verifiedSchema()?.let { fields ->
+                    verifiedSchema(bundledFields)?.let { fields ->
                         coroutineContext.ensureActive()
                         state.fields = fields
                         state.complete = true

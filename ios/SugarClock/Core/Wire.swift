@@ -87,6 +87,10 @@ public struct Reassembly {
     public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
     /// Publish only a complete schema; verified same-boot checkpoints can resume.
     public func schema(progress:SchemaProgress?=nil) async throws -> [[String:Any]] {
+        try await schema(progress: progress, bundledFields: CompanionSpec.bleFields)
+    }
+
+    func schema(progress: SchemaProgress?, bundledFields: [CompanionSpec.FieldSpec]) async throws -> [[String:Any]] {
         let progress=progress ?? SchemaProgress()
         if progress.complete {return progress.fields}
         while progress.page<11 {
@@ -97,7 +101,7 @@ public struct Reassembly {
             if progress.page == 0, response["fields"] == nil, response["profile"] != nil {
                 guard response["state"] as? String == "applied" else { throw ClockError.malformed }
                 if response.count == 4, response["profile"] as? String == CompanionSpec.bleFingerprint,
-                   let fields = Self.verifiedSchema() {
+                   let fields = Self.verifiedSchema(bundledFields) {
                     try Task.checkCancellation()
                     progress.fields = fields
                     progress.complete = true
@@ -119,8 +123,8 @@ public struct Reassembly {
     }
 
     // Recompute over the actual descriptors so a stale or damaged bundle fails back to pages.
-    private static func verifiedSchema() -> [[String:Any]]? {
-        let fields = CompanionSpec.bleFields.map(LocalClockSchema.descriptor)
+    private static func verifiedSchema(_ bundledFields: [CompanionSpec.FieldSpec]) -> [[String:Any]]? {
+        let fields = bundledFields.map(LocalClockSchema.descriptor)
         guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) else { return nil }
         let digest = SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
         return digest == CompanionSpec.bleFingerprint ? fields : nil

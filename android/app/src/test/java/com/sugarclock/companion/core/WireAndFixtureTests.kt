@@ -95,6 +95,26 @@ class WireAndFixtureTests {
     }
 
     @Test
+    fun matchingProfileWithDamagedBundleRetriesOnceWithoutKnown() = runTest {
+        val damaged = CompanionSpec.bleFields.map { field ->
+            if (field.key == "brightness") field.copy(max = requireNotNull(field.max) - 1) else field
+        }
+        val radio = MockClockTransport(packetLimit = 180)
+        val clockFields = listOf(mapOf("key" to "clock_only", "type" to "bool"))
+        radio.enqueueResponse(mapOf("v" to 1, "id" to 1, "state" to "applied", "profile" to CompanionSpec.BLE_FINGERPRINT))
+        radio.enqueueResponse(mapOf("v" to 1, "id" to 2, "state" to "applied", "fields" to clockFields, "more" to false), id = 2)
+
+        val fields = ClockClient(radio).schema(progress = null, bundledFields = damaged)
+        assertEquals(clockFields, fields)
+        val requests = radio.writes.map(Frame::parse).filter { it.flags == 0 }
+            .map { JsonCodec.decodeObject(it.payload.decodeToString()) }
+        assertEquals(listOf("schema.get", "schema.get"), requests.map { it["op"] })
+        assertEquals(listOf(0, 0), requests.map { it["page"] })
+        assertEquals(CompanionSpec.BLE_FINGERPRINT, requests.first()["known"])
+        assertFalse("known" in requests.last())
+    }
+
+    @Test
     fun schemaProfileRequiresAppliedAndNoError() = runTest {
         val reply = mapOf("v" to 1, "id" to 1, "profile" to CompanionSpec.BLE_FINGERPRINT)
         for (state in listOf("queued", "failed")) {
