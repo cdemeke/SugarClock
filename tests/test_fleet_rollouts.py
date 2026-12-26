@@ -1,14 +1,18 @@
 """End-to-end targeting, telemetry, migration and abuse regression coverage."""
 
+import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 import uuid
-from fleet.sugarfleet import create_app
+from unittest.mock import patch
+
+from fleet.sugarfleet import create_app, rollouts
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
-from fleet.sugarfleet.util import now_epoch
+from fleet.sugarfleet.util import ApiError, now_epoch
 
 CREDENTIAL = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
@@ -127,6 +131,125 @@ class RolloutTests(unittest.TestCase):
         self.assertIsNotNone(self.check(new).json["update_offer"])
         self.assertIsNotNone(self.check(dormant).json["update_offer"])
         self.assertIsNone(self.check(legacy, capable=False).json["update_offer"])
+
+    def test_candidate_only_checks_requested_clocks_without_stable_age_filter(self):
+        recent = self.clock()
+        dormant = self.clock(age=31 * 86400)
+        release = self.release()
+        with patch.object(rollouts, "compatible", wraps=rollouts.compatible) as checked:
+            candidate = self.create(release, "candidate", ids=[dormant]).json["rollout"]
+            checked.assert_called_once()
+            self.assertEqual(checked.call_args.args[0]["installation_id"], dormant)
+        self.assertEqual(candidate["percentage"], 100)
+        self.assertEqual([t["installation_id"] for t in candidate["targets"]], [dormant])
+        stable = self.create(release, percentage=100, ids=[dormant, dormant]).json[
+            "rollout"
+        ]
+        self.assertEqual([t["installation_id"] for t in stable["targets"]], [recent])
+
+    def test_candidate_validates_list_before_checking_devices(self):
+        clock = self.clock()
+        release = self.release()
+        with patch.object(rollouts, "compatible", wraps=rollouts.compatible) as checked:
+            for ids in (None, clock, [], [clock, 1], [clock, clock]):
+                with self.subTest(ids=ids):
+                    response = self.create(release, "candidate", ids=ids)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json["error"]["code"], "invalid_targets")
+            checked.assert_not_called()
+
+    def test_candidate_eligibility_precedes_newer_version_check(self):
+        good, other = self.clock(), self.clock()
+        release = self.release()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("UPDATE releases SET minimum_ota_version='1.0.0'")
+            db.commit()
+            for change, status, code in (
+                ("blocked_at=1", 422, "ineligible_target"),
+                ("retired_at=1", 422, "ineligible_target"),
+                ("hardware='other'", 422, "ineligible_target"),
+                ("firmware_version='0.9.9'", 422, "ineligible_target"),
+                ("firmware_version='1.1.0'", 409, "newer_release_required"),
+                ("firmware_version='1.2.0'", 409, "newer_release_required"),
+            ):
+                with self.subTest(change=change):
+                    db.execute(
+                        "UPDATE devices SET blocked_at=NULL, retired_at=NULL, hardware=?, "
+                        "firmware_version='1.0.0' WHERE installation_id=?",
+                        (rollouts.HARDWARE, other),
+                    )
+                    db.execute(
+                        f"UPDATE devices SET {change} WHERE installation_id=?", (other,)
+                    )
+                    db.commit()
+                    response = self.create(release, "candidate", ids=[good, other])
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.json["error"]["code"], code)
+            # Even alongside a newer clock, any missing target takes precedence.
+            for missing in (str(uuid.uuid4()), "\ud800"):
+                response = self.create(release, "candidate", ids=[other, missing])
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json["error"]["code"], "ineligible_target")
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM rollouts").fetchone()[0], 0)
+
+    def test_candidate_maximum_with_legacy_sqlite_variable_limit(self):
+        ids = [str(uuid.UUID(int=i)) for i in range(10000, 0, -1)]
+        value = dict(release_id=self.release(), kind="candidate", installation_ids=ids)
+        # Exercise create directly because HTTP requests have a separate 32 KiB cap.
+        with self.app.app_context():
+            db = get_db()
+            if hasattr(db, "setlimit"):
+                db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+            capabilities = json.dumps([rollouts.CAPABILITY])
+            db.executemany(
+                "INSERT INTO devices(installation_id,credential_hash,hardware,management_protocol,"
+                "first_seen,last_seen,firmware_version,timezone,capabilities_json) "
+                "VALUES(?,'x',?,1,1,1,'1.0.0','UTC',?)",
+                ((i, rollouts.HARDWARE, capabilities) for i in ids),
+            )
+            db.commit()
+            missing = str(uuid.uuid4())
+            for targets, code in (
+                (ids + [missing], "invalid_targets"),
+                (ids[:-1] + [ids[0]], "invalid_targets"),
+                (ids[:-1] + [missing], "ineligible_target"),
+            ):
+                with self.assertRaises(ApiError) as error:
+                    rollouts.create(db, {**value, "installation_ids": targets}, "admin")
+                self.assertEqual(error.exception.code, code)
+                self.assertFalse(db.in_transaction)
+            created = rollouts.create(db, value, "admin")
+            self.assertEqual(created["target_count"], len(ids))
+            self.assertEqual(
+                {t["installation_id"] for t in created["targets"]}, set(ids)
+            )
+            ranked = db.execute(
+                "SELECT installation_id FROM rollout_cohort WHERE rollout_id=? ORDER BY rank",
+                (created["id"],),
+            )
+            expected = sorted(
+                ids, key=lambda i: hashlib.sha256(f"{created['id']}:{i}".encode()).digest()
+            )
+            self.assertEqual([row[0] for row in ranked], expected)
+
+    def test_candidate_failure_rolls_back_cohort_targets_and_audit(self):
+        value = dict(
+            release_id=self.release(), kind="candidate", installation_ids=[self.clock()]
+        )
+        with self.app.app_context():
+            db = get_db()
+            db.execute(
+                "CREATE TEMP TRIGGER fail_audit AFTER INSERT ON audit_events "
+                "BEGIN SELECT RAISE(FAIL, 'audit failed'); END"
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "audit failed"):
+                rollouts.create(db, value, "admin")
+            self.assertFalse(db.in_transaction)
+            for table in ("rollouts", "rollout_cohort", "rollout_targets", "audit_events"):
+                count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                self.assertEqual(count, 0, table)
 
     def test_candidate_ids_nickname_changes_pause_and_outcome(self):
         chosen = self.clock()
