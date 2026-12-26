@@ -534,6 +534,10 @@ void http_configuration_changed() {
 }
 void http_loop() {
     if(fetch_running) return;
+    // The worker owns the schedule until fetch_running clears. Source and
+    // enablement changes signal configuration_changed even between deadlines.
+    if(polling_source==1 && !dexcom_schedule.ready(millis()) &&
+       !fetch_complete && !configuration_changed && !force_requested) return;
     const bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
     if(configuration_changed.exchange(false)) {http_init();}
