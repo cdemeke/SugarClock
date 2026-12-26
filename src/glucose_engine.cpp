@@ -20,6 +20,7 @@
 #include "net_check.h"
 #include "sensors.h"
 #include <Arduino.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -66,6 +67,10 @@ static DisplayState transition_target = STATE_BOOT;
 static unsigned long transition_started_ms = 0;
 static uint8_t transition_level = 255;
 static uint8_t transition_start_level = 255;
+
+// Someone just chose a screen, so show it without fading. Set last by the
+// navigation functions, which can run on the web server's task.
+static std::atomic<bool> manual_navigation{false};
 
 // Helper: convert uint32_t packed RGB to 16-bit display color
 static uint16_t color_from_uint32(uint32_t c) {
@@ -973,6 +978,13 @@ static void render_state(DisplayState state) {
     }
 }
 
+// Whether a state is what the selected screen resolves to, rather than a
+// notification, connection info, server override or diagnostic covering it.
+static bool shows_selected_screen(DisplayState state) {
+    return state == user_mode || state == STATE_STALE_WARNING ||
+           (state == STATE_DATE_DISPLAY && user_mode == STATE_TIME_DISPLAY);
+}
+
 void engine_loop() {
     update_alarm_flash();
 
@@ -1008,6 +1020,9 @@ void engine_loop() {
         }
     }
 
+    // Take the request before evaluating: the selection it refers to is then
+    // already visible, even when the web server's task made it.
+    const bool navigated = manual_navigation.exchange(false);
     DisplayState desired_state = evaluate_state();
     unsigned long now = millis();
 
@@ -1020,6 +1035,23 @@ void engine_loop() {
         }
         current_state = STATE_GLUCOSE_DISPLAY;
         transition_target = STATE_GLUCOSE_DISPLAY;
+        transition_phase = TRANSITION_NONE;
+        transition_level = 255;
+        transition_start_level = 255;
+    }
+
+    if (navigated && shows_selected_screen(desired_state)) {
+        // Cut to the chosen screen at full level, dropping any fade in flight.
+        // Automatic changes below still fade.
+        if (desired_state != current_state) {
+            Serial.printf("[ENGINE] State: %s -> %s\n",
+                          engine_state_name(current_state),
+                          engine_state_name(desired_state));
+            current_state = desired_state;
+            weather_animation_reset(weather_animation);
+            display_scroll_reset();
+        }
+        transition_target = desired_state;
         transition_phase = TRANSITION_NONE;
         transition_level = 255;
         transition_start_level = 255;
@@ -1157,6 +1189,7 @@ bool engine_toggle_mode() {
     toggle_index = (toggle_index + 1) % toggle_count;
     user_mode = toggle_order[toggle_index];
     last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+    manual_navigation = true;
     Serial.printf("[ENGINE] Toggled to %s\n", engine_state_name(user_mode));
     return true;
 }
@@ -1167,6 +1200,7 @@ bool engine_toggle_mode_prev() {
     toggle_index = (toggle_index - 1 + toggle_count) % toggle_count;
     user_mode = toggle_order[toggle_index];
     last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+    manual_navigation = true;
     Serial.printf("[ENGINE] Toggled prev to %s\n", engine_state_name(user_mode));
     return true;
 }
