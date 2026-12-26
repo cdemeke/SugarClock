@@ -1,12 +1,12 @@
 --- a/ios/SugarClock/Core/Wire.swift
 +++ b/ios/SugarClock/Core/Wire.swift
-@@ -191,2 +191,3 @@
+@@ -202,2 +202,3 @@
                      }
 +                    if settingsRead {deadline=min(now()+timeout,lastStart)}
                      pushing=false;continue
 --- a/android/app/src/main/java/com/sugarclock/companion/core/WireProtocol.kt
 +++ b/android/app/src/main/java/com/sugarclock/companion/core/WireProtocol.kt
-@@ -270,2 +270,3 @@
+@@ -289,2 +289,3 @@
                          }
 +                        if (settingsRead) deadline = minOf(nowMs() + timeout, lastStart)
                          pushing = false
@@ -29,7 +29,7 @@
      func read() async throws -> Data {
 +        elapsed+=operationMS
          reads+=1
-@@ -42,3 +45,3 @@
+@@ -43,3 +46,3 @@
      func pushed(within seconds:TimeInterval) async throws -> Data? {
 -        if queue.isEmpty {waits+=1;try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
 +        if queue.isEmpty {elapsed+=Int(seconds*1000);waits+=1;try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
@@ -59,7 +59,7 @@
 +        }
 +    }
 +
-     func testPushingThatNeverWorksStopsAfterTwoReplies() async throws {
+     func testOnlyMissingPiecesAndTheLastOneAreRead() async throws {
 --- a/android/app/src/test/java/com/sugarclock/companion/core/PushedReplyTests.kt
 +++ b/android/app/src/test/java/com/sugarclock/companion/core/PushedReplyTests.kt
 @@ -30,2 +30,5 @@
@@ -81,7 +81,7 @@
      override suspend fun read(): ByteArray {
 +        elapsed += operationMs
          reads += 1
-@@ -170,2 +175,27 @@
+@@ -171,2 +176,27 @@
      @Test
 +    fun missingPushAllowsSmallSettingsReadsWithinTheOriginalCap() = runTest {
 +        for (interval in listOf(40L, 41L, 42L)) {
@@ -108,4 +108,4 @@
 +    }
 +
 +    @Test
-     fun pushingThatNeverWorksStopsAfterTwoReplies() = runTest {
+     fun onlyMissingPiecesAndTheLastOneAreRead() = runTest {
