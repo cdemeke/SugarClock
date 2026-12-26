@@ -39,6 +39,9 @@ for(let value=-500;value<=600;value++)console.log(GlucoseFormat.value(value,!!mm
         actual = subprocess.check_output(['node', '-e', script, str(ROOT / 'data/www/glucose-format.js')], text=True)
         self.assertEqual(expected, actual)
 
+    def test_dashboard_capabilities(self):
+        subprocess.run(['node', '--test', 'tests/test_dashboard_capabilities.cjs'], cwd=ROOT, check=True)
+
     def test_source_trend_symbols(self):
         script = r'''const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const html=fs.readFileSync(process.argv[1],'utf8');

@@ -165,6 +165,34 @@ static void handle_get_config(AsyncWebServerRequest* request) {
     ConfigGuard guard;
     AppConfig& cfg = config_get();
     JsonDocument doc;
+    // The dashboard treats missing cards as disabled. Keep both metadata
+    // booleans explicit, especially the missing-key warning for weather.
+    if (request->header("X-SugarClock-Config") == "capabilities-v1") {
+        doc["use_mmol"] = cfg.use_mmol;
+        doc["has_weather_api_key"] = cfg.weather_api_key[0] != '\0';
+        if (cfg.time_display_enabled) doc["time_display_enabled"] = true;
+        if (cfg.weather_enabled) doc["weather_enabled"] = true;
+        if (cfg.ambient_enabled) doc["ambient_enabled"] = true;
+        if (cfg.timer_enabled) doc["timer_enabled"] = true;
+        if (cfg.stopwatch_enabled) doc["stopwatch_enabled"] = true;
+        if (cfg.countdown_enabled) doc["countdown_enabled"] = true;
+        if (cfg.notify_enabled) doc["notify_enabled"] = true;
+        if (cfg.sysmon_enabled) doc["sysmon_enabled"] = true;
+        if (cfg.auto_cycle_enabled) doc["auto_cycle_enabled"] = true;
+
+        String output;
+        serializeJson(doc, output);
+        if (doc.overflowed() || output.length() != measureJson(doc)) {
+            request->send(503, "application/json", "{}");
+            return;
+        }
+        auto* response = request->beginResponse(200, "application/json", output);
+        response->addHeader("Cache-Control", "no-store");
+        response->addHeader("Vary", "X-SugarClock-Config");
+        request->send(response);
+        return;
+    }
+
     doc["configuration_saved"] = config_is_durable();
 
     // Secrets are never echoed back. This endpoint is reachable over plain HTTP,
