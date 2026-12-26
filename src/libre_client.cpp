@@ -146,23 +146,19 @@ public:
     bool saw_empty = false;  // nobody shares with the account (message already set)
 
     LibreAuthResult login() override {
-        JsonDocument req;
-        req["email"] = original_.email;
-        req["password"] = original_.password;
+        // Reuse the serialized body on redirect without retaining the request pool.
         String body;
-        serializeJson(req, body);
-
-        JsonDocument filter;
-        filter["status"] = true;
-        filter["error"]["message"] = true;
-        filter["data"]["redirect"] = true;
-        filter["data"]["region"] = true;
-        filter["data"]["step"]["type"] = true;
-        filter["data"]["minimumVersion"] = true;
-        filter["data"]["authTicket"]["token"] = true;
-        filter["data"]["user"]["id"] = true;
+        {
+            JsonDocument req;
+            req["email"] = original_.email;
+            req["password"] = original_.password;
+            serializeJson(req, body);
+        }
 
         auth_token[0] = '\0';
+
+        // Defer the filter pool until after HTTPS, then reuse it on redirect.
+        JsonDocument filter;
 
         // Login at the saved region (or the global host), following one region redirect
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -184,6 +180,17 @@ public:
             if (code != HTTP_CODE_OK) {
                 set_connection_error("Login failed", code, tls_error);
                 return LIBRE_AUTH_TRANSIENT;
+            }
+
+            if (attempt == 0) {
+                filter["status"] = true;
+                filter["error"]["message"] = true;
+                filter["data"]["redirect"] = true;
+                filter["data"]["region"] = true;
+                filter["data"]["step"]["type"] = true;
+                filter["data"]["minimumVersion"] = true;
+                filter["data"]["authTicket"]["token"] = true;
+                filter["data"]["user"]["id"] = true;
             }
 
             JsonDocument doc;

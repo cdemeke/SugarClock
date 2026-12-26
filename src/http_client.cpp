@@ -136,13 +136,16 @@ static bool dexcom_login() {
     AppConfig cfg = config_snapshot();
     const char* base = cfg.dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
 
+    // Keep only the serialized bodies across HTTPS so TLS can use the JSON pool memory.
     // Step 1: AuthenticatePublisherAccount (get account ID)
-    JsonDocument authDoc;
-    authDoc["accountName"] = cfg.dexcom_username;
-    authDoc["password"] = cfg.dexcom_password;
-    authDoc["applicationId"] = DEXCOM_APP_ID;
     String authBody;
-    serializeJson(authDoc, authBody);
+    {
+        JsonDocument authDoc;
+        authDoc["accountName"] = cfg.dexcom_username;
+        authDoc["password"] = cfg.dexcom_password;
+        authDoc["applicationId"] = DEXCOM_APP_ID;
+        serializeJson(authDoc, authBody);
+    }
 
     Serial.printf("[DEXCOM] Authenticating (%s)...\n", cfg.dexcom_us ? "US" : "OUS");
 
@@ -166,12 +169,14 @@ static bool dexcom_login() {
     accountId.replace("\"", "");
 
     // Step 2: LoginPublisherAccountById (get session ID using account ID)
-    JsonDocument loginDoc;
-    loginDoc["accountId"] = accountId;
-    loginDoc["password"] = cfg.dexcom_password;
-    loginDoc["applicationId"] = DEXCOM_APP_ID;
     String loginBody;
-    serializeJson(loginDoc, loginBody);
+    {
+        JsonDocument loginDoc;
+        loginDoc["accountId"] = accountId;
+        loginDoc["password"] = cfg.dexcom_password;
+        loginDoc["applicationId"] = DEXCOM_APP_ID;
+        serializeJson(loginDoc, loginBody);
+    }
 
     char login_url[256];
     snprintf(login_url, sizeof(login_url), "%s%s", base, DEXCOM_LOGIN_PATH);
