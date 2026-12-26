@@ -35,8 +35,8 @@ page uses) and keeps Bluetooth as a fallback.
   address fails, the app searches the phone's Wi-Fi subnet (64 probes in
   parallel, nearest addresses first, at most once per 30 s in the background).
   Only an address answering with the expected identity is accepted, which covers
-  DHCP changes. Add clock lists clocks found on Wi-Fi and accepts a typed IP
-  address.
+  DHCP changes. Add clock lists each clock as soon as its identity is verified,
+  while the rest of the search goes on, and accepts a typed IP address.
 - **No stalls.** The saved address is tried first; it either answers in under a
   second or fails within 2.5 s. Bluetooth then starts at once, while the Wi-Fi
   search and address checks run alongside it. Whichever link answers first wins,
