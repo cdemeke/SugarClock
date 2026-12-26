@@ -1,5 +1,8 @@
 // Native integration client for the exact pinned Mbed TLS source. Hardware and
 // ESP allocator behavior are checked separately on the USB clock.
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "mbedtls/ssl.h"
@@ -8,8 +11,15 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/x509_crt.h"
 
+static unsigned long long now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) abort();
+    return (unsigned long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
+    unsigned deadline_ms = argc == 5 ? (unsigned)atoi(argv[4]) : 0;
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config config;
     mbedtls_net_context net;
@@ -47,8 +57,20 @@ int main(int argc, char **argv) {
     if (mbedtls_net_connect(&net, "127.0.0.1", argv[1], MBEDTLS_NET_PROTO_TCP)) goto done;
     mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, NULL);
     stage = "handshake";
-    do { rc = mbedtls_ssl_handshake(&ssl); }
-    while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+    if (deadline_ms && mbedtls_net_set_nonblock(&net)) goto done;
+    const unsigned long long start = now_ms();
+    for (;;) {
+        rc = mbedtls_ssl_handshake(&ssl);
+        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        if (deadline_ms && now_ms() - start > deadline_ms) {
+            fprintf(stderr, "handshake timeout after %llu ms\n", now_ms() - start);
+            result = 4;
+            goto done;
+        }
+        const struct timespec wait = {0, 2000000};
+        nanosleep(&wait, NULL);
+    }
+    if (deadline_ms && mbedtls_net_set_block(&net)) goto done;
     if (rc || mbedtls_ssl_get_verify_result(&ssl)) {
         fprintf(stderr, "certificate/handshake rejected: %d\n", rc);
         result = 3;

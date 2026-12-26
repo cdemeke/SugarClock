@@ -1,5 +1,8 @@
 #include "ble_manager.h"
 #include "fleet_manager.h"
+#if SUGARCLOCK_FLEET_TLS_PROBE
+#include "fleet_tls_probe.h"
+#endif
 
 #include "config_manager.h"
 #include "config_patch.h"
@@ -207,8 +210,18 @@ static int post_json_to_base(const char* base_url, const char* path,
     http.setUserAgent(String("SugarClock/") + SUGARCLOCK_VERSION);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", String("Bearer ") + credential);
+#if SUGARCLOCK_FLEET_TLS_PROBE
+    const bool probe = url.startsWith("https://") && strcmp(path, "/device/v1/check-in") == 0;
+    if (probe) {
+        secure.setHandshakeTimeout(fleet_tls_probe::handshake_seconds);
+        fleet_tls_probe::begin();
+    }
+#endif
     int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(payload.c_str())),
                          payload.length());
+#if SUGARCLOCK_FLEET_TLS_PROBE
+    if (probe) fleet_tls_probe::finish(code);
+#endif
     if (code > 0) {
         FleetResponseStream bounded(response);
         if (http.getSize() > 8192 || http.writeToStream(&bounded) < 0) code = -1;
