@@ -22,11 +22,12 @@ class DisplayFrameTests(unittest.TestCase):
             # Baseline 72a761a sent 1,200 frames in each simulated minute.
             # Each row is (transfers, changes in RGB or brightness, first change in ms).
             for mode, expected in {
-                'glucose': (60, 0, 0),
-                'time': (60, 60, 800),
-                'drop': (83, 48, 10100),
-                'low': (60, 1, 10050),
-                'changing': (1199, 1199, 100),
+                'glucose': (100, 0, 0),
+                'time': (181, 60, 800),
+                'drop': (162, 48, 10100),
+                'low': (102, 1, 10050),
+                'lost-low': (102, 1, 10100),  # Recover on the next 50 ms render.
+                'changing': (1200, 1199, 100),
             }.items():
                 with self.subTest(mode=mode):
                     result = subprocess.check_output([exe, mode], cwd=ROOT)

@@ -9,8 +9,8 @@ void display_init();
 // Clear all pixels
 void display_clear();
 
-// Compose competing renderers into one frame. Unchanged LED output is
-// refreshed on the first submission after a second. Direct calls stay immediate.
+// Compose competing renderers into one frame. Repeat changed output on the
+// next submission, then refresh every 600 ms. Direct calls stay immediate.
 void display_begin_frame();
 void display_end_frame();
 

@@ -256,6 +256,7 @@ int main() {
     };
     submit({0, 1, 0}, true);
     assert(FastLED.last[255].g == 128);
+    submit({0, 1, 0}, true); // One repeat of the corrected output.
     assert(!display_request_frame().ready);
     submit({0, 1, 0}, false);
     assert(display_request_frame().ready);

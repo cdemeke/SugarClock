@@ -27,17 +27,17 @@ static void frame(char expected, bool transfer=true) {
 }
 int main() {
  display_init();
- // Even if the underlying layer redraws every loop, only refresh PAIR once a second.
- for(now=0;now<4000;++now) frame('P',now%1000==0);
- frame('P');
+ // PAIR changes at 0, repeats at 1, then refreshes every 600 ms.
+ for(now=0;now<4000;++now) frame('P',now==0 || now%600==1);
+ frame('P',false);
  assert(display_get_brightness()==40);
  suspended=true;enabled=false;frame('W');enabled=true;suspended=false;
  admission=false;frame('G');admission=true;
- secure=true;frame('G',false);secure=false;
+ secure=true;frame('G');secure=false;
  updating=true;frame('G',false);updating=false;
  buzzing=true;frame('G',false);buzzing=false;
  urgent=true;frame('G',false);urgent=false;
- reading.glucose=40;frame('G',false);stale=true;frame('P');stale=false;reading.glucose=350;frame('P',false);reading.glucose=100;
+ reading.glucose=40;frame('G',false);stale=true;frame('P');stale=false;reading.glucose=350;frame('P');reading.glucose=100;
  enabled=false;frame('G');enabled=true;
  passkeyUntil=now+30000;
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();

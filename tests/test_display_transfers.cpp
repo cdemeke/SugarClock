@@ -26,7 +26,8 @@ int main(int argc, char** argv) {
     cfg.color_in_range = 0x34A853;
     cfg.color_clock = 0xFFFFFF;
     cfg.default_mode = !strcmp(mode, "time");
-    cfg.glucose_only_when_low = !strcmp(mode, "low");
+    const bool lose_low = !strcmp(mode, "lost-low");
+    cfg.glucose_only_when_low = !strcmp(mode, "low") || lose_low;
     reading.valid = true;
     reading.glucose = 120;
     reading.force_mode = -1;
@@ -44,7 +45,10 @@ int main(int argc, char** argv) {
             failures = 1;
             age_ms = 60000;
         }
-        if (i == 10000 && !strcmp(mode, "low")) reading.glucose = 58;
+        if (i == 10000 && cfg.glucose_only_when_low) {
+            reading.glucose = 58;
+            if (lose_low) FastLED.drops_remaining = 1;
+        }
         if (i % 50 == 0 && !strcmp(mode, "changing")) reading.glucose = 120 + (i / 50) % 2;
         const auto before = FastLED;
         frame(1);

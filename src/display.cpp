@@ -127,16 +127,19 @@ void display_show() {
 static void update_leds(bool force) {
     static uint8_t last_brightness = 0;
     static uint32_t last_transfer_ms = 0;
-    constexpr uint32_t refresh_ms = 1000;
+    static bool repeat_change = false;
+    constexpr uint32_t refresh_ms = 600;
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
     const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
         transition_level + 127) / 255);
-    // Refresh even a static screen periodically to recover from a lost transfer.
-    bool send = force || output_brightness != last_brightness ||
+    // The panel cannot acknowledge a transfer. Send the latest frame once more
+    // after a change, then keep a periodic refresh for longer interruptions.
+    const bool refresh = force || repeat_change ||
         uint32_t(millis() - last_transfer_ms) >= refresh_ms;
+    bool changed = output_brightness != last_brightness;
     // Pairing can redraw every loop. At the same brightness an already corrected
     // image is unchanged by applying the floor again.
-    if (!send && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
+    if (!refresh && !changed && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
 
     const uint8_t minimum = output_brightness == 0 ? 0 :
         (256u + output_brightness) / (output_brightness + 1u);
@@ -157,16 +160,17 @@ static void update_leds(bool force) {
         const CRGB& previous = output_leds[i];
         if (pixel.r != previous.r || pixel.g != previous.g || pixel.b != previous.b) {
             output_leds[i] = pixel;
-            send = true;
+            changed = true;
         }
     }
-    if (!send) return;
+    if (!refresh && !changed) return;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
 #endif
     last_transfer_ms = millis();
     FastLED.show(output_brightness);
     last_brightness = output_brightness;
+    repeat_change = changed;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
 #endif

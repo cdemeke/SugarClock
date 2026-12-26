@@ -45,18 +45,56 @@ int main() {
  display_set_transition_level(128);
  submit(true, 20);
  display_set_transition_level(127);
+ submit(true, 20); // Repeat the change once.
  submit(false, 20); // Same rounded output.
  display_set_transition_level(0);
  submit(true, 0);
  display_set_transition_level(255);
  submit(true, 40);
 
- // A direct call restarts the recovery interval, even across millis() wrap.
+ // A missed alarm flash must be restored on the next submission. An empty
+ // loop neither consumes the repeat nor sends anything to the LEDs.
+ FastLED.drops_remaining = 1;
+ display_set_brightness(200);
+ submit(true, 40);
+ const int attempts = FastLED.shows;
+ display_begin_frame();
+ display_end_frame();
+ assert(FastLED.shows == attempts);
+ now += 50;
+ submit(true, 200);
+ submit(false, 200);
+
+ // If newer content arrives instead, send that content and repeat it.
+ FastLED.drops_remaining = 1;
+ display_draw_text("OLD", 0, 0, 1);
+ submit(true, 200);
+ assert(FastLED.last[0].r == 'A');
+ display_draw_text("NEW", 0, 0, 1);
+ submit(true, 200);
+ assert(FastLED.last[0].r == 'N');
+ submit(true, 200);
+ submit(false, 200);
+
+ // Lose both the change and its repeat. The periodic refresh still works
+ // across millis() wrap and doesn't start another series of repeats.
+ FastLED.drops_remaining = 2;
+ display_set_brightness(40);
+ now = UINT32_MAX - 549;
+ submit(true, 200);
  now = UINT32_MAX - 499;
- display_show();
- now = 499;
- submit(false, 40);
- now = 500;
+ submit(true, 200);
+ now = 99;
+ submit(false, 200);
+ now = 100;
  submit(true, 40);
  submit(false, 40);
+
+ // An immediate direct send restarts the periodic refresh interval.
+ now = 600;
+ display_show();
+ now = 700;
+ submit(false, 40);
+ now = 1200;
+ submit(true, 40);
 }
