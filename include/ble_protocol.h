@@ -20,9 +20,10 @@ struct Receiver {
     uint8_t bytes[MaxMessage+1] = {};
     uint16_t id=0, total=0, used=0;
     uint32_t touched=0;
+    bool expired(uint32_t now) const { return used && uint32_t(now-touched)>10000; }
     void reset() { memset(bytes,0,sizeof(bytes)); id=total=used=0; touched=0; }
     Result accept(const uint8_t* p,size_t n,uint32_t now) {
-        if (used && uint32_t(now-touched)>10000) reset();
+        if (expired(now)) reset();
         if(n<=Header || n>MaxPacket || p[0]!=Version || p[1]!=0) return Result::Invalid;
         uint16_t i=u16(p+2), o=u16(p+4), t=u16(p+6);
         size_t len=n-Header;

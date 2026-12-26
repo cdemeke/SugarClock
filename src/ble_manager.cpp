@@ -343,7 +343,13 @@ bool ble_acquire_network() {
  uint32_t now=millis();
  if(!networkWaitingSince) networkWaitingSince=now;
  bool transfer=false;
- if(mutex) {Guard g;transfer=queued || working || receiver.used || responsePending;}
+ if(mutex) {
+  Guard g;
+  // A write may have advanced touched and lastActivity while we waited.
+  now=millis();
+  // Leave cleanup to the mailbox. Only a resumable fragment needs more time.
+  transfer=queued || working || responsePending || (receiver.used && !receiver.expired(now));
+ }
  if(!ble_network_can_start(networkLease,ble_is_connected(),now-lastActivity,now-networkWaitingSince,!secure,transfer,now-connectedAt)) return false;
  networkLease=true;
  if(enabled && !SUGARCLOCK_BLE_COEXIST_TEST) {
