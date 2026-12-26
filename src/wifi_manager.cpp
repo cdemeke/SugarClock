@@ -57,6 +57,8 @@ static const char* status_str = "IDLE";
 static WifiState state = WIFI_ST_IDLE;
 static unsigned long attempt_start_ms = 0;
 static unsigned long retry_wait_start_ms = 0;
+static unsigned long connected_since_ms = 0;
+static bool attempt_is_extra = false;
 static unsigned long first_failure_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
@@ -195,8 +197,10 @@ static void enterprise_apply(const WifiTrialParams& p) {
                   ca_loaded ? "validated" : "trusted");
 }
 
-// Start one association attempt with the given credentials.
-static void start_attempt(const WifiTrialParams& p) {
+// Start one association attempt with the given credentials. An "extra" attempt
+// runs inside the normal retry wait and must not push the next retry back.
+static void start_attempt(const WifiTrialParams& p, bool extra = false) {
+    attempt_is_extra = extra;
     disconnect_count = 0;
     last_disconnect_reason = 0;
     assoc_done = false;
@@ -404,6 +408,7 @@ static void trial_loop() {
         trial_state = WIFI_TRIAL_CONNECTED;
         trial_active = false;
         state = WIFI_ST_CONNECTED;
+        connected_since_ms = millis();
         status_str = "CONNECTED";
         first_failure_ms = 0;
         snprintf(trial_detail, sizeof(trial_detail), "Connected. IP %s", ip_buf);
@@ -589,6 +594,7 @@ void wifi_loop() {
             set_ip_from_sta();
             Serial.printf("[WIFI] Connected! IP: %s, RSSI: %d dBm\n", ip_buf, WiFi.RSSI());
             state = WIFI_ST_CONNECTED;
+            connected_since_ms = millis();
             status_str = "CONNECTED";
             first_failure_ms = 0;
             if (portal_up && portal_shutdown_at_ms == 0) {
@@ -598,8 +604,12 @@ void wifi_loop() {
         return;
     }
 
+    bool retry_now = false;
     if (state == WIFI_ST_CONNECTED) {
         Serial.println("[WIFI] Connection lost, will retry");
+        // The router is often already back, so try once straight away. A link
+        // that keeps flapping, or a scan in progress, gets the normal wait.
+        retry_now = !scan_running && millis() - connected_since_ms >= WIFI_RETRY_INTERVAL_MS;
         state = WIFI_ST_RETRY_WAIT;
         status_str = "RECONNECTING";
         retry_wait_start_ms = millis();
@@ -640,7 +650,7 @@ void wifi_loop() {
             Serial.printf("[WIFI] Connection timeout (last reason %d)\n", last_disconnect_reason);
             state = WIFI_ST_RETRY_WAIT;
             status_str = portal_up ? "SETUP AP" : "TIMEOUT";
-            retry_wait_start_ms = millis();
+            if (!attempt_is_extra) retry_wait_start_ms = millis();
         }
         return;
     }
@@ -653,11 +663,11 @@ void wifi_loop() {
     }
 
     if (state != WIFI_ST_CONNECTING &&
-        (millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS)) {
+        (retry_now || millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS)) {
         WifiTrialParams p;
         params_from_config(p);
         Serial.printf("[WIFI] Retrying connection to '%s'...\n", p.ssid);
-        start_attempt(p);
+        start_attempt(p, retry_now);
     }
 }
 
