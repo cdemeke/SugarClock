@@ -34,6 +34,7 @@ unsigned long last_poll_ms=0,demo_last_update_ms=0;
 void demo_generate() {demo_last_update_ms=now;}
 scnet::DexcomSchedule dexcom_schedule;
 void http_init() {dexcom_schedule={};last_poll_ms=0;}
+void hold_reading_age() {} // Covered by test_long_uptime.cpp.
 int last_response_code=0;
 unsigned failure_count=0;
 uint32_t next_attempt_ms=0;

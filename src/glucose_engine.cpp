@@ -410,8 +410,9 @@ static DisplayState evaluate_state() {
     // Stale readings, repeated glucose fetch failures, or AP setup release it.
     if (engine_low_glucose_lock_active()) return STATE_GLUCOSE_DISPLAY;
 
-    // Boot screen: scroll "SugarClock" across the display
-    if (millis() - boot_start_ms < 3000) {
+    // Boot screen: scroll "SugarClock" across the display. Checking the current
+    // screen keeps it from returning when millis() wraps after 49.7 days.
+    if (current_state == STATE_BOOT && millis() - boot_start_ms < 3000) {
         return STATE_BOOT;
     }
 

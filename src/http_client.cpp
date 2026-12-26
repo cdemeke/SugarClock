@@ -532,12 +532,27 @@ void http_configuration_changed() {
  published={};published.reading.force_mode=-1;
  portEXIT_CRITICAL(&published_mux);
 }
+// Reading age wraps to zero after 49.7 days. Hold it at 49 days so an old reading
+// can never look new. Call only while no worker owns the unpublished values.
+static void hold_reading_age() {
+ constexpr uint32_t oldest_ms=49U*86400000U;
+ portENTER_CRITICAL(&published_mux);
+ const uint32_t now=millis();
+ if(published.ever && now-uint32_t(published.last_success)>oldest_ms)
+  published.last_success=published.reading.received_at_ms=now-oldest_ms;
+ if(ever_received && now-uint32_t(last_success_ms)>oldest_ms)
+  last_success_ms=current_reading.received_at_ms=now-oldest_ms;
+ portEXIT_CRITICAL(&published_mux);
+}
 void http_loop() {
     if(fetch_running) return;
     const bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
     if(configuration_changed.exchange(false)) {http_init();}
     else if(complete && config_snapshot().glucose_enabled) {publish_result();++fetch_generation;}
+    // Before every early return: these must keep up while nothing can be fetched.
+    hold_reading_age();
+    scnet::hold_overdue(millis(),dexcom_schedule.deadline);
     if(http_paused) return;
     AppConfig cfg=config_snapshot();
     polling_source=cfg.data_source;

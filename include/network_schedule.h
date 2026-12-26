@@ -4,6 +4,11 @@
 
 namespace scnet {
 inline bool due(uint32_t now, uint32_t deadline) { return int32_t(now-deadline)>=0; }
+// due() reads a deadline over 24.8 days old as the future. Keep work that cannot
+// start (such as during a long Wi-Fi outage) at most one day overdue.
+inline void hold_overdue(uint32_t now, uint32_t& deadline) {
+ if(due(now,deadline+86400000U)) deadline=now-86400000U;
+}
 
 // Dexcom's JSON date is milliseconds since the epoch, optionally with a zone
 // suffix. Reject malformed dates instead of reusing the previous reading's date.

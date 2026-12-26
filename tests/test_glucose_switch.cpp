@@ -12,7 +12,7 @@ bool alert_snoozed=false;unsigned long alert_snooze_start_ms=0;
 constexpr int FAILURE_STALE_COUNT=3,FAILURE_NODATA_COUNT=5;
 unsigned long millis() {return now;}
 bool connection_info_visible=false,state_forced=false;
-DisplayState forced_state=STATE_GLUCOSE_DISPLAY,default_mode=STATE_GLUCOSE_DISPLAY,user_mode=STATE_GLUCOSE_DISPLAY;
+DisplayState forced_state=STATE_GLUCOSE_DISPLAY,current_state=STATE_GLUCOSE_DISPLAY,default_mode=STATE_GLUCOSE_DISPLAY,user_mode=STATE_GLUCOSE_DISPLAY;
 bool weather_startup_pending=false;
 DisplayState toggle_order[12];int toggle_count=0,toggle_index=0;
 char message_buf[64]{};

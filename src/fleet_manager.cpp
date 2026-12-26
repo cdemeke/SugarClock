@@ -763,6 +763,7 @@ void fleet_init() {
 }
 
 void fleet_loop() {
+    if (!worker_running) scnet::hold_overdue(millis(), next_attempt_ms);
     if (worker_running || http_is_fetching() || ota_is_busy() || !wifi_is_connected() || wifi_is_ap_mode() ||
         !time_is_available()) return;
     bool grouped=ble_network_batch_window();
