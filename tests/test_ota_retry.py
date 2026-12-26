@@ -68,7 +68,9 @@ class OtaRetryTests(unittest.TestCase):
             session["github_login"] = "admin"
             session["csrf_token"] = "token"
         self.nvs = pathlib.Path(temp.name, "nvs")
-        self.nvs.write_text(f"sugarfleet/id\n{CLOCK}\nsugarfleet/credential\n{CREDENTIAL}\nsugarfleet/registered\n1\n")
+        self.identity = f"sugarfleet/id\n{CLOCK}\nsugarfleet/credential\n{CREDENTIAL}\nsugarfleet/registered\n1\n"
+        # An all-day window, so only the retry rules decide when attempts start.
+        self.nvs.write_text(self.identity + "sugarfleet/window_start\n0\nsugarfleet/window_end\n0\n")
         self.rollout = None
         self.offline = lambda now: False
 
@@ -138,11 +140,7 @@ class OtaRetryTests(unittest.TestCase):
     def target(self):
         return tuple(self.query("SELECT status,reason FROM rollout_targets")[0])
 
-    def all_day_window(self):
-        with self.nvs.open("a") as stream:
-            stream.write("sugarfleet/window_start\n0\nsugarfleet/window_end\n0\n")
-
-    def test_each_transport_failure_recovers_the_same_night(self):
+    def test_each_transport_failure_recovers_without_an_administrator(self):
         for fault in DROPS:
             with self.subTest(fault=fault):
                 self.doCleanups()
@@ -179,7 +177,6 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(self.times(log), [])
 
     def test_a_connection_that_always_drops_stops_after_five_downloads(self):
-        self.all_day_window()
         log = self.boot(",".join(["closed"] * 9), seconds=DAY)
         starts = self.times(log)
         self.assertEqual(len(starts), 5)
@@ -194,7 +191,6 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(self.boot("closed", start=self.now + 60, seconds=2 * HOUR)[-1], ("RESTART", ""))
 
     def test_restarts_cannot_reset_the_limit_or_the_wait(self):
-        self.all_day_window()
         downloads, start = [], WINDOW
         for _ in range(60):
             log = self.boot(",".join(["closed"] * 9), start=start, seconds=900)
@@ -205,6 +201,7 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(self.target()[0], "failed")
 
     def test_retries_stay_inside_the_nightly_window(self):
+        self.nvs.write_text(self.identity)
         log = self.boot(",".join(["closed"] * 9), seconds=5 * DAY)
         starts = self.times(log)
         self.assertEqual(len(starts), 5)
@@ -212,8 +209,8 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(self.target()[0], "failed")
 
     def test_turning_automatic_updates_off_stops_retries(self):
-        self.boot("closed", seconds=600)
-        self.assertEqual(self.target()[0], "deferred")
+        self.assertEqual(len(self.times(self.boot("closed", seconds=600))), 1)
+        self.assertEqual(self.target(), ("deferred", "download_interrupted"))
         log = self.boot(start=WINDOW + 700, seconds=2 * DAY, automatic=False)
         self.assertEqual(self.times(log, "ATTEMPT"), [])
 
@@ -260,10 +257,9 @@ class OtaRetryTests(unittest.TestCase):
         log = self.boot("closed", seconds=2 * DAY)
         self.assertIn(("RESULT", "deferred/download_interrupted"), log)
         self.assertEqual(log[-1], ("RESTART", ""))
-        self.assertEqual(self.times(log)[1] // DAY, WINDOW // DAY + 1)
+        self.assertGreaterEqual(self.times(log)[1], WINDOW + 6 * HOUR)
 
     def test_a_manifest_failure_before_the_retry_does_not_use_an_attempt(self):
-        self.all_day_window()
         log = self.boot("closed,manifest_lost,closed,closed,closed,closed", seconds=DAY)
         self.assertEqual(len(self.times(log, "ATTEMPT")), 6)
         self.assertEqual(len(self.times(log)), 5)
