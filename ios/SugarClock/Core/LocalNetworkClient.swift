@@ -49,8 +49,8 @@ public enum LocalClockIdentity {
     /// `ESP.getEfuseMac()` holds the MAC little-endian; `%012llX` therefore
     /// prints its bytes in reverse order of the colon-separated station MAC.
     public static func identity(fromMAC mac: String) -> String? {
-        let parts = mac.split(separator: ":")
-        guard parts.count == 6, parts.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) else { return nil }
+        let parts = mac.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6, parts.allSatisfy({ $0.utf8.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
         return parts.reversed().joined().uppercased()
     }
     public static func name(for identity: String) -> String { "SugarClock-" + identity.prefix(6) }
@@ -447,6 +447,11 @@ public enum LocalClockSchema {
     private let minimumSweepInterval: TimeInterval
     private var lastSweep: Date?
     private var activeSearches = 0
+    private struct PartialSweep {
+        var checkedHosts: Set<String> = []
+        var identities: Set<String> = []
+    }
+    private var partialSweep: PartialSweep?
 
     public init(http: LocalHTTP = URLSessionLocalHTTP(), probeHTTP: LocalHTTP = URLSessionLocalHTTP(requestTimeout: 1.5),
                 hosts: @escaping () -> [String] = { LocalSubnet.candidateHosts() }, minimumSweepInterval: TimeInterval = 30) {
@@ -472,27 +477,81 @@ public enum LocalClockSchema {
         guard let lastSweep else { return true }
         return now.timeIntervalSince(lastSweep) >= minimumSweepInterval
     }
+    func shouldSweep(for identity: String) -> Bool {
+        shouldSweep() || canResumeSweep(for: identity)
+    }
+    func canResumeSweep(for identity: String) -> Bool {
+        partialSweep?.identities.contains(identity) == false
+    }
     @discardableResult public func discover() async -> [LocalClockCandidate] {
         lastSweep = Date()
+        partialSweep = nil
         activeSearches += 1; searching = true
         defer { activeSearches -= 1; searching = activeSearches > 0; searched = true }
-        let addresses = hosts()
+        let found = await sweep(hosts()).found
+        if !Task.isCancelled { candidates = found }
+        return found
+    }
+
+    /// Wi-Fi-only recovery can stop at the expected identity. Bluetooth fallback
+    /// and availability checks still finish the sweep. Only discover() publishes
+    /// a complete, fresh list to Add Clock.
+    func recover(until expected: String? = nil) async -> [LocalClockCandidate] {
+        guard !Task.isCancelled else { return [] }
+        // Within the cooldown, a different saved clock can finish the same
+        // sweep. Retry cancelled probes, but don't repeat completed addresses.
+        var progress = PartialSweep()
+        if shouldSweep() {
+            if expected == nil { return await discover() }
+            lastSweep = Date()
+        } else {
+            guard let partialSweep else { return [] }
+            if let expected, partialSweep.identities.contains(expected) { return [] }
+            progress = partialSweep
+        }
+        partialSweep = nil
+        let started = lastSweep
+        let addresses = hosts().filter { !progress.checkedHosts.contains($0) }
+        let result = await sweep(addresses, until: expected)
+        // A manual search may have superseded this one while probes were pending.
+        if Task.isCancelled {
+            if let expected { progress.identities.insert(expected) }
+            if lastSweep == started { partialSweep = progress }
+            return []
+        }
+        if lastSweep == started, expected != nil, result.checked.count < addresses.count {
+            progress.checkedHosts.formUnion(result.checked)
+            progress.identities.formUnion(result.found.map(\.identity))
+            partialSweep = progress
+        }
+        return result.found
+    }
+
+    private func sweep(_ addresses: [String], until expected: String? = nil) async
+        -> (found: [LocalClockCandidate], checked: Set<String>) {
         let http = probeHTTP
         var found: [LocalClockCandidate] = []
-        await withTaskGroup(of: LocalClockCandidate?.self) { group in
-            var next = 0
+        var checked: Set<String> = []
+        await withTaskGroup(of: (String, LocalClockCandidate?).self) { group in
+            var hosts = addresses.makeIterator()
             // Absent addresses cost a full timeout, so breadth decides sweep time.
-            let width = min(64, addresses.count)
-            while next < width { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
-            while let result = await group.next() {
-                if let result { found.append(result) }
-                if Task.isCancelled { group.cancelAll(); continue }
-                if next < addresses.count { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
+            func enqueue() {
+                guard let host = hosts.next() else { return }
+                _ = group.addTaskUnlessCancelled { (host, await Self.probe(host: host, http: http)) }
+            }
+            for _ in 0..<min(64, addresses.count) { enqueue() }
+            while let (host, result) = await group.next() {
+                if Task.isCancelled { group.cancelAll(); break }
+                if expected != nil { checked.insert(host) }
+                if let result {
+                    found.append(result)
+                    if result.identity == expected { group.cancelAll(); break }
+                }
+                enqueue()
             }
         }
         found.sort { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
-        if !Task.isCancelled { candidates = found }
-        return found
+        return (found, checked)
     }
     /// Checks a typed address. Uses the normal timeout: a person is waiting on it.
     public func probe(host: String) async -> LocalClockCandidate? { await Self.probe(host: host, http: http) }
@@ -504,7 +563,7 @@ public enum LocalClockSchema {
 
     nonisolated static func probe(host: String, http: LocalHTTP) async -> LocalClockCandidate? {
         func get(_ path: String, timeout: TimeInterval) async -> [String: Any]? {
-            guard let url = URL(string: "http://\(host)\(path)") else { return nil }
+            guard !Task.isCancelled, let url = URL(string: "http://\(host)\(path)") else { return nil }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
             request.httpMethod = "GET"
             guard let (data, code) = try? await http.send(request), (200..<300).contains(code) else { return nil }

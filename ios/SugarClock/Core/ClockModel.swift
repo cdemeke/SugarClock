@@ -187,7 +187,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var availability:[String:ClockAvailability]=[:]
     private var lastAvailabilitySweep:Date?
     var availabilitySweepInterval:TimeInterval=120
-    /// Clocks found on Wi-Fi that are being added, keyed by synthetic peripheral ID.
+    /// Discovered routes awaiting a verified session, keyed by peripheral ID.
     private var pendingLocalClocks:[UUID:LocalClockCandidate]=[:]
     /// How often a saved Wi-Fi address is rechecked while Bluetooth is pending.
     var localWatchInterval:UInt64=4_000_000_000
@@ -650,7 +650,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let localNetwork else {return nil}
         let saved=clocks.first(where:{$0.peripheral==id}),pending=pendingLocalClocks[id]
         var tried:Set<String>=[]
-        for host in [saved?.host,pending?.host].compactMap({$0}) where tried.insert(host).inserted {
+        for host in [pending?.host,saved?.host].compactMap({$0}) where tried.insert(host).inserted {
             try Task.checkCancellation()
             if !quiet {connectionState="Connecting over Wi-Fi…"}
             if let found=await localNetwork.connect(host:host,expecting:saved?.id ?? pending?.identity) {return found}
@@ -658,10 +658,10 @@ private struct EstablishedRoute:@unchecked Sendable {
         return nil
     }
     private func searchForLocalHost(_ id:UUID,network:LocalClockNetwork) {
-        guard hostSearch==nil,network.shouldSweep(),
-              let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity else {return}
+        guard hostSearch==nil,let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity,
+              network.shouldSweep(for:expected) else {return}
         hostSearch=Task { [weak self] in
-            let found=await network.discover()
+            let found=await network.recover()
             guard let self,!Task.isCancelled else {return}
             self.hostSearch=nil
             self.rememberLocalHosts(found)
@@ -688,12 +688,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// Rate-limited subnet search for this clock's identity, covering a first
     /// Wi-Fi connection and DHCP address changes.
     private func searchLocalNetwork(_ id:UUID,network:LocalClockNetwork) async throws -> (LocalNetworkClockClient,[String:Any])? {
-        guard let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity,
-              network.shouldSweep() else {return nil}
-        let found=await network.discover()
+        guard let expected=clocks.first(where:{$0.peripheral==id})?.id ?? pendingLocalClocks[id]?.identity else {return nil}
+        let found=await network.recover(until:expected)
         try Task.checkCancellation()
-        rememberLocalHosts(found)
+        rememberLocalHosts(found.filter {$0.identity != expected})
         guard let match=found.first(where:{$0.identity==expected}) else {return nil}
+        // Retry a dropped greeting during the sweep cooldown, but let adopt()
+        // persist the new address only after the session has verified it.
+        pendingLocalClocks[id]=match
         return await network.connect(host:match.host,expecting:expected)
     }
     private func adopt(_ next:ClockRequesting,greeting:[String:Any],peripheral id:UUID,link:ClockLink) async throws {
@@ -788,15 +790,17 @@ private struct EstablishedRoute:@unchecked Sendable {
             }
             for await (id,host) in group {if let host {found[id]=host}}
         }
-        if found.count < checkedIDs.count,hostSearch==nil,localNetwork.shouldSweep(),
-           lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
+        guard !Task.isCancelled else {return}
+        if found.count < checkedIDs.count,hostSearch==nil,
+           lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true,
+           localNetwork.shouldSweep() || checkedIDs.contains(where:{found[$0]==nil && localNetwork.canResumeSweep(for:$0)}) {
             lastAvailabilitySweep=Date()
             let missing=checkedIDs.subtracting(found.keys)
-            let candidates=await localNetwork.discover()
+            let candidates=await localNetwork.recover()
+            guard !Task.isCancelled else {return}
             rememberLocalHosts(candidates)
             for candidate in candidates where missing.contains(candidate.identity) {found[candidate.identity]=candidate.host}
         }
-        guard !Task.isCancelled else {return}
         let currentOpenID=selected?.id
         var next=Dictionary<String,ClockAvailability>(minimumCapacity:checkedIDs.count)
         for clock in clocks where clock.id != currentOpenID {
@@ -1237,6 +1241,7 @@ private struct EstablishedRoute:@unchecked Sendable {
             return
         }
         if selected?.id==clock.id {disconnect()}
+        pendingLocalClocks[clock.peripheral]=nil
         clocks.removeAll(where:{$0.id==clock.id});saveReceipts.removeValue(forKey:clock.id)
         SchemaCache(preferences:preferences).remove(clock.id);remember()
     }
