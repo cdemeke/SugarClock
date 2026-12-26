@@ -47,6 +47,8 @@ bool wifi_scan_in_progress() {return scan_running;}
 int wifi_scan_count() {return scan_cache_count;}
 const WifiScanEntry* wifi_scan_get(int i) {return (i>=0 && i<scan_cache_count) ? &scan_cache[i] : nullptr;}
 bool ota_is_busy() {return otaBusy;}
+bool ble_is_active() {return false;}
+bool wifi_sync_sleep(bool) {return true;}
 #include "wifi_scan.inc"
 #include "ble_scan.inc"
 int main() {

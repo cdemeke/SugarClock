@@ -5,6 +5,8 @@ void ble_pairing_window();
 void ble_identify();
 void ble_render();
 bool ble_is_connected();
+bool ble_is_active();
+bool ble_is_pairing_open();
 
 void ble_suspend_for_ota();
 
