@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 import uuid
-from fleet.sugarfleet import create_app, telemetry
+from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
 from fleet.sugarfleet.util import now_epoch
@@ -247,6 +247,8 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(len(overview["daily"]), 1)
 
     def test_hourly_and_overview_counts_at_checkin_boundaries(self):
+        from fleet.sugarfleet import telemetry
+
         now = now_epoch()
         day = 86400
         ages = (
