@@ -18,7 +18,22 @@ static WeatherPreFetchCallback pre_fetch_cb=nullptr;
 static std::atomic<bool> force_requested{false},force_inflight{false};
 static std::atomic<bool> fetch_running{false},fetch_complete{false};
 static WeatherSnapshot worker_result;
-static AppConfig worker_config;
+
+// The worker outlives the scheduler's snapshot. Own only the request fields.
+struct WeatherRequest {
+    char weather_api_key[sizeof(AppConfig::weather_api_key)];
+    char weather_city[sizeof(AppConfig::weather_city)];
+    bool weather_use_f;
+
+    void copy_from(const AppConfig& cfg) {
+        strncpy(weather_api_key, cfg.weather_api_key, sizeof(weather_api_key) - 1);
+        weather_api_key[sizeof(weather_api_key) - 1] = '\0';
+        strncpy(weather_city, cfg.weather_city, sizeof(weather_city) - 1);
+        weather_city[sizeof(weather_city) - 1] = '\0';
+        weather_use_f = cfg.weather_use_f;
+    }
+};
+static WeatherRequest worker_config;
 static bool worker_ok=false,worker_holds_network=false;
 
 WeatherSnapshot weather_snapshot() {
@@ -72,7 +87,7 @@ static void url_encode_query(const char* src, char* dst, size_t dst_len) {
 }
 
 // Build the weather API URL with auto-detected location type
-static void build_weather_url(const AppConfig& cfg, char* url, size_t url_len) {
+static void build_weather_url(const WeatherRequest& cfg, char* url, size_t url_len) {
     const char* units = cfg.weather_use_f ? "imperial" : "metric";
     char encoded_city[192];
     url_encode_query(cfg.weather_city, encoded_city, sizeof(encoded_city));
@@ -100,7 +115,7 @@ static void build_weather_url(const AppConfig& cfg, char* url, size_t url_len) {
 }
 
 // Internal fetch logic (shared by loop and force_fetch)
-static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
+static bool weather_do_fetch(const WeatherRequest& cfg, WeatherSnapshot& result) {
     auto& current_weather=result.reading;
     auto& last_http_code=result.http_code;
     auto& last_response=result.response;
@@ -228,7 +243,8 @@ void weather_loop() {
     const bool needs_network=strlen(cfg.weather_api_key) && strlen(cfg.weather_city) && wifi_is_connected();
     if(needs_network && !ble_acquire_network()) return;
     forced=force_requested.exchange(false);force_inflight=forced;worker_holds_network=needs_network;
-    worker_config=cfg;worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
+    worker_config.copy_from(cfg);
+    worker_result=weather_snapshot();last_poll_ms=millis();fetch_running=true;
     // Drawing belongs to the engine task, before HTTPS starts on the worker.
     if(needs_network && pre_fetch_cb) pre_fetch_cb();
     if(xTaskCreate(weather_worker,"weather_https",12288,nullptr,1,nullptr)!=pdPASS) {

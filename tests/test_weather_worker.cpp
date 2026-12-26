@@ -3,13 +3,15 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include "config_manager.h"
 #include "weather_client.h"
 using std::max;
 using portMUX_TYPE=int;
 constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1;
 void portENTER_CRITICAL(int*) {}
 void portEXIT_CRITICAL(int*) {}
-struct AppConfig {bool weather_enabled=false;char weather_api_key[48]="test";char weather_city[64]="London,GB";int weather_poll_min=5;} cfg;
+AppConfig cfg{};
 AppConfig config_snapshot() {return cfg;}
 unsigned long now=1000;
 unsigned long millis() {return now;}
@@ -24,15 +26,53 @@ int xTaskCreate(void (*worker)(void*),const char*,int,void*,int,void*) {
     if(taskFails) return 0;
     ++tasks;pendingWorker=worker;return pdPASS;
 }
-bool weather_do_fetch(const AppConfig&,WeatherSnapshot& result) {
-    assert(lease);++fetches;result.http_code=fetchOK ? 200:503;
+template<class Request>
+bool weather_do_fetch(const Request& settings,WeatherSnapshot& result) {
+    ++fetches;
+    if(!settings.weather_api_key[0] || !settings.weather_city[0]) {
+        assert(!lease);result.http_code=0;return false;
+    }
+    assert(lease);result.http_code=fetchOK ? 200:503;
     if(fetchOK) {result.reading.temp=70;result.reading.valid=true;result.ever_received=true;}
     return fetchOK;
 }
 void redraw() {++redraws;}
 #include "weather_worker.inc"
 
+static_assert(sizeof(worker_config) == sizeof(cfg.weather_api_key) + sizeof(cfg.weather_city) +
+                                       sizeof(cfg.weather_use_f));
+
+void testRequestSnapshot() {
+    // A pending worker owns the full strings and unit even after a settings edit.
+    const std::string key(sizeof(cfg.weather_api_key) - 1, 'k');
+    const std::string city(sizeof(cfg.weather_city) - 1, 'c');
+    strcpy(cfg.weather_api_key, key.c_str());
+    strcpy(cfg.weather_city, city.c_str());
+    cfg.weather_use_f=true;
+    fetchOK=true;
+    assert(weather_force_fetch());weather_loop();
+    assert(fetch_running && lease);
+    cfg.weather_api_key[0]=cfg.weather_city[0]='\0';
+    cfg.weather_use_f=false;
+    weather_loop();
+    assert(key == worker_config.weather_api_key && city == worker_config.weather_city);
+    assert(worker_config.weather_use_f);
+    pendingWorker(nullptr);weather_loop();
+    assert(weather_last_force_ok());
+
+    // A forced local error must not reuse a prior key, city or unit.
+    assert(weather_force_fetch());weather_loop();
+    assert(fetch_running && !lease);
+    assert(!worker_config.weather_api_key[0] && !worker_config.weather_city[0] && !worker_config.weather_use_f);
+    pendingWorker(nullptr);weather_loop();
+    assert(!weather_force_pending() && !weather_last_force_ok() && weather_get_last_http_code()==0);
+    assert(weather_has_data() && acquisitions==releases);
+}
+
 int main() {
+    strcpy(cfg.weather_api_key,"test");
+    strcpy(cfg.weather_city,"London,GB");
+    cfg.weather_poll_min=5;
     weather_init();pre_fetch_cb=redraw;
     weather_set_paused(true);assert(!weather_force_fetch());
     weather_set_paused(false);assert(weather_force_fetch());
@@ -65,4 +105,5 @@ int main() {
     assert(fetch_running && !weather_force_pending() && lease);
     pendingWorker(nullptr);weather_loop();
     assert(!lease && weather_force_generation()==3);
+    testRequestSnapshot();
 }
