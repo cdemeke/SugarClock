@@ -10,6 +10,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Mac WiFi setup with synthetic networks
+        run: |
+          app=onboarding/TC001Setup/TC001Setup
+          swiftc -parse-as-library tests/test_mac_wifi.swift "$app/Helpers/WiFiHelper.swift" \
+            "$app/Models/SetupState.swift" -o "$RUNNER_TEMP/test-mac-wifi"
+          "$RUNNER_TEMP/test-mac-wifi"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
