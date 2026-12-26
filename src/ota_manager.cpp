@@ -75,7 +75,7 @@ public:
         const int limit = _size == -1 ? OTA_MANIFEST_MAX_BYTES + 1 : _size;
         int used = 0;
         while (used < limit) {
-            int n = readSome(body + used, limit - used);
+            int n = readSome(body + used, limit - used, _tcpTimeout);
             if (n <= 0) return n == 0 && _size == -1 ? used : -1;
             used += n;
         }
@@ -84,8 +84,9 @@ public:
 
 private:
     uint32_t last_read_ms_ = 0;
+    uint32_t framing_start_ms_ = 0;
 
-    int readSome(char* out, int capacity) {
+    int readSome(char* out, int capacity, uint32_t timeout_ms) {
         for (;;) {
             // connected() probes TLS again and can swallow the close reason.
             const int pending = _client->available();
@@ -93,15 +94,24 @@ private:
                 ? _client->read(reinterpret_cast<uint8_t*>(out), min(pending, capacity)) : 0;
             const uint32_t now = millis();
             const uint32_t idle = now - last_read_ms_;
-            if (idle > _tcpTimeout || n < 0) return -1;
+            if (idle > timeout_ms || n < 0) return -1;
             if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
             if (n > 0) {
                 last_read_ms_ = now;
                 return n;
             }
-            if (idle >= _tcpTimeout) return -1;
+            if (idle >= timeout_ms) return -1;
             delay(1);
         }
+    }
+
+    // Even "\r\n2000\r\n" fits at one byte per idle interval. Extensions
+    // and trailers alone must not renew this allowance while polling is paused.
+    bool readFramingByte(char* out) {
+        const uint32_t budget = 8U * _tcpTimeout;
+        const uint32_t elapsed = last_read_ms_ - framing_start_ms_;
+        if (elapsed > budget) return false;
+        return readSome(out, 1, min(uint32_t(_tcpTimeout), budget - elapsed)) == 1;
     }
 
     // Bound both per-line scratch space and total framing. Even 8,192
@@ -109,13 +119,13 @@ private:
     static constexpr int LINE_BYTES = 256;
     bool readLine(char (&line)[LINE_BYTES], int& budget) {
         for (int i = 0; i < LINE_BYTES && budget >= 2; ++i) {
-            if (readSome(line + i, 1) != 1) return false;
+            if (!readFramingByte(line + i)) return false;
             --budget;
             if (line[i] == '\r') {
                 line[i] = '\0';
                 --budget;
                 char lf;
-                return readSome(&lf, 1) == 1 && lf == '\n';
+                return readFramingByte(&lf) && lf == '\n';
             }
             unsigned char c = line[i];
             if ((c < ' ' && c != '\t') || c == 127) return false;
@@ -128,6 +138,7 @@ private:
                                           "0123456789!#$%&'*+-.^_`|~";
         char line[LINE_BYTES];
         int budget = 6 * OTA_MANIFEST_MAX_BYTES;
+        framing_start_ms_ = last_read_ms_;
         int used = 0;
         for (;;) {
             if (!readLine(line, budget)) return -1;
@@ -157,10 +168,11 @@ private:
             }
             int end = used + size;
             while (used < end) {
-                int n = readSome(body + used, end - used);
+                int n = readSome(body + used, end - used, _tcpTimeout);
                 if (n <= 0) return -1;
                 used += n;
             }
+            framing_start_ms_ = last_read_ms_;
             if (!readLine(line, budget) || line[0]) return -1;
         }
     }

@@ -27,7 +27,7 @@ struct Peer {
 
 // Cross the 32-bit millis boundary during every long wait.
 uint32_t millis() { return UINT32_MAX - 4000 + peer.elapsed; }
-void delay(uint32_t ms) { peer.elapsed += ms; assert(peer.elapsed <= 120000); }
+void delay(uint32_t ms) { peer.elapsed += ms; assert(peer.elapsed <= 305000); }
 
 struct WiFiClientSecure {
     void setCACert(const char* roots) { assert(roots == OTA_TRUSTED_ROOTS_PEM); }
@@ -149,6 +149,28 @@ int main() {
     peer.encoding = HTTPC_TE_CHUNKED;
     peer.packets = {{0, "2\r\n{}\r\n0 ; \t"}, {14000, "mode=ok\r\n\r\n"}};
     expect(14000, "{}");
+
+    // A proxy can send only metadata before or after a valid body.
+    // Accept buffered framing at the deadline but never wait past it.
+    for (bool trailer : {false, true}) {
+        for (unsigned end : {120000, 120001, 300000}) {
+            peer.encoding = HTTPC_TE_CHUNKED;
+            peer.close_at = 305000;
+            peer.packets = {{0, trailer ? "2\r\n{}\r\n0\r\nX-Proxy: " : "2;proxy="}};
+            for (unsigned t = 13000; t < end; t += 13000)
+                peer.packets.emplace_back(t, "x");
+            peer.packets.emplace_back(end, trailer ? "\r\n\r\n" : "\r\n{}\r\n0\r\n\r\n");
+            expect(120000, end == 120000 ? "{}" : "");
+        }
+    }
+    // Each payload restarts the framing allowance. A full transfer can
+    // take longer, even with one byte per idle interval across millis wrap.
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.close_at = 305000;
+    unsigned arrival = 0;
+    for (char c : String("1\r\n{\r\n1\r\n}\r\n0\r\n\r\n"))
+        peer.packets.emplace_back(arrival += 15000, String(1, c));
+    expect(arrival, "{}");
 
     // Include worst-case fragmentation, an overlong line and excess metadata.
     String tiny;
