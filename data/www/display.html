@@ -137,10 +137,11 @@
         });
 
         let glucoseDisplayLocked = false;
+        let changingDisplay = false;
         function updateDisplayLock(locked){
             const wasLocked=glucoseDisplayLocked;
             glucoseDisplayLocked=locked===true;
-            document.querySelectorAll('.display-nav-btn').forEach(button=>button.disabled=glucoseDisplayLocked);
+            document.querySelectorAll('.display-nav-btn').forEach(button=>button.disabled=changingDisplay||glucoseDisplayLocked);
             const status=document.getElementById('display-control-status');
             if(glucoseDisplayLocked)I18n.text(status, 'Blood sugar display is locked while glucose is low.');
             else if(wasLocked)I18n.text(status, '', false);
@@ -209,6 +210,8 @@
         }
 
         async function changeDisplay(direction){
+            if(changingDisplay||glucoseDisplayLocked)return;
+            changingDisplay=true;
             const status=document.getElementById('display-control-status');
             const buttons=document.querySelectorAll('.display-nav-btn');
             buttons.forEach(button=>button.disabled=true);
@@ -218,11 +221,13 @@
                 const result=await response.json();
                 updateDisplayLock(result.locked);
                 if(!response.ok)throw new Error(result.error||'Unable to change display');
+                // A pre-change GET can still report the previous mode, even on a 304.
+                liveDisplay.cancelPendingFrame?.();
                 if(result.mode)I18n.text(document.getElementById('display-state'), friendlyMode(result.mode));
                 I18n.text(status, result.message || 'Clock display changed');
-                setTimeout(()=>{refresh();liveDisplay.refresh();},200);
+                setTimeout(()=>{if(!document.hidden){refresh();liveDisplay.refresh();}},200);
             }catch(e){I18n.text(status, e.message || 'Unable to change display');}
-            finally{buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
+            finally{changingDisplay=false;buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
         }
 
         refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);loadCapabilities();
