@@ -1606,6 +1606,33 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(server.requests.filter {$0.hasPrefix("POST ") && $0.contains("/api/ota/")}.count,2)
         model.suspend()
     }
+    func testFirmwareWatchConfirmsAnUpdateSeenDuringItsStartupCheck() async {
+        let server=officeServer()
+        server.mutateClock(at:"192.168.1.81") {
+            $0.queueOTARequests=true
+            // An offered version is shown while the clock is idle.
+            $0.otaStatus=["state":"idle","available_version":"0.3.1","request_pending":false,"request_failed":false]
+        }
+        let (model,radio,_,id)=fixture(server:server)
+        radio.holdConnection=true
+        await model.connect(id)
+        XCTAssertEqual((model.status["ota"] as? [String:Any])?["available_version"] as? String,"0.3.1")
+        XCTAssertFalse(model.updatingClock,"Showing an offer must not start an update")
+        XCTAssertFalse(server.requests.contains {$0.hasPrefix("POST ")})
+        model.updatePollInterval=1_000_000
+        await model.command("ota.install")
+        server.mutateClock(at:"192.168.1.81") {
+            $0.firmware="0.3.1"
+            $0.otaStatus=["state":"idle","pending_verification":true,"request_pending":false,"request_failed":false]
+        }
+        let reads=server.requests.filter {$0.hasSuffix("/api/ota/status")}.count
+        await settle {!model.updatingClock || server.requests.filter {$0.hasSuffix("/api/ota/status")}.count>reads+2}
+        XCTAssertTrue(model.updatingClock,"The new firmware is still checking itself")
+        server.mutateClock(at:"192.168.1.81") {$0.otaStatus["pending_verification"]=false}
+        await settle {!model.updatingClock}
+        XCTAssertTrue(model.updateMessage.contains("0.3.1 passed startup validation"),model.updateMessage)
+        model.suspend()
+    }
     func testBackgroundCancellationOfFirmwareWatchDoesNotReportTimeoutLater() async {
         let server=officeServer()
         server.mutateClock(at:"192.168.1.81") {

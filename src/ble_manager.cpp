@@ -211,12 +211,12 @@ void status(JsonObject o) {
  o["free_heap"]=ESP.getFreeHeap();o["min_heap"]=ESP.getMinFreeHeap();
  o["largest_block"]=heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
  o["bonds"]=NimBLEDevice::getNumBonds();o["pairing_open"]=windowOpen();
+ // Read pending first: a false value guarantees the snapshot and failure flag are final.
+ bool pending=fleet_request_pending();
  OtaStatusSnapshot s;ota_get_status(s);JsonObject ota=o["ota"].to<JsonObject>();
  ota["state"]=ota_state_name(s.state);ota["progress"]=s.progress;ota["current_version"]=s.current_version;
  ota["available_version"]=s.available_version;ota["error"]=s.last_error;ota["deferral"]=s.safety_reason;
  ota["pending_verification"]=s.pending_verification;
- // Read pending first: a false value guarantees the failure flag is final.
- bool pending=fleet_request_pending();
  ota["request_pending"]=pending;ota["request_failed"]=!pending && fleet_request_failed();
 }
 void execute(JsonDocument& in,JsonDocument& out) {

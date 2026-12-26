@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -464,5 +465,62 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals("Bedroom", coordinator.state.value.selected?.nickname)
         assertTrue("device_name" in coordinator.state.value.settingsDraft.changed)
         assertEquals("Bedroom", coordinator.state.value.settingsDraft.text["device_name"])
+    }
+
+    @Test
+    fun updateMonitorConfirmsAnUpdateSeenDuringItsStartupCheck() = runTest {
+        var version = "0.3.6"
+        var ota = mapOf<String, Any?>("state" to "idle", "available_version" to "0.3.7")
+        var statusReads = 0
+        val posts = mutableListOf<String>()
+        val http = StubLocalHTTP { req ->
+            val path = req.url.substringAfter("192.168.1.82")
+            if (req.method == "POST") posts += path
+            when (path) {
+                "/api/debug" -> LocalHttpResponse(200, """{"mac":"0c:79:17:21:57:88"}""".toByteArray())
+                "/api/status" -> LocalHttpResponse(200, """{"firmware_version":"$version","wifi_connected":true,"glucose":118,"valid":true}""".toByteArray())
+                "/api/config" -> LocalHttpResponse(200, """{"brightness":77,"configuration_saved":true}""".toByteArray())
+                "/api/ota/install" -> LocalHttpResponse(202, """{"status":"queued"}""".toByteArray())
+                "/api/ota/status" -> {
+                    statusReads++
+                    LocalHttpResponse(
+                        200,
+                        JsonCodec.encodeSorted(
+                            mapOf("current_version" to version, "request_pending" to false, "request_failed" to false) + ota
+                        ).toByteArray(),
+                    )
+                }
+                else -> LocalHttpResponse(200, "{}".toByteArray())
+            }
+        }
+        val testScope = TestScope(StandardTestDispatcher(testScheduler))
+        val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf("192.168.1.82") })
+        val coordinator = ClockCoordinator(
+            transport = StubConnectionTransport(powered = false),
+            localNetwork = network,
+            preferences = MemoryPreferencesStore(),
+            localSettingsStore = MemoryLocalSettingsStore(),
+            loadSaved = false,
+            retryDelayMs = 10L,
+            scope = testScope,
+        )
+        coordinator.addLocalClock(network.discover().first())
+        assertEquals("0.3.7", coordinator.state.value.status["ota"].asStringMapOrNull()!!["available_version"])
+        assertFalse("Showing an offer must not start an update", coordinator.state.value.updatingClock)
+        assertTrue(posts.isEmpty())
+
+        coordinator.command("ota.install")
+        version = "0.3.7"
+        ota = mapOf("state" to "idle", "pending_verification" to true)
+        val reads = statusReads
+        delay(10_000L)
+        assertTrue(statusReads > reads)
+        assertTrue("The new firmware is still checking itself", coordinator.state.value.updatingClock)
+
+        ota = mapOf("state" to "idle", "pending_verification" to false)
+        delay(5_000L)
+        assertFalse(coordinator.state.value.updatingClock)
+        assertEquals("Reconnected. Firmware 0.3.7 passed startup validation.", coordinator.state.value.updateMessage)
+        assertEquals(listOf("/api/ota/install"), posts)
     }
 }
