@@ -41,6 +41,7 @@ import CoreBluetooth
     var scanResultsReads=0
     var holdSave=false
     var holdHello=false
+    var holdReadFor:String?
     var holdSchema=false
     var holdSettings=false
     var holdConnection=false
@@ -116,6 +117,7 @@ import CoreBluetooth
         response=try JSONSerialization.data(withJSONObject:reply);responseID=frame.id;offset=0
     }
     func read() async throws -> Data {
+        if let holdReadFor,operations.last==holdReadFor {try await pauseUntilReleased()}
         if holdHello,operations.last=="hello" {try await pauseUntilReleased()}
         if holdSchema,operations.last=="schema.get" {try await pauseUntilReleased()}
         if failNextRead {failNextRead=false;throw ClockError.timeout}
@@ -874,6 +876,88 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertFalse(duringUpdate)
         XCTAssertTrue(model.updatingClock)
         model.suspend()
+    }
+    func testVerifiedResumeRefreshesStatusAfterSettingsWithoutRetryingAFailedCheck() async throws {
+        for fail in [false,true] {
+            let (model,radio,_,id)=fixture()
+            await model.connect(id)
+            let previous=try XCTUnwrap(model.lastStatusRefresh)
+            model.suspend()
+            radio.operations=[]
+            radio.failStatus=fail
+            model.resume(now:Date().addingTimeInterval(20))
+            try await Task.sleep(for:.milliseconds(350))
+            let expected=["hello","settings.get","status.get"] + (fail ? ["hello","settings.get"]:[])
+            XCTAssertEqual(radio.operations,expected)
+            XCTAssertEqual(model.lastStatusRefresh==previous,fail)
+            XCTAssertTrue(model.canSend)
+            model.suspend()
+        }
+    }
+    func testDueResumeLeavesControlsReadyAndCancelsStalledStatusInBackground() async throws {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        let previous=try XCTUnwrap(model.lastStatusRefresh)
+        model.suspend()
+        radio.operations=[]
+        radio.holdReadFor="status.get"
+        model.resume(now:Date().addingTimeInterval(20))
+        await settle {model.canSend}
+        XCTAssertTrue(model.canChooseAnotherClock)
+        XCTAssertEqual(radio.operations,["hello","settings.get"])
+        model.resume() // A second active callback must not cancel or duplicate the check.
+        try await Task.sleep(for:.milliseconds(250))
+        await settle {radio.waiting != nil}
+        XCTAssertTrue(model.checkingConnection)
+        XCTAssertEqual(radio.operations,["hello","settings.get","status.get"])
+        model.suspend()
+        await settle {!model.busy && radio.waiting==nil}
+        XCTAssertEqual(model.lastStatusRefresh,previous)
+        XCTAssertFalse(model.sessionReady)
+        XCTAssertEqual(radio.attempts,2)
+    }
+    func testResumeHeartbeatYieldsToDirectBluetoothCommand() async throws {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        model.suspend()
+        radio.operations=[]
+        radio.holdReadFor="identify"
+        model.resume(now:Date().addingTimeInterval(20))
+        await settle {model.canSend}
+        let identify=Task {await model.identifyClock()}
+        await settle {radio.waiting != nil}
+        try await Task.sleep(for:.milliseconds(350))
+        XCTAssertEqual(radio.operations,["hello","settings.get","identify"])
+        let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+        let sent=await identify.value
+        XCTAssertTrue(sent)
+        XCTAssertTrue(model.canSend)
+        XCTAssertEqual(radio.attempts,2)
+        model.suspend()
+    }
+    func testResumeHeartbeatSkipsFreshRebootedAndConstrainedSessions() async throws {
+        for scenario in ["brief","reboot","constrained","refreshed","switch"] {
+            let (model,radio,_,id)=fixture()
+            await model.connect(id)
+            model.suspend()
+            radio.operations=[]
+            if scenario=="reboot" {radio.bootID+=1}
+            if scenario=="constrained" {radio.packetLimit=20}
+            model.resume(now:Date().addingTimeInterval(scenario=="brief" ? 19:20))
+            await settle {model.canSend}
+            if scenario=="refreshed" {await model.checkConnection()}
+            if scenario=="switch" {
+                let second=UUID()
+                radio.identity="clock-b"
+                await model.connect(second)
+                XCTAssertEqual(model.selected?.id,"clock-b")
+            }
+            try await Task.sleep(for:.milliseconds(350))
+            let expected=["reboot","refreshed","switch"].contains(scenario) ? 1:0
+            XCTAssertEqual(radio.operations.filter {$0=="status.get"}.count,expected,scenario)
+            XCTAssertTrue(model.canSend,scenario)
+            model.suspend()
+        }
     }
     func testWarmReconnectLoadsActualSettingsWithoutWaitingForStatus() async throws {
         let (model,radio,_,id)=fixture()
