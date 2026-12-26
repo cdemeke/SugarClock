@@ -1,15 +1,16 @@
 """Fresh-install staging must retain everything except exact embedded copies."""
+import gc
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import generate_web_assets as web
-from installer_files import copy_overlays
+from installer_files import stage_filesystem
 
 
 class InstallerFilesTests(unittest.TestCase):
@@ -18,18 +19,31 @@ class InstallerFilesTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.data = root / "data"
-        self.stage = root / "stage"
-        self.stage.mkdir()
         shutil.copytree(ROOT / "data/www", self.data / "www")
         paths = patch.multiple(web, DATA_WWW_DIR=self.data / "www",
                                INCLUDE_DIR=root / "include", SRC_DIR=root / "src")
         paths.start()
         self.addCleanup(paths.stop)
 
+    def stage(self, embedded):
+        env = Mock(spec=["subst", "Replace"])
+        env.subst.return_value = str(self.data)
+        # Run the hook's exit cleanup at test teardown instead of process exit.
+        with patch("installer_files.atexit.register", self.addCleanup):
+            stage_filesystem(env, embedded)
+        env.subst.assert_called_once_with("$PROJECT_DATA_DIR")
+        env.Replace.assert_called_once()
+        staged = Path(env.Replace.call_args.kwargs["PROJECT_DATA_DIR"])
+        self.assertNotEqual(staged.resolve(), self.data.resolve())
+        # SCons consumes the directory after the hook's local variables are gone.
+        gc.collect()
+        self.assertTrue(staged.is_dir())
+        return staged
+
     def test_fresh_image_has_no_second_web_ui(self):
         embedded = web.generate_web_assets()
-        copy_overlays(self.data, self.stage, embedded)
-        self.assertEqual(list(self.stage.iterdir()), [])
+        staged = self.stage(embedded)
+        self.assertEqual(list(staged.iterdir()), [])
         self.assertEqual(embedded["www/index.html"], (self.data / "www/index.html").read_bytes())
 
     def test_overlays_and_custom_web_files_survive(self):
@@ -46,9 +60,11 @@ class InstallerFilesTests(unittest.TestCase):
             path = self.data / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        copy_overlays(self.data, self.stage, embedded)
-        self.assertEqual(files, {p.relative_to(self.stage).as_posix(): p.read_bytes()
-                                for p in self.stage.rglob("*") if p.is_file()})
+        staged = self.stage(embedded)
+        self.assertEqual(files, {p.relative_to(staged).as_posix(): p.read_bytes()
+                                 for p in staged.rglob("*") if p.is_file()})
+        for name, content in files.items():
+            self.assertEqual((self.data / name).read_bytes(), content)
 
     def test_incomplete_ui_stops_generation(self):
         (self.data / "www/style.css").unlink()
