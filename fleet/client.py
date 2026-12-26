@@ -242,6 +242,7 @@ class FleetClient:
         *,
         params: dict[str, str] | None = None,
         body: dict | None = None,
+        installation_id: str | None = None,
     ) -> dict:
         if not path.startswith("/admin/api/"):
             raise FleetClientError(f"Refusing non-API path: {path}")
@@ -255,6 +256,10 @@ class FleetClient:
             "User-Agent": "SugarClock-Fleet-MCP/1",
             "Authorization": f"Bearer {self._token}",
         }
+        if installation_id is not None:
+            # Keep identifiers out of request URLs and bypass previously cached inventories.
+            headers["X-SugarClock-Installation-ID"] = installation_id
+            headers["Cache-Control"] = "no-cache, no-store"
         data = None
         if body is not None:
             data = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -299,12 +304,11 @@ class FleetClient:
         installation_id: str | None = None,
     ) -> dict:
         params = {"state": state or "", "channel": channel or ""}
-        if installation_id is not None:
-            # Only canonical UUIDs can match. Keep arbitrary tool input out of URLs.
-            if not INSTALLATION_ID_RE.fullmatch(installation_id):
-                return {"devices": []}
-            params["installation_id"] = installation_id
-        return self.request("GET", "/admin/api/devices", params=params)
+        if installation_id is None:
+            return self.request("GET", "/admin/api/devices", params=params)
+        if not INSTALLATION_ID_RE.fullmatch(installation_id):
+            return {"devices": []}
+        return self.request("GET", "/admin/api/devices", params=params, installation_id=installation_id)
 
     def get_device(self, device_id: int) -> dict:
         if type(device_id) is not int or device_id <= 0:

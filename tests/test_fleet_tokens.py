@@ -187,20 +187,27 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         self.assertEqual(stray.get_json()["error"]["code"], "invalid_candidate_devices")
 
     def test_device_installation_filter_requires_read_and_composes_with_inventory_filters(self):
-        path = "/admin/api/devices?installation_id=" + DEV_CLOCK_UUID.upper()
+        path = "/admin/api/devices"
+        header = "X-SugarClock-Installation-ID"
         _, writer = self._mint(["releases:sync"])
-        denied = self.client.get(path, headers=self._bearer(writer))
+        denied = self.client.get(path, headers={**self._bearer(writer), header: DEV_CLOCK_UUID})
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.json["error"]["code"], "insufficient_scope")
 
         _, reader = self._mint(["read"])
-        headers = self._bearer(reader)
-        result = self.client.get(path, headers=headers).json["devices"]
-        self.assertEqual([d["installation_id"] for d in result], [DEV_CLOCK_UUID])
-        for extra in ("&channel=preview", "&state=blocked"):
+        headers = {**self._bearer(reader), header: DEV_CLOCK_UUID.upper()}
+        filtered = self.client.get(path, headers=headers)
+        full = self.client.get(path, headers=self._bearer(reader))
+        for response in (filtered, full):
+            self.assertTrue(response.cache_control.private)
+            self.assertTrue(response.cache_control.no_store)
+            self.assertIn(header, response.vary)
+        self.assertEqual(len(full.json["devices"]), 2)
+        self.assertEqual([d["installation_id"] for d in filtered.json["devices"]], [DEV_CLOCK_UUID])
+        for extra in ("?channel=preview", "?state=blocked"):
             self.assertEqual(self.client.get(path + extra, headers=headers).json, {"devices": []})
         for invalid in ("", "not-a-uuid", DEV_CLOCK_UUID.replace("-", "")):
-            response = self.client.get("/admin/api/devices?installation_id=" + invalid, headers=headers)
+            response = self.client.get(path, headers={**headers, header: invalid})
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response.json["error"]["code"], "invalid_installation_id")
 

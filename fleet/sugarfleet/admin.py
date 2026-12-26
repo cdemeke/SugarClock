@@ -5,6 +5,7 @@ import uuid
 
 from flask import (
     Blueprint,
+    after_this_request,
     current_app,
     redirect,
     render_template,
@@ -39,6 +40,7 @@ from .util import (
 from .validation import validate_command, validate_expiration
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
+INSTALLATION_HEADER = "X-SugarClock-Installation-ID"
 
 
 @bp.errorhandler(ApiError)
@@ -188,9 +190,17 @@ def releases_page():
 @admin_required
 @scope_required("read")
 def api_devices():
+    @after_this_request
+    def prevent_inventory_caching(response):
+        # The full inventory and individual installations share the same URL.
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.vary.add(INSTALLATION_HEADER)
+        return response
+
+    installation_id = request.headers.get(INSTALLATION_HEADER)
     state = request.args.get("state")
     channel = request.args.get("channel")
-    installation_id = request.args.get("installation_id")
     if installation_id is None:
         rows = get_db().execute("SELECT * FROM devices ORDER BY last_seen DESC")
     else:

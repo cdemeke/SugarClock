@@ -191,12 +191,17 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
             {"id": 3, "installation_id": self.kitchen_uuid},
         ]}
         args = {"installation_id": self.kitchen_uuid}
-        with patch.object(client, "request", side_effect=[legacy, {"device": {"id": 2}}]) as request:
+        replies = [io.BytesIO(json.dumps(legacy).encode()), io.BytesIO(b'{"device":{"id":2}}')]
+        with patch.object(client._opener, "open", side_effect=replies) as opener:
             error, result = self._call(mcp, "fleet_get_device", args)
             self.assertFalse(error, result)
             self.assertEqual(result["device"]["id"], 2)
-            self.assertEqual(request.call_args_list[0].kwargs["params"]["installation_id"], self.kitchen_uuid)
-            request.assert_called_with("GET", "/admin/api/devices/2")
+            inventory, detail = [call.args[0] for call in opener.call_args_list]
+            self.assertEqual(inventory.full_url, self.base_url + "/admin/api/devices")
+            self.assertEqual(inventory.get_header("X-sugarclock-installation-id"), self.kitchen_uuid)
+            self.assertEqual(inventory.get_header("Cache-control"), "no-cache, no-store")
+            self.assertEqual(detail.full_url, self.base_url + "/admin/api/devices/2")
+            self.assertFalse(detail.has_header("X-sugarclock-installation-id"))
 
         with patch.object(client, "request", return_value=legacy) as request:
             args = {"installation_id": "00000000-0000-0000-0000-000000000000"}
