@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <ArduinoJson.h>
+#include "config_manager.h"
 #include "wifi_manager.h"
 constexpr int WIFI_SCAN_FAILED=-2,WIFI_SCAN_RUNNING=-1,WIFI_AP_STA=3,WIFI_MODE_NULL=0,WIFI_STA=1;
 struct String {
@@ -40,15 +41,41 @@ unsigned long scan_completed_ms=0;
 WifiScanEntry scan_cache[WIFI_SCAN_MAX];
 int scan_cache_count=0;
 bool auth_mode_is_enterprise(uint8_t enc) {return enc==5;}
-bool config_has_wifi() {return false;}
-void params_from_config(WifiTrialParams&) {}
-void start_attempt(WifiTrialParams&) {}
+void config_lock() {}
+void config_unlock() {}
+bool config_has_wifi() {return true;}
+void params_from_config(WifiTrialParams& p) {strcpy(p.ssid,"SavedNet");}
+std::vector<std::string> attempts;
+void start_attempt(const WifiTrialParams& p) {attempts.push_back(p.ssid);}
 bool wifi_scan_in_progress() {return scan_running;}
 int wifi_scan_count() {return scan_cache_count;}
 const WifiScanEntry* wifi_scan_get(int i) {return (i>=0 && i<scan_cache_count) ? &scan_cache[i] : nullptr;}
 bool ota_is_busy() {return otaBusy;}
 #include "wifi_scan.inc"
+#include "wifi_trial.inc"
 #include "ble_scan.inc"
+static void test_trial_during_boot_scan() {
+    WiFi.result = WIFI_SCAN_RUNNING;
+    boot_connect_pending = true;
+    assert(wifi_scan_start());
+
+    // Improv queues a join while the boot scan is still running.
+    WifiTrialParams trial = {};
+    strcpy(trial.ssid, "NewNet");
+    assert(wifi_trial_start(trial));
+    assert(boot_connect_pending && scan_running);
+    trial_begin();
+    assert(!boot_connect_pending && !scan_running && wifi_scan_failed());
+    assert(trial_active && !wifi_trial_start(trial));
+
+    // A later scan must not restart the saved join over the trial.
+    assert(wifi_scan_start());
+    WiFi.aps = {{"SavedNet", -45, 6, 3}};
+    WiFi.result = 1;
+    poll_scan();
+    assert(attempts == std::vector<std::string>{"NewNet"});
+}
+
 int main() {
  JsonDocument out;
  WiFi.result=WIFI_SCAN_FAILED;
@@ -99,4 +126,6 @@ int main() {
  assert(out["scanning"]==false && out["networks"].size()==2 && out["networks"][0]["ssid"]=="HomeNet");
 
  otaBusy=true;out.clear();execute_scan("wifi.scan",out);assert(out["error"]=="busy");
+
+ test_trial_during_boot_scan();
 }
