@@ -46,6 +46,9 @@
 #ifndef SUGARCLOCK_FLEET_ALLOW_INSECURE
 #define SUGARCLOCK_FLEET_ALLOW_INSECURE 0
 #endif
+#if SUGARCLOCK_FLEET_ALLOW_INSECURE
+#include <lwip/sockets.h>
+#endif
 
 static const char* FLEET_NAMESPACE = "sugarfleet";
 static const uint32_t INITIAL_DELAY_MS = 30000;
@@ -177,21 +180,106 @@ static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient
     return false;
 }
 
-// Bound both decoded JSON and chunked/error responses on the ESP32 heap.
-class FleetResponseStream : public Stream {
+// Arduino-ESP32 2.0.17's writeToStream polls forever on an open, silent
+// socket. Use its parsed framing, but time actual reads, including chunk
+// metadata. Keep the transport on this worker and never replay a POST.
+class FleetHttpClient final : public HTTPClient {
 public:
-    explicit FleetResponseStream(String& output) : output_(output) {}
-    size_t write(uint8_t value) override { return write(&value, 1); }
-    size_t write(const uint8_t* bytes, size_t size) override {
-        if (output_.length() + size > 8192) return 0;
-        return output_.concat(reinterpret_cast<const char*>(bytes), size) ? size : 0;
+    bool readBody(String& output) {
+        last_read_ms_ = millis();
+        if (_size < -1 || _size > MAX_BODY) return false;
+        if (_transferEncoding == HTTPC_TE_IDENTITY) return readBlock(output, _size);
+        if (_transferEncoding != HTTPC_TE_CHUNKED || _size != -1) return false;
+
+        for (;;) {
+            int size = 0;
+            int c = nextByte();
+            if (!isxdigit(c)) return false;
+            do {
+                size = size * 16 + (isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+                if (size > MAX_BODY - int(output.length())) return false;
+                c = nextByte();
+            } while (isxdigit(c));
+            while (c == ' ' || c == '\t') c = nextByte();
+            if (c == ';') c = skipToCR();  // chunk extensions
+            if (c != '\r' || nextByte() != '\n') return false;
+            if (!size) {
+                // A final zero chunk still needs a complete trailer section.
+                while ((c = nextByte()) != '\r') {
+                    if (c < 0 || c == '\n' || skipToCR() != '\r' || nextByte() != '\n') return false;
+                }
+                return nextByte() == '\n';
+            }
+            if (!readBlock(output, size) || nextByte() != '\r' || nextByte() != '\n') return false;
+        }
     }
-    int available() override { return 0; }
-    int read() override { return -1; }
-    int peek() override { return -1; }
-    void flush() override {}
+
 private:
-    String& output_;
+    static constexpr int MAX_BODY = 8192;
+    // Allow five framing bytes per one-byte chunk plus room for extensions
+    // and trailers. Even an endless line of zeroes must eventually fail.
+    int framing_left_ = 6 * MAX_BODY;
+    uint32_t last_read_ms_ = 0;
+
+    // Positive byte count, zero for orderly EOF, negative for timeout/error.
+    int readSome(uint8_t* data, int capacity) {
+        for (;;) {
+            int pending = _client->available();
+            if (uint32_t(millis() - last_read_ms_) > _tcpTimeout) return -1;
+            // In this SDK connected() probes TLS again and loses the error.
+            // Only close_notify can finish an unframed HTTPS response.
+            if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
+            if (pending > 0) {
+                int count = _client->read(data, pending < capacity ? pending : capacity);
+                if (count < 0) return -1;
+                if (count > 0) {
+                    uint32_t now = millis();
+                    if (uint32_t(now - last_read_ms_) > _tcpTimeout) return -1;
+                    last_read_ms_ = now;
+                    return count;
+                }
+            }
+#if SUGARCLOCK_FLEET_ALLOW_INSECURE
+            else if (!_secure) {
+                // WiFiClient::connected() can't distinguish a FIN from idle.
+                int n = recv(_client->fd(), data, 1, MSG_PEEK | MSG_DONTWAIT);
+                if (!n) return 0;
+                if (n < 0 && errno != EWOULDBLOCK) return -1;
+            }
+#endif
+            if (uint32_t(millis() - last_read_ms_) >= _tcpTimeout) return -1;
+            delay(1);
+        }
+    }
+
+    int nextByte() {
+        if (!framing_left_) return -1;
+        --framing_left_;
+        uint8_t byte;
+        return readSome(&byte, 1) == 1 ? byte : -1;
+    }
+
+    int skipToCR() {
+        int c;
+        do {
+            c = nextByte();
+        } while (c >= 0 && c != '\r' && c != '\n');
+        return c;
+    }
+
+    bool readBlock(String& output, int remaining) {
+        // ESP32 String::concat copies the terminator as well as the data.
+        uint8_t buffer[257];
+        while (remaining != 0) {
+            int count = readSome(buffer, remaining > 0 && remaining < 256 ? remaining : 256);
+            if (count <= 0) return count == 0 && remaining == -1;
+            buffer[count] = 0;
+            if (output.length() + count > MAX_BODY ||
+                !output.concat(reinterpret_cast<const char*>(buffer), count)) return false;
+            if (remaining > 0) remaining -= count;
+        }
+        return true;
+    }
 };
 
 static int post_json_to_base(const char* base_url, const char* path,
@@ -200,7 +288,7 @@ static int post_json_to_base(const char* base_url, const char* path,
     String url = String(base_url) + path;
     WiFiClientSecure secure;
     WiFiClient plain;
-    HTTPClient http;
+    FleetHttpClient http;
     if (!begin_request(http, secure, plain, url, timeout_ms)) return -1;
     http.setConnectTimeout(timeout_ms);
     http.setTimeout(timeout_ms);
@@ -209,9 +297,9 @@ static int post_json_to_base(const char* base_url, const char* path,
     http.addHeader("Authorization", String("Bearer ") + credential);
     int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(payload.c_str())),
                          payload.length());
-    if (code > 0) {
-        FleetResponseStream bounded(response);
-        if (http.getSize() > 8192 || http.writeToStream(&bounded) < 0) code = -1;
+    if (code > 0 && code != 204 && code != 304 && !http.readBody(response)) {
+        response.clear();
+        code = -1;
     }
     http.end();
     return code;

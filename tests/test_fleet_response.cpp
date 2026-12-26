@@ -1,0 +1,193 @@
+// The synthetic peer starts just after POST returns the response headers.
+#include <algorithm>
+#include <cassert>
+#include <cctype>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <utility>
+
+#define SUGARCLOCK_FLEET_ALLOW_INSECURE 1
+#define SUGARCLOCK_FLEET_BASE_URL "https://example.invalid"
+#define SUGARCLOCK_VERSION "host"
+constexpr char OTA_TRUSTED_ROOTS_PEM[] = "test roots", credential[] = "test";
+constexpr int MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY = -0x7880;
+enum { HTTPC_TE_IDENTITY, HTTPC_TE_CHUNKED };
+enum { MSG_PEEK = 1, MSG_DONTWAIT = 2 };
+
+struct Peer {
+    std::deque<std::pair<uint32_t, std::string>> fragments;
+    int length = -1, status = 200, encoding = HTTPC_TE_IDENTITY;
+    uint32_t elapsed = 0, close_at = UINT32_MAX, read_cost = 0;
+    bool reset = false, stuck = false;
+    size_t allocation_limit = 8192;
+    unsigned posts = 0, ends = 0;
+} peer;
+
+uint32_t millis() { return UINT32_MAX - 2000 + peer.elapsed; }
+void delay(unsigned ms) { peer.elapsed += ms; assert(peer.elapsed <= 20000); }
+
+struct String : std::string {
+    using std::string::string;
+    String(std::string value) : std::string(value) {}
+    bool startsWith(const char* prefix) const { return find(prefix) == 0; }
+    bool concat(const char* data, size_t size) {
+        assert(data[size] == 0 && length() + size <= 8192);
+        if (length() + size > peer.allocation_limit) return false;
+        append(data, size);
+        return true;
+    }
+};
+
+struct WiFiClient {
+    int fd() const { return 42; }
+    int available() const {
+        if (!peer.fragments.empty() && peer.fragments.front().first <= peer.elapsed)
+            return int(peer.fragments.front().second.size());
+        if (secure && peer.elapsed >= peer.close_at)
+            return peer.reset ? -80 : MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
+        return 0;
+    }
+    int read(uint8_t* data, size_t size) {
+        peer.elapsed += peer.read_cost;
+        if (peer.stuck) return 0;  // positive availability, no progress
+        auto& bytes = peer.fragments.front().second;
+        assert(size <= bytes.size());
+        memcpy(data, bytes.data(), size);
+        bytes.erase(0, size);
+        if (bytes.empty()) peer.fragments.pop_front();
+        return int(size);
+    }
+    bool secure = false;
+};
+
+int recv(int fd, void*, size_t n, int flags) {
+    assert(fd == 42 && n == 1 && flags == (MSG_PEEK | MSG_DONTWAIT));
+    if (peer.elapsed >= peer.close_at && !peer.reset) return 0;
+    errno = peer.elapsed >= peer.close_at ? ECONNRESET : EWOULDBLOCK;
+    return -1;
+}
+
+struct WiFiClientSecure : WiFiClient {
+    void setCACert(const char* roots) { assert(roots == OTA_TRUSTED_ROOTS_PEM); secure = true; }
+    void setHandshakeTimeout(unsigned seconds) { assert(seconds == 5 || seconds == 10); }
+};
+
+struct HTTPClient {
+    WiFiClient* _client = nullptr;
+    bool _secure = false;
+    int _size = peer.length, _transferEncoding = peer.encoding;
+    uint32_t _tcpTimeout = 0;
+    bool begin(WiFiClient& client, const String& url) {
+        _client = &client;
+        _secure = client.secure;
+        assert(_secure == url.startsWith("https://"));
+        return true;
+    }
+    void setTimeout(unsigned ms) { _tcpTimeout = ms; }
+    void setConnectTimeout(unsigned) {}
+    void setUserAgent(const String&) {}
+    void addHeader(const char*, const String&) {}
+    int POST(uint8_t*, size_t) { ++peer.posts; return peer.status; }
+    void end() { ++peer.ends; }
+};
+#include "fleet_post.inc"
+
+void expect(int status, uint32_t elapsed, const std::string& body = "", bool plain = false,
+            unsigned timeout = 5000) {
+    String response;
+    int code = plain ? post_json_to_base("http://example.invalid", "/", "{}", response, timeout)
+                     : post_json("/device/v1/check-in", "{}", response, timeout);
+    assert(code == status && response == body && peer.elapsed == elapsed);
+    assert(peer.posts == 1 && peer.ends == 1);
+    peer = Peer{};
+}
+
+int main() {
+    const std::string command = R"({"commands":[{"type":"notify"}]})";
+    for (bool plain : {false, true}) {
+        peer.fragments = {{0, command}};
+        peer.length = int(command.size()) + 1;
+        expect(-1, 5000, "", plain);
+        peer.fragments = {{0, command}};
+        expect(-1, 5000, "", plain);
+        peer.fragments = {{0, command}};
+        peer.close_at = 200;
+        peer.reset = true;
+        expect(-1, 200, "", plain);
+        peer.fragments = {{0, command}};
+        peer.close_at = 200;
+        expect(200, 200, command, plain);
+        peer.fragments = {{0, "1\r\na\r\n0\r\n\r\n"}};
+        peer.encoding = HTTPC_TE_CHUNKED;
+        expect(200, 0, "a", plain);
+    }
+
+    peer.length = 4;
+    peer.fragments = {{0,"a"}, {4000,"b"}, {8000,"c"}, {12000,"d"}};
+    expect(200, 12000, "abcd");
+    for (unsigned time : {4999, 5000, 5001}) {
+        peer.length = 1;
+        peer.fragments = {{time, "a"}};
+        if (time <= 5000) expect(200, time, "a");
+        else expect(-1, 5000);
+    }
+    peer.length = 1;
+    peer.fragments = {{0, "a"}};
+    peer.read_cost = 5001;
+    expect(-1, 5001);
+    peer.fragments = {{0, "a"}};
+    peer.stuck = true;
+    expect(-1, 5000);
+    peer.length = 2;
+    peer.fragments = {{2500, "a"}};
+    expect(-1, 12500, "", false, 10000);
+    peer.length = 2;
+    peer.fragments = {{0, "a"}};
+    peer.close_at = 100;
+    expect(-1, 100);
+    peer.status = 401;
+    peer.length = 3;
+    peer.fragments = {{0, "bad"}};
+    expect(401, 0, "bad");
+    peer.status = 503;
+    peer.length = 3;
+    expect(-1, 5000);
+    peer.status = 204;
+    expect(204, 0);
+
+    const std::string chunk = "2\r\n{}\r\n0\r\n\r\n";
+    for (size_t i = 0; i < chunk.size(); ++i) {
+        peer.encoding = HTTPC_TE_CHUNKED;
+        if (i) peer.fragments = {{0, chunk.substr(0, i)}};
+        expect(-1, 5000);
+    }
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.fragments = {{0, "2 ;name=value\r"}, {4000,"\n{}"}, {8000,"\r\n0\r\nX: y\r\n"}, {12000,"\r\n"}};
+    expect(200, 12000, "{}");
+    for (const auto* invalid : {"FFFFFFFFFFFFFFFF", "2001", "z\r\n", "1\r\naZZ", "0\r\n\n"}) {
+        peer.encoding = HTTPC_TE_CHUNKED;
+        peer.fragments = {{0, invalid}};
+        expect(-1, 0);
+    }
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.fragments = {{0, std::string(50000, '0')}};
+    expect(-1, 0);
+    const std::string full(8192, 'x');
+    peer.length = 8192;
+    peer.fragments = {{0, full}};
+    expect(200, 0, full);
+    peer.length = INT32_MAX;
+    expect(-1, 0);
+    peer.fragments = {{0, full + "x"}};
+    expect(-1, 0);
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.fragments = {{0, "2000\r\n" + full + "\r\n1\r\nx\r\n0\r\n\r\n"}};
+    expect(-1, 0);
+    peer.length = 8192;
+    peer.fragments = {{0, full}};
+    peer.allocation_limit = 256;
+    expect(-1, 0);
+}
