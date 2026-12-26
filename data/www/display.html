@@ -176,7 +176,7 @@
         const READING_GRACE_MS=15000;
         let statusPending=false,statusAgain=false,statusAsked=null,statusAge=0;
         // Either clock can lose time (sleep, or a corrected wall clock), so trust the longer one.
-        function sinceStatus(){return Math.max(performance.now()-statusAsked.mono,Date.now()-statusAsked.wall);}
+        function sinceStatus(asked=statusAsked){return Math.max(performance.now()-asked.mono,Date.now()-asked.wall);}
         function readingExpired(){return !latestReading||sinceStatus()>READING_GRACE_MS;}
         function showUnavailable(){latestReading=null;renderReading();I18n.text(document.getElementById('glucose-value'), 'ERR');}
         // The clock reports the age once per poll; add the time since we asked for it.
@@ -198,6 +198,8 @@
                 const sr=await fetch('/api/status',{signal:controller.signal});
                 if(!sr.ok)throw new Error('Status unavailable');
                 const d=await sr.json();
+                // A sleeping device can deliver a reply long after it was sent. Ask again instead of showing it.
+                if(sinceStatus(asked)>READING_GRACE_MS){statusAgain=true;return;}
                 latestReading=d;statusAsked=asked;statusAge=d.data_age_sec;
                 updateDisplayLock(d.glucose_display_locked);
                 // Status carries its own units preference so readings and labels stay atomic.

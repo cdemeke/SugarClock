@@ -130,6 +130,21 @@ class DashboardPollingTests(unittest.TestCase):
             await advance(3000);assert.equal(age(),'Updated 43s ago');
         ''')
 
+    def test_reply_delivered_after_a_sleep_is_asked_for_again(self):
+        self.run_page('display.html', r'''
+            const sleep=ms=>{now+=ms;for(const t of timers.values())t.at+=ms;}; // Timers don't run while asleep.
+            await answer('/api/status',status(60));await advance(5000);
+            document.hidden=true;events.visibilitychange();sleep(600000);
+            document.hidden=false;events.visibilitychange();await settle();
+            assert.equal(value(),'---');
+            await answer('/api/status',status(65)); // Sent before the sleep.
+            assert.equal(value(),'---');assert.equal(age(),'Waiting for reading…');
+            assert.equal(pending('/api/status').length,1);
+            await answer('/api/status',status(20));
+            assert.equal(value(),'118');assert.equal(age(),'Updated 20s ago');
+            assert.equal(pending('/api/status').length,0);
+        ''')
+
     def test_diagnostics_outage_keeps_one_request_and_recovers(self):
         self.run_page('debug.html', r'''
             await answer('/api/debug',{failure_count:1});
