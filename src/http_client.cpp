@@ -108,9 +108,14 @@ static void record_reading(int glucose, unsigned long reading_timestamp) {
     Serial.printf("[HTTP] Delta: %+d (prev: %d, now: %d)\n", current_delta, prev_glucose - current_delta, glucose);
 }
 
+static bool glucose_enabled_now() {
+    ConfigGuard guard;
+    return config_get().glucose_enabled;
+}
+
 // Helper: POST JSON to Dexcom endpoint, return response string
 static String dexcom_post(const char* url, const String& body, int& httpCode) {
-    if(!config_snapshot().glucose_enabled) {httpCode=0;return "";}
+    if(!glucose_enabled_now()) {httpCode=0;return "";}
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(15);
@@ -133,7 +138,19 @@ static String dexcom_post(const char* url, const String& body, int& httpCode) {
 
 // Dexcom Share: two-step authenticate and get session ID
 static bool dexcom_login() {
-    AppConfig cfg = config_snapshot();
+    // Both login steps use the same credentials even if settings change during a POST.
+    struct {
+        char dexcom_username[sizeof(AppConfig::dexcom_username)];
+        char dexcom_password[sizeof(AppConfig::dexcom_password)];
+        bool dexcom_us;
+    } cfg;
+    {
+        ConfigGuard guard;
+        const auto& source = config_get();
+        memcpy(cfg.dexcom_username, source.dexcom_username, sizeof(cfg.dexcom_username));
+        memcpy(cfg.dexcom_password, source.dexcom_password, sizeof(cfg.dexcom_password));
+        cfg.dexcom_us = source.dexcom_us;
+    }
     const char* base = cfg.dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
 
     // Step 1: AuthenticatePublisherAccount (get account ID)
@@ -203,9 +220,15 @@ static bool dexcom_login() {
     return false;
 }
 
-// Dexcom Share: fetch latest glucose reading
+// Keep the Dexcom snapshot and login frame off the shared worker's Libre path.
+static bool dexcom_fetch_glucose() __attribute__((noinline));
 static bool dexcom_fetch_glucose() {
-    AppConfig cfg = config_snapshot();
+    // Capture the read region before any session refresh, independently of login.
+    bool dexcom_us;
+    {
+        ConfigGuard guard;
+        dexcom_us = config_get().dexcom_us;
+    }
 
     // Check if session needs refresh
     if (strlen(dexcom_session_id) == 0 ||
@@ -216,7 +239,7 @@ static bool dexcom_fetch_glucose() {
         }
     }
 
-    const char* base = cfg.dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
+    const char* base = dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
     char url[384];
     snprintf(url, sizeof(url), "%s%s?sessionId=%s&minutes=10&maxCount=1",
              base, DEXCOM_GLUCOSE_PATH, dexcom_session_id);
@@ -235,7 +258,7 @@ static bool dexcom_fetch_glucose() {
     http.setTimeout(15000);
     http.addHeader("Accept", "application/json");
 
-    if(!config_snapshot().glucose_enabled) {http.end();return false;}
+    if(!glucose_enabled_now()) {http.end();return false;}
     int httpCode = http.POST(""); // Dexcom requires POST even for reads
     last_response_code = httpCode;
 
@@ -352,10 +375,20 @@ static bool libre_fetch_glucose() {
     return true;
 }
 
-// Generic URL fetch (original behavior)
+// Keep the URL and token snapshot off the other providers' stacks.
+static void generic_fetch() __attribute__((noinline));
 static void generic_fetch() {
-    AppConfig cfg = config_snapshot();
-    if(!cfg.glucose_enabled) return;
+    struct {
+        char server_url[sizeof(AppConfig::server_url)];
+        char auth_token[sizeof(AppConfig::auth_token)];
+    } cfg;
+    {
+        ConfigGuard guard;
+        const auto& source = config_get();
+        if (!source.glucose_enabled) return;
+        memcpy(cfg.server_url, source.server_url, sizeof(cfg.server_url));
+        memcpy(cfg.auth_token, source.auth_token, sizeof(cfg.auth_token));
+    }
 
     WiFiClientSecure client;
     client.setInsecure();
@@ -577,7 +610,7 @@ unsigned long http_time_since_last_reading() {
 }
 int http_get_delta() {portENTER_CRITICAL(&published_mux);int n=published.delta;portEXIT_CRITICAL(&published_mux);return n;}
 bool http_force_fetch() {
- if(http_paused || !config_snapshot().glucose_enabled) return false;
+ if(http_paused || !glucose_enabled_now()) return false;
  force_requested=true;return true;
 }
 int http_get_history(GlucoseHistoryEntry* out,int max_count) {
