@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * Deterministic JSON helpers shared by wire protocol, local HTTP client,
@@ -24,6 +25,17 @@ object JsonCodec {
 
     fun decodeObjectOrNull(text: String): Map<String, Any?>? = runCatching {
         if (text.trimStart().startsWith("{")) decodeObject(text) else null
+    }.getOrNull()
+
+    // JSONObject(String) accepts trailing input. A verified snapshot must
+    // contain exactly one response, with no lossy UTF-8 replacement.
+    fun decodeSingleObjectOrNull(bytes: ByteArray): Map<String, Any?>? = runCatching {
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        require('\u0000' !in text)
+        val tokens = JSONTokener(text)
+        val obj = JSONObject(tokens)
+        require(tokens.nextClean() == '\u0000')
+        jsonObjectToMap(obj)
     }.getOrNull()
 
     fun decodeArrayOfObjectsOrNull(text: String): List<Map<String, Any?>>? = runCatching {
