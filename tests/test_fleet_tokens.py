@@ -267,6 +267,60 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json["error"]["code"], "invalid_limit")
 
+    def test_search_matches_literal_python_lower_and_preserves_ties(self):
+        _, secret = self._mint(["read"])
+        headers = self._bearer(secret)
+        with self.app.app_context():
+            get_db().execute("UPDATE devices SET friendly_name='Étage 50%_Straße İ' WHERE id=1")
+            get_db().commit()
+        full = self.client.get("/admin/api/devices", headers=headers).json["devices"]
+        for query, ids in (
+            ("ÉTAGE", [1]), ("i\u0307", [1]), ("STRASSE", []), ("%", [1]), ("_", [1]),
+            ("7D57F5B0", [1]), (OTHER_CLOCK_UUID, [2]), ("0.3.0", [1, 2]), ("absent", []),
+        ):
+            with self.subTest(query=query):
+                response = self.client.post(
+                    "/admin/api/devices/search", headers=headers, json={"query": query, "limit": 1}
+                )
+                expected = [row for row in full if row["id"] in ids]
+                self.assertEqual(response.json, {"devices": expected[:1], "total_matching": len(ids)})
+
+    def test_search_counts_before_limiting_large_inventory(self):
+        _, secret = self._mint(["read"])
+        with self.app.app_context():
+            conn = get_db()
+            conn.executemany(
+                "INSERT INTO devices(installation_id,credential_hash,hardware,management_protocol,"
+                "first_seen,last_seen,firmware_version,timezone,friendly_name) "
+                "VALUES(?,'synthetic','tc001',1,0,?,'1.0.0','UTC',?)",
+                ((f"00000000-0000-4000-8000-{i:012}", i, f"Desk {i:05}") for i in range(9998)),
+            )
+            conn.commit()
+        response = self.client.post(
+            "/admin/api/devices/search", headers=self._bearer(secret), json={"query": "desk 0000", "limit": 5}
+        )
+        self.assertEqual(response.json["total_matching"], 10)
+        self.assertEqual([d["id"] for d in response.json["devices"]], [12, 11, 10, 9, 8])
+        self.assertNotIn("credential_hash", response.text)
+
+    def test_search_requires_read_token_and_valid_body(self):
+        path = "/admin/api/devices/search"
+        body = {"query": "desk", "limit": 5}
+        self.assertEqual(self.client.post(path, json=body).status_code, 401)
+        csrf = self._login_session()
+        self.assertEqual(self.client.post(path, json=body, headers=csrf).status_code, 403)
+        self.assertEqual(self.client.post(path, json=body, headers=self._bearer("invalid")).status_code, 401)
+        _, denied = self._mint(["releases:sync"])
+        self.assertEqual(self.client.post(path, json=body, headers=self._bearer(denied)).status_code, 403)
+        _, secret = self._mint(["read"])
+        for invalid in (
+            {"query": " "}, {"query": 42}, {"limit": True}, {"limit": "5"},
+            {"limit": 0}, {"limit": 201}, {"channel": "stable"},
+        ):
+            with self.subTest(invalid=invalid):
+                response = self.client.post(path, json={**body, **invalid}, headers=self._bearer(secret))
+                self.assertEqual(response.status_code, 400)
+
     def test_candidate_scope_enforces_dev_clock_allowlist_and_blocks_stable(self):
         _rec, secret = self._mint(
             ["read", "rollouts:candidate"],

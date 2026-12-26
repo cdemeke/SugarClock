@@ -222,6 +222,49 @@ def api_devices():
     return {"devices": devices}
 
 
+@bp.post("/api/devices/search")
+@admin_required
+@scope_required("read")
+def search_devices():
+    # Read-only POST keeps potentially identifying search text out of access logs.
+    if not is_bearer_auth():
+        raise ApiError("bearer_required", "administrator API token required", 403)
+    body = json_body()
+    query = body.get("query")
+    limit = body.get("limit")
+    if set(body) != {"query", "limit"} or not isinstance(query, str) or not query.strip():
+        raise ApiError("invalid_search", "expected a nonempty query and limit")
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ApiError("invalid_limit", "limit must be an integer between 1 and 200")
+
+    # SQLite LOWER is ASCII-only. Match MCP's literal Python substring search
+    # on this request's connection, including Unicode and literal % and _.
+    needle = query.strip().lower()
+
+    def matches(name, installation_id, version):
+        return needle in name.lower() or needle in installation_id.lower() or needle in version.lower()
+
+    connection = get_db()
+    connection.create_function("device_matches", 3, matches)
+    # Count all matches in the same snapshot, fetching wide rows only for the page.
+    rows = connection.execute(
+        """
+        SELECT d.*, page.total_matching FROM devices AS d
+        JOIN (
+            SELECT id, COUNT(*) OVER () AS total_matching FROM devices
+            WHERE device_matches(friendly_name, installation_id, firmware_version)
+            ORDER BY last_seen DESC, id LIMIT ?
+        ) AS page ON page.id = d.id
+        ORDER BY d.last_seen DESC, d.id
+        """,
+        (limit,),
+    ).fetchall()
+    return {
+        "devices": [_device_json(row) for row in rows],
+        "total_matching": rows[0]["total_matching"] if rows else 0,
+    }
+
+
 @bp.get("/api/devices/<int:device_id>")
 @admin_required
 @scope_required("read")

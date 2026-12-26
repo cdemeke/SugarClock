@@ -298,6 +298,28 @@ class FleetClient:
             "GET", "/admin/api/devices", params={"recent_limit": str(limit)}
         )
 
+    def search_devices(self, query: str, limit: int) -> dict | None:
+        """Return a matching page, or None when the server lacks the search route."""
+        try:
+            page = self.request(
+                "POST", "/admin/api/devices/search", body={"query": query, "limit": limit}
+            )
+        except FleetClientError as exc:
+            if exc.status_code == 404 and exc.code is None:
+                return None
+            raise
+        # A partial or malformed page must not quietly undercount the fleet.
+        if (
+            not isinstance(page, dict)
+            or type(page.get("total_matching")) is not int
+            or page["total_matching"] < 0
+            or not isinstance(page.get("devices"), list)
+            or len(page["devices"]) != min(limit, page["total_matching"])
+            or not all(isinstance(item, dict) for item in page["devices"])
+        ):
+            raise FleetClientError("Invalid Fleet device search response")
+        return page
+
     def list_devices(
         self, *, state: str | None = None, channel: str | None = None
     ) -> dict:

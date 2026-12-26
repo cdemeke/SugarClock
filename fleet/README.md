@@ -166,3 +166,10 @@ Agents can inspect fleet status, synchronize signed releases, and manage rollout
    python3 -m fleet.demo --demo-token-file /tmp/sugarclock-demo.token
    python3 -m fleet.mcp_server check --url http://127.0.0.1:8081 --token-file /tmp/sugarclock-demo.token
    ```
+
+When `fleet_list_devices` receives a search query without a state or channel filter,
+it sends the text and limit in the JSON body of a read-only `POST /admin/api/devices/search`.
+This route requires a bearer token with `read` scope. Keep request bodies out of proxy
+and application logs. Older servers without the route and searches with additional
+filters still use local matching after a full or filtered inventory GET, subject to
+the client's 4 MiB response limit.

@@ -412,25 +412,29 @@ def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str,
     channel = _optional_str(args, "channel")
     query = _optional_str(args, "query")
     limit = _optional_int(args, "limit", default=50, minimum=1, maximum=200)
-    filtered = bool(state or channel or query)
-    if filtered:
-        data = client.list_devices(state=state, channel=channel)
+    page = None
+    if not (state or channel):
+        page = client.search_devices(query, limit) if query else client.list_recent_devices(limit)
+    if page is not None:
+        devices = page.get("devices", [])
+        # Older servers ignore recent_limit and return the full list.
+        total = page.get("total_matching", len(devices))
     else:
-        data = client.list_recent_devices(limit)
-    devices = data.get("devices", [])
-    if query:
-        needle = query.lower()
-        devices = [
-            item
-            for item in devices
-            if needle in (item.get("friendly_name") or "").lower()
-            or needle in (item.get("installation_id") or "").lower()
-            or needle in (item.get("firmware_version") or "").lower()
-        ]
+        # A missing search route or additional filters require the full GET.
+        devices = client.list_devices(state=state, channel=channel).get("devices", [])
+        if query:
+            needle = query.lower()
+            devices = [
+                item
+                for item in devices
+                if needle in (item.get("friendly_name") or "").lower()
+                or needle in (item.get("installation_id") or "").lower()
+                or needle in (item.get("firmware_version") or "").lower()
+            ]
+        total = len(devices)
     return {
         "observed_at": _utc_now_iso(),
-        # Older servers ignore recent_limit and return the full list.
-        "total_matching": len(devices) if filtered else data.get("total_matching", len(devices)),
+        "total_matching": total,
         "returned": min(len(devices), limit),
         "devices": [_summarize_device(item) for item in devices[:limit]],
     }
