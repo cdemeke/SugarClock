@@ -199,14 +199,14 @@ def check_in():
     now = now_epoch()
     connection = get_db()
     has_features = "features" in value
-    connection.execute(
+    current_device = connection.execute(
         "UPDATE devices SET last_seen=?, last_checkin_at=?, capabilities_json=?, "
         "features_json=?, features_reported_at=?, "
         "firmware_version=?, running_partition=?, boot_partition=?, "
         "previous_partition=?, previous_partition_available=?, channel=?, timezone=COALESCE(?, timezone), "
         "maintenance_window_json=?, config_revision=?, config_hash=?, "
         "uptime_seconds=?, free_heap_bucket=?, wifi_signal_bucket=?, "
-        "battery_percent=?, charging=?, health_json=? WHERE id=?",
+        "battery_percent=?, charging=?, health_json=? WHERE id=? RETURNING *",
         (
             now,
             now,
@@ -235,11 +235,8 @@ def check_in():
             json_text(value.get("health_codes", [])),
             device["id"],
         ),
-    )
-    telemetry.maintenance(connection, now)
-    current_device = connection.execute(
-        "SELECT * FROM devices WHERE id=?", (device["id"],)
     ).fetchone()
+    telemetry.maintenance(connection, now)
     update_offer = rollouts.offer(connection, current_device)
     connection.execute(
         "UPDATE commands SET status='expired' WHERE device_id=? AND status IN ('queued','delivered') "

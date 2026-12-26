@@ -11,8 +11,10 @@ def get_db():
         connection = sqlite3.connect(current_app.config["DATABASE"])
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA cache_size = -8000")
         g.db = connection
     return g.db
 
@@ -26,6 +28,9 @@ def close_db(_error=None):
 def migrate():
     connection = get_db()
     try:
+        # WAL persists across connections and must be set outside a transaction.
+        # SQLite keeps its memory journal for :memory: databases.
+        connection.execute("PRAGMA journal_mode = WAL")
         # Acquire the write lock before reading migration state. Concurrent
         # workers then re-read after the first process commits instead of both
         # attempting the same schema change.

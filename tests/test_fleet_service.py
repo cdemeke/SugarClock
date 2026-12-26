@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -10,8 +11,8 @@ import unittest
 from unittest import mock
 
 from fleet import create_app
-from fleet.sugarfleet import auth
-from fleet.sugarfleet.db import get_db
+from fleet.sugarfleet import auth, rollouts
+from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.geolocation import location_label, location_summary, public_ip
 from fleet.sugarfleet.releases import canonical_payload
 from fleet.sugarfleet.security import hash_device_credential, verify_device_credential
@@ -271,9 +272,9 @@ class FleetServiceTests(unittest.TestCase):
     def test_health_and_sqlite_migration_are_ready(self):
         self.assertEqual(self.client.get("/healthz").json, {"status": "ok"})
         with self.app.app_context():
-            versions = (
-                get_db().execute("SELECT version FROM schema_migrations").fetchall()
-            )
+            db = get_db()
+            query = "SELECT version, applied_at FROM schema_migrations ORDER BY version"
+            versions = db.execute(query).fetchall()
             self.assertEqual(
                 [row[0] for row in versions],
                 [
@@ -285,7 +286,68 @@ class FleetServiceTests(unittest.TestCase):
                     "0006_fleet_rollouts.sql",
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
+                    "0009_compute_indexes.sql",
                 ],
+            )
+            migrate()
+            self.assertEqual(db.execute(query).fetchall(), versions)
+
+    def test_request_connection_inherits_wal_and_sets_local_pragmas(self):
+        with self.app.app_context():
+            connection = sqlite3.connect(self.app.config["DATABASE"])
+            statements = []
+            connection.set_trace_callback(statements.append)
+            with mock.patch("fleet.sugarfleet.db.sqlite3.connect", return_value=connection):
+                db = get_db()
+            self.assertNotIn("journal_mode", " ".join(statements).lower())
+            for name, expected in {
+                "journal_mode": "wal",
+                "foreign_keys": 1,
+                "busy_timeout": 5000,
+                "synchronous": 1,
+                "temp_store": 2,
+                "cache_size": -8000,
+            }.items():
+                with self.subTest(pragma=name):
+                    self.assertEqual(db.execute(f"PRAGMA {name}").fetchone()[0], expected)
+
+    def test_rollout_admin_and_maintenance_query_plans(self):
+        with self.app.app_context():
+            db = get_db()
+
+            def plan(sql):
+                rows = db.execute("EXPLAIN QUERY PLAN " + sql, (1,) * sql.count("?"))
+                return " ".join(row["detail"] for row in rows)
+
+            stable = plan("SELECT * FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1")
+            self.assertIn("rollouts_stable", stable)
+            self.assertNotIn("TEMP B-TREE", stable)
+            devices = plan("SELECT * FROM devices ORDER BY last_seen DESC")
+            self.assertIn("devices_last_seen", devices)
+            self.assertNotIn("TEMP B-TREE", devices)
+            self.assertIn(
+                "devices_last_seen",
+                plan("UPDATE devices SET features_json=NULL WHERE last_seen<?"),
+            )
+            self.assertIn(
+                "commands_terminal_created",
+                plan(
+                    "DELETE FROM commands WHERE created_at<? "
+                    "AND status IN ('succeeded','failed','expired')"
+                ),
+            )
+            prune = plan(
+                "DELETE FROM audit_events WHERE created_at<? "
+                "AND id NOT IN (SELECT audit_event_id FROM commands)"
+            )
+            self.assertIn("audit_events_created", prune)
+            self.assertIn("commands_audit_event", prune)
+            self.assertIn(
+                "audit_events_target_device",
+                plan(
+                    "UPDATE audit_events SET target_device_id=NULL "
+                    "WHERE target_device_id IN (?,?)"
+                ),
             )
 
     def test_registration_is_idempotent_and_hashes_credential(self):
@@ -322,6 +384,34 @@ class FleetServiceTests(unittest.TestCase):
             401,
         )
         self.assertEqual(self.client.get("/admin/api/devices").status_code, 401)
+
+    def test_checkin_offers_from_updated_row_without_rereading_device(self):
+        self.register()
+        value = fixture("check-in-request.json")
+        value.update(firmware_version="0.3.0", capabilities=["fleet_rollout_v1"])
+        statements = []
+        with self.app.app_context():
+            get_db().set_trace_callback(statements.append)
+            with mock.patch.object(rollouts, "offer", wraps=rollouts.offer) as offer:
+                response = self.client.post(
+                    "/device/v1/check-in", json=value, headers=self.auth_headers()
+                )
+            self.assertEqual(response.status_code, 200)
+            offer.assert_called_once()
+            device = offer.call_args.args[1]
+            self.assertEqual(device["firmware_version"], value["firmware_version"])
+            self.assertEqual(json.loads(device["capabilities_json"]), value["capabilities"])
+            self.assertEqual(
+                response.json,
+                {
+                    "server_time": device["last_checkin_at"],
+                    "next_checkin_seconds": 120,
+                    "commands": [],
+                    "update_offer": None,
+                },
+            )
+            reads = [s for s in statements if s.startswith("SELECT * FROM devices")]
+            self.assertEqual(len(reads), 1)  # Authentication only.
 
     def test_checkin_updates_current_snapshot_without_secret_or_identity_fields(self):
         self.register()
