@@ -32,6 +32,8 @@
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <Arduino.h>
+#include <memory>
+#include <new>
 
 static AsyncWebServer server(80);
 static bool started = false;
@@ -42,6 +44,37 @@ static bool started = false;
 #ifndef SUGARCLOCK_HARDWARE_ID
 #define SUGARCLOCK_HARDWARE_ID "ulanzi-tc001-esp32-4mb"
 #endif
+
+// On ESP32 AsyncProgmemResponse reads ordinary RAM too. It borrows the bytes,
+// so keep them in the response until the last asynchronous read or disconnect.
+class SizedJsonResponse final : public AsyncProgmemResponse {
+    std::unique_ptr<uint8_t[]> body_;
+public:
+    SizedJsonResponse(std::unique_ptr<uint8_t[]> body, size_t length)
+        : AsyncProgmemResponse(200, "application/json", body.get(), length),
+          body_(std::move(body)) {}
+};
+
+static void send_sized_json(AsyncWebServerRequest* request, JsonDocument& doc) {
+    // ArduinoJson 7.4.3 clears a String destination, discarding any reserve.
+    // Leave one byte beyond the measured size so a truncated write differs too.
+    const size_t length = doc.overflowed() ? 0 : measureJson(doc);
+    std::unique_ptr<uint8_t[]> body;
+    if (length && length < SIZE_MAX) {
+        body.reset(new (std::nothrow) uint8_t[length + 1]);
+    }
+    const bool complete = body && serializeJson(doc, body.get(), length + 1) == length;
+    doc.clear();
+    if (complete) {
+        auto* response = new (std::nothrow) SizedJsonResponse(std::move(body), length);
+        if (response) {
+            request->send(response);
+            return;
+        }
+    }
+    body.reset();
+    request->send(503, "application/json", "{}");
+}
 
 // Helper: convert uint32_t RGB to "#RRGGBB" hex string
 static String color_to_hex(uint32_t c) {
@@ -109,9 +142,10 @@ static void handle_status(AsyncWebServerRequest* request) {
     thresholds["high"] = cfg.thresh_high;
     thresholds["urgent_high"] = cfg.thresh_urgent_high;
 
-    // Weather
-    if (weather_has_data()) {
-        const WeatherReading& wx = weather_get_reading();
+    // ArduinoJson borrows the const description array until serialization.
+    const bool has_weather = weather_has_data();
+    const WeatherReading wx = has_weather ? weather_get_reading() : WeatherReading{};
+    if (has_weather) {
         doc["weather_temp"] = wx.temp;
         doc["weather_desc"] = wx.description;
         doc["weather_humidity"] = wx.humidity;
@@ -139,9 +173,7 @@ static void handle_status(AsyncWebServerRequest* request) {
         doc["countdown_name"] = cfg.countdown_name;
     }
 
-    String output;
-    serializeJson(doc, output);
-    request->send(200, "application/json", output);
+    send_sized_json(request, doc);
 }
 
 static void add_libre_people(JsonDocument& doc) {
@@ -437,9 +469,7 @@ static void handle_history(AsyncWebServerRequest* request) {
     }
     doc["count"] = count;
 
-    String output;
-    serializeJson(doc, output);
-    request->send(200, "application/json", output);
+    send_sized_json(request, doc);
 }
 
 // GET /api/timer
