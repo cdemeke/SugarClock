@@ -17,6 +17,7 @@ uint32_t fetch_wifi_generation=1,dexcom_fallback_seconds=60;
 std::atomic<bool> fetch_running{true},fetch_complete{false},http_paused{false},force_requested{false};
 int polling_source=0;
 scnet::DexcomSchedule dexcom_schedule;
+scnet::ReadingTimer reading_timer;
 unsigned long millis() {return 1000;}
 struct AppConfig {bool glucose_enabled=true;int data_source=0,poll_interval_sec=60;} cfg;
 AppConfig config_snapshot() {return cfg;}

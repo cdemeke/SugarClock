@@ -31,6 +31,7 @@ static int last_response_code = 0;
 static bool ever_received = false;
 static unsigned long last_poll_ms = 0;
 static scnet::DexcomSchedule dexcom_schedule;
+static scnet::ReadingTimer reading_timer; // Libre and custom sources
 static uint32_t dexcom_fallback_seconds=60;
 static int polling_source=0;
 static unsigned long last_success_ms = 0;
@@ -472,7 +473,7 @@ static void publish_result() {
  portENTER_CRITICAL(&published_mux);
  if(configuration_changed) {portEXIT_CRITICAL(&published_mux);return;}
  published.reading=current_reading;memcpy(published.history,history_buf,sizeof(history_buf));
- published.failure_count=failure_count;published.code=last_response_code;published.delta=current_delta;
+ published.failure_count=reading_timer.counted(failure_count);published.code=last_response_code;published.delta=current_delta;
  published.history_count=history_count;published.history_write=history_write_idx;
  published.ever=ever_received;published.last_success=last_success_ms;
  published.wifi_generation=fetch_wifi_generation;
@@ -486,8 +487,17 @@ static void fetch_worker(void* parameter) {
   uint32_t seconds=dexcom_schedule.complete(millis(),uint32_t(time(nullptr)),
       current_reading.timestamp,ok,dexcom_fallback_seconds);
   Serial.printf("[NET SCHEDULE] Dexcom next=%us result=%s\n",unsigned(seconds),ok ? "reading":"retry");
- } else if(source==3) libre_fetch_glucose();
- else generic_fetch();
+ } else {
+  bool ok;
+  if(source==3) ok=libre_fetch_glucose();
+  else {generic_fetch();ok=!failure_count;}
+  const uint32_t epoch=time_is_network_synced() ? uint32_t(time(nullptr)) : 0, timestamp=current_reading.timestamp;
+  if(ok) reading_timer.replied(last_poll_ms,timestamp,epoch,dexcom_fallback_seconds*1000);
+  else reading_timer.failed();
+  // How old a reading is when first seen shows how soon its source publishes it.
+  Serial.printf("[NET SCHEDULE] Reading age=%ds rhythm=%us next=%us result=%s\n",epoch && timestamp ? int(epoch-timestamp) : -1,
+      unsigned(reading_timer.rhythm),unsigned(reading_timer.next_wait(dexcom_fallback_seconds*1000)/1000),ok ? "reading":"retry");
+ }
  Serial.printf("[GLUCOSE MEM] end free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
  Serial.printf("[GLUCOSE MEM] stack_unused=%u\n",unsigned(uxTaskGetStackHighWaterMark(nullptr)));
  ble_release_network();fetch_complete=true;fetch_running=false;
@@ -498,7 +508,7 @@ void http_clear_readings() {
     current_reading.valid = false;
     current_reading.force_mode = -1;
     last_poll_ms = 0;
-    dexcom_schedule={};
+    dexcom_schedule={};reading_timer={};
     last_success_ms = 0;
     ever_received = false;
     failure_count = 0;
@@ -547,7 +557,7 @@ void http_loop() {
     if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
-       last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
+       last_poll_ms && millis()-last_poll_ms<reading_timer.next_wait(interval_ms))) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
     last_poll_ms=millis();fetch_running=true;
