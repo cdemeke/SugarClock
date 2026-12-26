@@ -18,6 +18,6 @@ class TimeEngineTests(unittest.TestCase):
                 'tests/test_time_engine.cpp', '-o', exe,
             ], cwd=ROOT, check=True)
             for scenario in ('dropped', 'seeded', 'wrap', 'deadline',
-                             'late', 'reconnect', 'concurrent'):
+                             'late', 'reconnect', 'spring', 'fall', 'jumps', 'concurrent'):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, scenario], check=True, timeout=5)

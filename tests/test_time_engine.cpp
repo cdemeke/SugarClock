@@ -185,6 +185,60 @@ static void late_at_retry(bool reconnect) {
     assert(starts == 2);
 }
 
+static void daylight_saving(bool fall) {
+    strcpy(config.timezone, "EST5EDT,M3.2.0,M11.1.0");
+    Wire.present = true;
+    // Start outside the repeated hour. The DS1307 counts local seconds
+    // continuously, including through the missing or repeated hour.
+    const uint8_t spring_seed[] = {0x59, 0x59, 1, 1, 8, 3, 0x26};
+    memcpy(Wire.registers, spring_seed, sizeof(spring_seed));
+    if (fall) {
+        Wire.registers[2] = 0;  // Nov 1, 2026 at 00:59:59
+        Wire.registers[4] = 1;
+        Wire.registers[5] = 0x11;
+    }
+    time_init();
+    assert(time_is_available() && !time_is_network_synced());
+    const unsigned before = reads;
+    for (unsigned i = 0; i < 10801; ++i) {
+        const unsigned seconds = bcd_to_dec(Wire.registers[2]) * 3600 +
+                                 bcd_to_dec(Wire.registers[1]) * 60 + bcd_to_dec(Wire.registers[0]) + 1;
+        Wire.registers[2] = dec_to_bcd(seconds / 3600);
+        Wire.registers[1] = dec_to_bcd(seconds / 60 % 60);
+        Wire.registers[0] = dec_to_bcd(seconds % 60);
+        ++epoch;
+        advance(1000);
+    }
+    assert(reads - before <= 181 && !starts && !time_is_network_synced());
+    assert(time_get_hour() == (fall ? 3 : 6));
+    const time_t expected = epoch;
+    epoch = 0;
+    assert(rtc_read_time() && epoch == expected && Wire.writes == 1);
+}
+
+static void clock_jumps() {
+    tick = UINT32_MAX - 30000;
+    online = Wire.present = true;
+    time_init();
+    receive(jan1);
+    advance(0);
+    assert(Wire.writes == 1 && Wire.registers[2] == 6);
+
+    // Apply the latest zone and clock together, even across a season change.
+    receive(jan1 + 182 * 86400); // July 1, 06:02 UTC
+    strcpy(config.timezone, "EST5EDT,M3.2.0,M11.1.0");
+    time_apply_timezone();
+    advance(60000);
+    assert(Wire.writes == 2 && Wire.registers[2] == 2 && Wire.registers[5] == 7);
+    receive(jan1);
+    advance(60000);
+    assert(Wire.writes == 3 && Wire.registers[2] == 1 && Wire.registers[5] == 1);
+    advance(six_hours - 120001);
+    assert(starts == 1 && Wire.writes == 3 && time_is_network_synced());
+    advance(1);
+    assert(starts == 2);
+}
+
 static void concurrent_updates() {
     Wire.present = true;
     online = reply_during_start = true;
@@ -220,6 +274,9 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[1], "deadline")) valid_at_deadline();
     else if (!strcmp(argv[1], "late")) late_at_retry(false);
     else if (!strcmp(argv[1], "reconnect")) late_at_retry(true);
+    else if (!strcmp(argv[1], "spring")) daylight_saving(false);
+    else if (!strcmp(argv[1], "fall")) daylight_saving(true);
+    else if (!strcmp(argv[1], "jumps")) clock_jumps();
     else if (!strcmp(argv[1], "concurrent")) concurrent_updates();
     else return 1;
 }

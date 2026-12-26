@@ -17,12 +17,13 @@
 #define NTP_RETRY_INTERVAL_MS  (60UL * 1000)           // between attempt starts
 #define NTP_TIMEOUT_MS         5000UL
 #define NTP_POLL_MS            50UL
+#define RTC_DST_CHECK_MS       60000UL
 static constexpr time_t MIN_VALID_EPOCH = 1600000000;
 
 enum class NtpState { Idle, Waiting, Backoff, Ready };
 static NtpState ntp_state = NtpState::Idle;
 static uint32_t ntp_since_ms = 0;
-static uint32_t last_ntp_poll_ms = 0;
+static uint32_t last_clock_check_ms = 0;
 
 // Publish trust and the pending clock correction together. The loop may
 // coalesce callbacks because it reads the latest clock, never the SDK pointer.
@@ -33,6 +34,7 @@ static void on_sntp_time_sync(struct timeval* tv) {
     if (tv && tv->tv_sec >= MIN_VALID_EPOCH) sntp_update.store(SntpUpdate::Pending);
 }
 static bool rtc_available = false;
+static int rtc_isdst = -1;
 static std::atomic<bool> rtc_timezone_update_pending{false};
 static unsigned long boot_millis = 0;
 
@@ -68,7 +70,8 @@ static void rtc_write_time(const struct tm& timeinfo) {
     Wire.write(dec_to_bcd(timeinfo.tm_mday));
     Wire.write(dec_to_bcd(timeinfo.tm_mon + 1));
     Wire.write(dec_to_bcd(timeinfo.tm_year - 100));
-    Wire.endTransmission();
+    if (Wire.endTransmission() != 0) return;
+    rtc_isdst = timeinfo.tm_isdst;
 
     Serial.println("[TIME] Written to RTC");
 }
@@ -101,6 +104,7 @@ static bool rtc_read_time() {
 
     time_t epoch = mktime(&t);
     if (epoch < MIN_VALID_EPOCH) return false;
+    rtc_isdst = t.tm_isdst;
 
     struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
     settimeofday(&tv, NULL);
@@ -165,7 +169,7 @@ void time_loop() {
         configTzTime(config_get().timezone, "pool.ntp.org", "time.nist.gov", "time.google.com");
         check_time = true;  // An RTC seed can satisfy the wait immediately.
     } else if (ntp_state == NtpState::Waiting &&
-               (now - last_ntp_poll_ms >= NTP_POLL_MS || elapsed >= NTP_TIMEOUT_MS)) {
+               (now - last_clock_check_ms >= NTP_POLL_MS || elapsed >= NTP_TIMEOUT_MS)) {
         check_time = true;
     }
 
@@ -174,11 +178,15 @@ void time_loop() {
     auto pending = SntpUpdate::Pending;
     const bool received = sntp_update.compare_exchange_strong(pending, SntpUpdate::Seen);
     const bool timezone_changed = rtc_timezone_update_pending.exchange(false);
-    if (!check_time && !received && !timezone_changed) return;
+    // The DS1307 ticks in local time and cannot follow a daylight saving
+    // transition on its own. Check once a minute even when Wi-Fi is down.
+    const bool dst_check_only = !check_time && !received && !timezone_changed;
+    if (dst_check_only && (rtc_isdst < 0 || now - last_clock_check_ms < RTC_DST_CHECK_MS)) return;
 
-    last_ntp_poll_ms = now;
+    last_clock_check_ms = now;
     struct tm timeinfo;
     if (get_valid_local_time(&timeinfo)) {
+        if (dst_check_only && (timeinfo.tm_isdst < 0 || timeinfo.tm_isdst == rtc_isdst)) return;
         if (ntp_state == NtpState::Waiting || (received && ntp_state != NtpState::Ready)) {
             ntp_state = NtpState::Ready;
             ntp_since_ms = now;
