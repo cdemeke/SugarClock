@@ -11,6 +11,65 @@ static void frame(unsigned elapsed) {
     display_end_frame();
 }
 
+static void test_panel_reset() {
+    cfg.use_mmol = true;
+    cfg.alert_enabled = true;
+    cfg.alert_low = 70;
+    cfg.alert_high = 250;
+    cfg.alert_snooze_min = 1;
+    reading.glucose = 57;
+    reading.timestamp = 1000;
+    frame(50);
+    for (int i = 0; i < 7; ++i) frame(50);
+    assert(buzzer_active_alarm() == ALARM_URGENT);
+
+    // Only the panel loses its pixels. The driver's output buffer is intact.
+    auto expect_restore = [] {
+        const auto before = FastLED;
+        for (auto& pixel : FastLED.last) pixel = {};
+        assert(memcmp(before.last, FastLED.last, sizeof(before.last)) != 0);
+        frame(50);
+        assert(FastLED.shows == before.shows + 1);
+        assert(memcmp(before.last, FastLED.last, sizeof(before.last)) == 0);
+        frame(50);
+        assert(FastLED.shows == before.shows + 1); // No continuous forcing.
+    };
+
+    reading.glucose = 58; // Both values display as 3.2 mmol/L.
+    expect_restore();
+    reading.timestamp += 300; // New sample, same value.
+    expect_restore();
+    reading.timestamp = 0;
+    reading.received_at_ms = now_ms;
+    frame(50);
+    reading.received_at_ms += 100;
+    expect_restore();
+
+    reading.glucose = 253;
+    frame(50);
+    for (int i = 0; i < 7; ++i) frame(50);
+    assert(buzzer_active_alarm() == ALARM_WARNING);
+    reading.glucose = 254; // Both values display as 14.1 mmol/L.
+    expect_restore();
+
+    engine_snooze_alerts();
+    frame(59950);
+    assert(buzzer_active_alarm() == ALARM_NONE);
+    expect_restore(); // Warning resumes with no brightness or sample change.
+    assert(buzzer_active_alarm() == ALARM_WARNING);
+
+    cfg.color_stale = 0x390E3B;
+    age_ms = NO_DATA_ALARM_MS - 1000;
+    frame(50);
+    frame(600);
+    frame(600);
+    for (int i = 0; i < 7; ++i) frame(50);
+    assert(buzzer_active_alarm() == ALARM_NONE);
+    age_ms = NO_DATA_ALARM_MS;
+    expect_restore(); // The stale screen stays the same when the alarm starts.
+    assert(buzzer_active_alarm() == ALARM_TECHNICAL);
+}
+
 static void test_lost_flash(int losses) {
     cfg.glucose_only_when_low = true;
     cfg.alert_enabled = true;
@@ -98,6 +157,10 @@ int main(int argc, char** argv) {
     frame(6000);
     frame(600);
     frame(600);
+    if (!strcmp(mode, "panel-reset")) {
+        test_panel_reset();
+        return 0;
+    }
     if (!strcmp(mode, "lost-flash")) {
         test_lost_flash(2);
         test_lost_flash(3);

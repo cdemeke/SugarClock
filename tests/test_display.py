@@ -43,6 +43,7 @@ class DisplayFrameTests(unittest.TestCase):
                 with self.subTest(mode=mode):
                     result = subprocess.check_output([exe, mode], cwd=ROOT)
                     self.assertEqual(tuple(map(int, result.split())), expected)
+            subprocess.run([exe, 'panel-reset'], cwd=ROOT, check=True)
             subprocess.run([exe, 'lost-flash'], cwd=ROOT, check=True)
             subprocess.run([exe, 'reading-during-flash'], cwd=ROOT, check=True)
 
