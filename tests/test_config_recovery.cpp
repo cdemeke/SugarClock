@@ -10,32 +10,97 @@
 
 constexpr unsigned CONFIG_MAGIC=0x474C5543;
 AppConfig config{},committed{};
-bool durable=false;
+bool durable=false,settings_saved=false;
 void config_lock() {}
 void config_unlock() {}
 struct Preferences {
     bool failJournal=false,failMirror=false,failCleanup=false;
+    unsigned magic=0,puts=0,journals=0,removes=0;
+    bool legacy=false;
     std::vector<unsigned char> journal;
     std::map<std::string,std::string> strings;
     size_t putBytes(const char*,const void* data,size_t size) {
+        ++puts;++journals;
         if(failJournal) return 0;
         const auto* bytes=static_cast<const unsigned char*>(data);
         journal.assign(bytes,bytes+size);return size;
     }
-    size_t putString(const char* key,const char* value) {strings[key]=value;return strlen(value);}
+    size_t putString(const char* key,const char* value) {++puts;strings[key]=value;return strlen(value);}
     std::string getString(const char* key,const char* fallback) {return strings.count(key) ? strings[key]:fallback;}
-    template<class T> size_t putUInt(const char*,T) {return 4;}
-    template<class T> size_t putULong(const char*,T) {return 4;}
-    template<class T> size_t putInt(const char*,T) {return 4;}
-    template<class T> size_t putBool(const char*,T) {return 1;}
-    template<class T> size_t putUChar(const char*,T) {return failMirror ? 0:1;}
-    bool isKey(const char*) {return false;}
-    bool remove(const char*) {if(failCleanup) return false;journal.clear();return true;}
+    size_t putUInt(const char* key,unsigned value) {
+        ++puts;if(!strcmp(key,"magic")) magic=value;return 4;
+    }
+    unsigned getUInt(const char*,unsigned) {return magic;}
+    template<class T> size_t putULong(const char*,T) {++puts;return 4;}
+    template<class T> size_t putInt(const char*,T) {++puts;return 4;}
+    template<class T> size_t putBool(const char*,T) {++puts;return 1;}
+    template<class T> size_t putUChar(const char*,T) {++puts;return failMirror ? 0:1;}
+    bool isKey(const char* key) {return !strcmp(key,"pending_v1") ? legacy : !journal.empty();}
+    bool remove(const char* key) {
+        ++removes;
+        if(failCleanup) return false;
+        if(!strcmp(key,"pending_v1")) legacy=false;
+        else journal.clear();
+        return true;
+    }
 } prefs;
 struct {void println(const char*) {}} Serial;
 #include "config_save.inc"
 
+void test_settings_repeats() {
+    // Loading a clamped value can leave these equal without saving that value.
+    config.magic=prefs.magic=CONFIG_MAGIC;
+    config.poll_interval_sec=15;
+    AppConfig candidate=committed=config;
+    durable=true;
+    assert(config_save_settings(candidate));
+    const unsigned fullSave=prefs.puts;
+    assert(fullSave>1 && prefs.journals==1 && prefs.removes==1);
+    for(int i=0;i<10000;++i) assert(config_save_settings(candidate));
+    assert(prefs.puts==fullSave && prefs.journals==1 && prefs.removes==1);
+    for(int i=0;i<10000;++i) {
+        candidate.brightness^=1;
+        assert(config_save_settings(candidate));
+    }
+    assert(prefs.puts==10001*fullSave && prefs.journals==10001 && prefs.removes==10001);
+
+    auto expectSave=[&] {
+        unsigned before=prefs.puts;
+        assert(config_save_settings(candidate) && prefs.puts==before+fullSave);
+        assert(durable && !prefs.legacy && prefs.journal.empty());
+    };
+    config.brightness=candidate.brightness=50; // Unsaved RAM matches the candidate.
+    expectSave();
+    config.brightness=60; // Only the candidate matches the last commit.
+    expectSave();
+    assert(config.brightness==50);
+    candidate.device_name[sizeof(candidate.device_name)-1]='x';
+    expectSave();
+    prefs.magic=0;expectSave();
+    candidate.magic=0;expectSave();expectSave();
+    candidate.magic=CONFIG_MAGIC;expectSave();
+    prefs.legacy=true;expectSave();
+    prefs.journal.push_back(1);expectSave();
+    unsigned before=prefs.puts;
+    assert(config_save() && prefs.puts==before+fullSave); // Always force direct saves.
+    expectSave();
+
+    for(int failure=0;failure<3;++failure) {
+        prefs.failJournal=failure==0;
+        prefs.failMirror=failure==1;
+        prefs.failCleanup=failure==2;
+        ++candidate.brightness;
+        assert(!config_save_settings(candidate) && !durable);
+        assert(prefs.journal.empty()==prefs.failJournal);
+        // Retry the actual rollback or recovery snapshot, even when RAM agrees.
+        candidate=config;
+        prefs.failJournal=prefs.failMirror=prefs.failCleanup=false;
+        expectSave();
+    }
+}
+
 int main() {
+    test_settings_repeats();
     for(bool cleanupFailure:{false,true}) {
         prefs={};config={};committed={};config.magic=CONFIG_MAGIC;config.brightness=20;
         assert(config_save() && durable && committed.brightness==20);
