@@ -29,7 +29,7 @@ class ReviewRegressionTests(unittest.TestCase):
             (pathlib.Path(tmp)/'wifi_scan.inc').write_text(start+'\nvoid poll_scan() {\n'+poll+'}\n'+source[source.index('bool wifi_scan_failed()'):source.index('bool wifi_scan_in_progress()')])
             ble=(ROOT/'src/ble_manager.cpp').read_text()
             operations=ble[ble.index(' } else if(!strcmp(op,"wifi.scan"))'):ble.index(' } else if(!strcmp(op,"wifi.trial"))')]
-            (pathlib.Path(tmp)/'ble_scan.inc').write_text('void execute_scan(const char* op,JsonDocument& out) {if(false) {\n'+operations+'}}\n')
+            (pathlib.Path(tmp)/'ble_scan.inc').write_text('void execute_scan(const char* op,JsonDocument& out,const JsonDocument& in=JsonDocument()) {if(false) {\n'+operations+'}}\n')
             self.compile_run(tmp,'test_wifi_scan')
 
     def test_actual_web_body_handlers_bounds_isolation_and_erasure(self):
