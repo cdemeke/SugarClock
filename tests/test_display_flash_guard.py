@@ -27,7 +27,7 @@ class DisplayFlashGuardTests(unittest.TestCase):
         ble_src = (ROOT / 'src/ble_manager.cpp').read_text()
 
         self.assertIn('#include "display.h"', config_src)
-        for fn in ('bool config_save()', 'void config_bond_reset_finished()', 'void config_reset()',
+        for fn in ('static bool persist_config(', 'void config_bond_reset_finished()', 'void config_reset()',
                    'bool config_ca_write(', 'bool config_ca_delete()'):
             idx = config_src.find(fn)
             self.assertNotEqual(idx, -1, f'Missing {fn} in src/config_manager.cpp')

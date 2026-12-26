@@ -446,13 +446,18 @@ void config_init() {
                   config.poll_interval_sec, config.brightness);
 }
 
-bool config_save() {
+static bool persist_config(bool brightnessOnly) {
     ConfigGuard guard;
     settings_saved=false;
     DisplayFlashGuard display_guard;
     auto result=config_transaction(
       [] {return prefs.putBytes("pending_v2",&config,sizeof(config))==sizeof(config);},
-      [] {
+      [brightnessOnly] {
+    auto saveBrightness=[] {
+        bool ok=prefs.putUChar("brightness",config.brightness)>0;
+        return prefs.putBool("auto_brt",config.auto_brightness)>0 && ok;
+    };
+    if(brightnessOnly) return saveBrightness();
     bool ok=true;
     ok = (prefs.putUInt("magic", CONFIG_MAGIC) > 0) && ok;
     ok = (prefs.putString("wifi_ssid", config.wifi_ssid) == strlen(config.wifi_ssid)) && ok;
@@ -493,8 +498,7 @@ bool config_save() {
     ok = (prefs.putInt("pal_style", config.ambient_style) > 0) && ok;
     ok = (prefs.putBool("pal_colors", config.ambient_use_glucose_colors) > 0) && ok;
     ok = (prefs.putInt("poll_int", config.poll_interval_sec) > 0) && ok;
-    ok = (prefs.putUChar("brightness", config.brightness) > 0) && ok;
-    ok = (prefs.putBool("auto_brt", config.auto_brightness) > 0) && ok;
+    ok = saveBrightness() && ok;
     ok = (prefs.putBool("show_delta", config.show_delta) > 0) && ok;
     ok = (prefs.putBool("use_mmol", config.use_mmol) > 0) && ok;
     ok = (prefs.putInt("t_ulow", config.thresh_urgent_low) > 0) && ok;
@@ -613,19 +617,30 @@ bool config_save() {
     return true;
 }
 
+bool config_save() {
+    return persist_config(false);
+}
+
 bool config_save_settings(const AppConfig& candidate) {
     ConfigGuard guard;
-    // Compare both snapshots. RAM can contain edits that have not been saved.
-    // Differences in padding or unused string bytes just force a normal save.
-    if(settings_saved && durable && committed.magic==CONFIG_MAGIC &&
-       memcmp(&candidate,&committed,sizeof(committed))==0 &&
-       memcmp(&config,&committed,sizeof(committed))==0 &&
-       prefs.getUInt("magic",0)==CONFIG_MAGIC &&
-       !prefs.isKey("pending_v2") && !prefs.isKey("pending_v1")) {
-        return true;
-    }
+    // Only the two adjacent brightness fields may differ. Compare every other
+    // byte, including padding and unused string tails, without a stack copy.
+    constexpr size_t first=offsetof(AppConfig,brightness);
+    constexpr size_t after=offsetof(AppConfig,auto_brightness)+sizeof(AppConfig::auto_brightness);
+    static_assert(offsetof(AppConfig,auto_brightness)==first+sizeof(AppConfig::brightness),
+                  "Brightness fields must be adjacent");
+    const bool brightnessOnly=settings_saved && durable && committed.magic==CONFIG_MAGIC &&
+        memcmp(&candidate,&committed,first)==0 &&
+        memcmp(reinterpret_cast<const unsigned char*>(&candidate)+after,
+               reinterpret_cast<const unsigned char*>(&committed)+after,sizeof(committed)-after)==0 &&
+        memcmp(&config,&committed,sizeof(committed))==0 && // No unsaved RAM edits.
+        prefs.getUInt("magic",0)==CONFIG_MAGIC &&
+        !prefs.isKey("pending_v2") && !prefs.isKey("pending_v1");
+    if(brightnessOnly && candidate.brightness==committed.brightness &&
+       candidate.auto_brightness==committed.auto_brightness) return true;
+
     config=candidate;
-    settings_saved=config_save();
+    settings_saved=persist_config(brightnessOnly);
     return settings_saved;
 }
 

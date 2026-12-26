@@ -14,9 +14,10 @@ bool durable=false,settings_saved=false;
 void config_lock() {}
 void config_unlock() {}
 struct Preferences {
-    bool failJournal=false,failMirror=false,failCleanup=false;
-    unsigned magic=0,puts=0,journals=0,removes=0;
-    bool legacy=false;
+    bool failJournal=false,failMirror=false,failAuto=false,failCleanup=false;
+    unsigned magic=0,puts=0,reads=0,journals=0,removes=0;
+    bool legacy=false,autoBrightness=false;
+    unsigned char brightness=0;
     std::vector<unsigned char> journal;
     std::map<std::string,std::string> strings;
     size_t putBytes(const char*,const void* data,size_t size) {
@@ -26,16 +27,30 @@ struct Preferences {
         journal.assign(bytes,bytes+size);return size;
     }
     size_t putString(const char* key,const char* value) {++puts;strings[key]=value;return strlen(value);}
-    std::string getString(const char* key,const char* fallback) {return strings.count(key) ? strings[key]:fallback;}
+    std::string getString(const char* key,const char* fallback) {++reads;return strings.count(key) ? strings[key]:fallback;}
     size_t putUInt(const char* key,unsigned value) {
         ++puts;if(!strcmp(key,"magic")) magic=value;return 4;
     }
-    unsigned getUInt(const char*,unsigned) {return magic;}
+    unsigned getUInt(const char*,unsigned) {++reads;return magic;}
     template<class T> size_t putULong(const char*,T) {++puts;return 4;}
     template<class T> size_t putInt(const char*,T) {++puts;return 4;}
-    template<class T> size_t putBool(const char*,T) {++puts;return 1;}
-    template<class T> size_t putUChar(const char*,T) {++puts;return failMirror ? 0:1;}
-    bool isKey(const char* key) {return !strcmp(key,"pending_v1") ? legacy : !journal.empty();}
+    size_t putBool(const char* key,bool value) {
+        ++puts;
+        if(!strcmp(key,"auto_brt")) {
+            if(failAuto) return 0;
+            autoBrightness=value;
+        }
+        return 1;
+    }
+    size_t putUChar(const char* key,unsigned char value) {
+        ++puts;
+        if(!strcmp(key,"brightness")) {
+            if(failMirror) return 0;
+            brightness=value;
+        }
+        return 1;
+    }
+    bool isKey(const char* key) {++reads;return !strcmp(key,"pending_v1") ? legacy : !journal.empty();}
     bool remove(const char* key) {
         ++removes;
         if(failCleanup) return false;
@@ -50,19 +65,24 @@ struct {void println(const char*) {}} Serial;
 void test_settings_repeats() {
     // Loading a clamped value can leave these equal without saving that value.
     config.magic=prefs.magic=CONFIG_MAGIC;
-    config.poll_interval_sec=15;
+    config.poll_interval_sec=15;config.brightness=40;
     AppConfig candidate=committed=config;
     durable=true;
     assert(config_save_settings(candidate));
     const unsigned fullSave=prefs.puts;
-    assert(fullSave>1 && prefs.journals==1 && prefs.removes==1);
+    assert(fullSave>3 && prefs.reads>4 && prefs.journals==1 && prefs.removes==1);
     for(int i=0;i<10000;++i) assert(config_save_settings(candidate));
     assert(prefs.puts==fullSave && prefs.journals==1 && prefs.removes==1);
     for(int i=0;i<10000;++i) {
-        candidate.brightness^=1;
+        if(i%3!=0) candidate.brightness^=1;
+        if(i%3!=1) candidate.auto_brightness=!candidate.auto_brightness;
+        unsigned puts=prefs.puts,reads=prefs.reads;
         assert(config_save_settings(candidate));
+        assert(prefs.puts==puts+3 && prefs.reads==reads+4);
+        assert(prefs.brightness==candidate.brightness && prefs.autoBrightness==candidate.auto_brightness);
+        assert(durable && prefs.journal.empty());
     }
-    assert(prefs.puts==10001*fullSave && prefs.journals==10001 && prefs.removes==10001);
+    assert(prefs.journals==10001 && prefs.removes==10001);
 
     auto expectSave=[&] {
         unsigned before=prefs.puts;
@@ -74,6 +94,9 @@ void test_settings_repeats() {
     config.brightness=60; // Only the candidate matches the last commit.
     expectSave();
     assert(config.brightness==50);
+    ++candidate.brightness;++candidate.poll_interval_sec;expectSave();
+    ++candidate.brightness;candidate.show_delta=!candidate.show_delta;expectSave();
+    ++candidate.brightness;
     candidate.device_name[sizeof(candidate.device_name)-1]='x';
     expectSave();
     prefs.magic=0;expectSave();
@@ -85,17 +108,33 @@ void test_settings_repeats() {
     assert(config_save() && prefs.puts==before+fullSave); // Always force direct saves.
     expectSave();
 
-    for(int failure=0;failure<3;++failure) {
+    for(int failure=0;failure<4;++failure) {
         prefs.failJournal=failure==0;
         prefs.failMirror=failure==1;
-        prefs.failCleanup=failure==2;
+        prefs.failAuto=failure==2;
+        prefs.failCleanup=failure==3;
+        const AppConfig previous=config;
         ++candidate.brightness;
+        candidate.auto_brightness=!candidate.auto_brightness;
         assert(!config_save_settings(candidate) && !durable);
-        assert(prefs.journal.empty()==prefs.failJournal);
+        if(prefs.failJournal) {
+            assert(prefs.journal.empty() && !memcmp(&config,&previous,sizeof(config)));
+        } else {
+            assert(prefs.journal.size()==sizeof(config));
+            assert(!memcmp(prefs.journal.data(),&candidate,sizeof(config)));
+            assert(!memcmp(&config,&candidate,sizeof(config)));
+        }
         // Retry the actual rollback or recovery snapshot, even when RAM agrees.
         candidate=config;
-        prefs.failJournal=prefs.failMirror=prefs.failCleanup=false;
+        prefs.failJournal=prefs.failMirror=prefs.failAuto=prefs.failCleanup=false;
         expectSave();
+    }
+
+    // A different padding byte cannot be assumed to be part of brightness.
+    constexpr size_t padding=offsetof(AppConfig,wifi_validate_ca)+sizeof(bool);
+    if(padding<offsetof(AppConfig,data_source)) {
+        reinterpret_cast<unsigned char*>(&candidate)[padding]^=1;
+        ++candidate.brightness;expectSave();
     }
 }
 
