@@ -105,6 +105,7 @@ struct Guard {~Guard() {}};
 NimBLEServer fakeServer;
 NimBLEServer* server=&fakeServer;
 scble::Receiver receiver;
+bool working=false;
 char response[scble::MaxMessage+1]={};
 uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
 bool queued=false,responsePending=false;
@@ -177,6 +178,21 @@ int main() {
  callbacks.onConnect(server,unencrypted);
  assert(!allowed(peer));assert(sessionEpoch==3);
  callbacks.onAuthenticationComplete(peer);assert(allowed(peer));
+
+ // A disconnect cancels queued work, but the loop may still be reading a
+ // command when the same handle reconnects. Only its old reply is discarded.
+ working=true;receiver.id=4;receiver.used=receiver.total=scble::MaxMessage;
+ memset(receiver.bytes,0x5a,receiver.used);
+ response[0]='x';responseLen=1;responsePending=true;lastID=3;
+ callbacks.onDisconnect(server,peer,534);
+ callbacks.onAuthenticationComplete(peer);
+ assert(sessionEpoch==5 && allowed(peer) && working);
+ assert(!response[0] && !responseLen && !responsePending && !lastID);
+ assert(receiver.id==4 && receiver.used==scble::MaxMessage);
+ for(size_t i=0;i<receiver.used;++i) assert(receiver.bytes[i]==0x5a);
+ { Guard g;finishWork(); }
+ assert(!working && !receiver.used && !receiver.total && !receiver.id);
+ for(auto byte:receiver.bytes) assert(!byte);
 
  // Every security requirement still applies in both callback orders.
  for(int requirement=0;requirement<5;++requirement) {
