@@ -28,6 +28,8 @@ static uint8_t current_brightness = 40;
 static uint8_t transition_level = 255;
 static bool composing_frame = false;
 static bool frame_pending = false;
+static bool frame_forced = false;
+static bool frame_has_glucose = false; // Cleared when a later layer replaces the reading.
 static DisplayFrame frame_buffers[2];
 static uint8_t published_index = 0;
 static bool viewer_requested = false;
@@ -96,36 +98,70 @@ void display_init() {
 }
 
 void display_clear() {
+    frame_has_glucose = false;
     matrix.fillScreen(0);
 }
 
 void display_begin_frame() {
     composing_frame = true;
     frame_pending = false;
+    frame_forced = false;
 }
+
+static void commit_frame(bool force);
 
 void display_end_frame() {
     composing_frame = false;
     if (frame_pending) {
         frame_pending = false;
-        display_show();
+        commit_frame(frame_forced);
     }
 }
 
 void display_show() {
+    display_show(false);
+}
+
+void display_show(bool force) {
     // Normal, OTA and pairing renderers share one framebuffer. Sending each
     // intermediate image makes the LEDs alternate even within a single loop.
-    if (composing_frame) {frame_pending = true;return;}
+    if (composing_frame) {
+        frame_pending = true;
+        frame_forced |= force;
+        return;
+    }
+    commit_frame(true);
+}
 
+static void update_leds(bool force) {
+    static uint8_t last_brightness = 0;
+    static uint32_t last_refresh_ms = 0;
+    // Count attempts for the current change. Zero means periodic refresh only.
+    static uint8_t attempts = 0;
+    constexpr uint8_t glucose_attempts = 7;
+    constexpr uint32_t refresh_ms = 600;
+    // Half a normal render interval spaces out fast pairing submissions while
+    // allowing the next 50 ms render to retry even with scheduling jitter.
+    constexpr uint32_t retry_gap_ms = 25;
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
-    uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
+    const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
         transition_level + 127) / 255);
+    // Keep every glucose render in the retry window. A flash edge can fall
+    // just before a scheduled render, even at the same brightness.
+    const uint32_t elapsed = uint32_t(millis() - last_refresh_ms);
+    const bool periodic = elapsed >= refresh_ms;
+    const bool refresh = force || attempts == 1 || periodic;
+    const bool retry = attempts >= 2 && (frame_has_glucose || elapsed >= retry_gap_ms);
+    bool changed = output_brightness != last_brightness;
+    // Pairing can redraw every loop. At the same brightness an already corrected
+    // image is unchanged by applying the floor again.
+    if (!refresh && !retry && !changed && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
+
     const uint8_t minimum = output_brightness == 0 ? 0 :
         (256u + output_brightness) / (output_brightness + 1u);
     for (int i = 0; i < MATRIX_NUM_LEDS; ++i) {
-        output_leds[i] = leds[i];
-        if (output_brightness == 0) continue; // Preserve off and transition black frames.
         const CRGB& source = leds[i];
+        CRGB pixel = source;
         uint8_t peak = source.r > source.g ? source.r : source.g;
         if (source.b > peak) peak = source.b;
         // FastLED 3.10.3's fixed scale8 is channel * (brightness + 1) / 256.
@@ -133,18 +169,37 @@ void display_show() {
         // the strongest channel(s). Black stays black; already-visible colors
         // are unchanged. Equal peaks stay equal (e.g. gray remains neutral).
         if (peak != 0 && peak < minimum) {
-            if (source.r == peak) output_leds[i].r = minimum;
-            if (source.g == peak) output_leds[i].g = minimum;
-            if (source.b == peak) output_leds[i].b = minimum;
+            if (source.r == peak) pixel.r = minimum;
+            if (source.g == peak) pixel.g = minimum;
+            if (source.b == peak) pixel.b = minimum;
+        }
+        const CRGB& previous = output_leds[i];
+        if (pixel.r != previous.r || pixel.g != previous.g || pixel.b != previous.b) {
+            output_leds[i] = pixel;
+            changed = true;
         }
     }
+    if (!refresh && !retry && !changed) return;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
 #endif
+    // Extra retries must not postpone the periodic refresh.
+    if (refresh || changed) last_refresh_ms = millis();
     FastLED.show(output_brightness);
+    last_brightness = output_brightness;
+    if (changed) attempts = 1;
+    else if (attempts == 1) attempts = 2;
+    // A forced flash counts toward an active burst without ending it early.
+    else if (attempts != 0 && frame_has_glucose && !periodic && attempts + 1 < glucose_attempts) ++attempts;
+    else attempts = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
 #endif
+}
+
+static void commit_frame(bool force) {
+    update_leds(force);
+    // Viewers need the raw frame even when its corrected LED output was identical.
     static_assert(MATRIX_WIDTH == 32 && MATRIX_HEIGHT == 8, "Update DisplayFrame dimensions");
     const uint32_t now = static_cast<uint32_t>(millis());
 #ifdef ARDUINO_ARCH_ESP32
@@ -270,6 +325,7 @@ bool display_scroll_text(const char* text, int y, uint16_t color, unsigned int s
 
 int display_draw_glucose(int value, uint16_t color, bool use_mmol) {
     display_clear();
+    frame_has_glucose = true;
 
     char buf[8];
     format_glucose_value(buf, sizeof(buf), value, use_mmol);

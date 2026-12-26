@@ -59,7 +59,8 @@ void buzzer_beep(int, int, int) {}
 static AlarmKind buzzer_alarm = ALARM_NONE;
 void buzzer_set_alarm(AlarmKind kind, uint16_t, AlarmStyle) { buzzer_alarm = kind; }
 AlarmKind buzzer_active_alarm() { return buzzer_alarm; }
-bool buzzer_alarm_output_on() { return false; }
+static bool alarm_output_on = false;
+bool buzzer_alarm_output_on() { return alarm_output_on; }
 bool buzzer_test_active() { return false; }
 void buzzer_test_stop() {}
 uint16_t buzzer_sweep_hz() { return 0; }
@@ -89,6 +90,7 @@ void display_set_brightness(uint8_t value) { brightness = value; }
 void display_set_transition_level(uint8_t level) { frame_level = level; }
 void display_clear() {}
 void display_show() {}
+void display_show(bool force) { assert(force); }
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
 void display_draw_text(const char*, int, int, uint16_t) {}

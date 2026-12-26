@@ -9,12 +9,15 @@ void display_init();
 // Clear all pixels
 void display_clear();
 
-// Compose competing renderers into one LED update. Boot calls remain immediate.
+// Compose competing renderers into one frame. Repeat changes twice, with
+// four additional attempts for glucose values. Direct calls stay immediate.
 void display_begin_frame();
 void display_end_frame();
 
-// Push buffer to LEDs (deferred inside a composed frame)
+// Push the buffer to LEDs. A forced submission bypasses duplicate suppression
+// but still waits for all layers of a composed frame.
 void display_show();
+void display_show(bool force);
 
 // Serialize SPI flash/NVS writes against FastLED's I2S DMA frame transfer.
 // ESP32 flash writes stall both cores and block non-IRAM interrupts while I2S

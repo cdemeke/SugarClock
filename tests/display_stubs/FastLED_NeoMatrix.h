@@ -10,6 +10,13 @@ struct FastLED_NeoMatrix {
  uint16_t Color(uint8_t r,uint8_t g,uint8_t b) {return (r<<8)|(g<<3)|b;}
  void setTextColor(uint16_t) {}
  void setCursor(int x,int) {cursor=x;}
- void print(const char* s) {while(*s && cursor<count) pixels[cursor++].r=*s++;}
+ void print(const char* s) {
+  // The boot marquee can start left of the panel during a fade.
+  while(*s && cursor<count) {
+   if(cursor>=0) pixels[cursor].r=*s;
+   ++cursor;
+   ++s;
+  }
+ }
  void drawPixel(int x,int y,uint16_t color) {if(x>=0 && x<32 && y>=0 && y<8)pixels[y*32+x].r=color;}
 };

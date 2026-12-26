@@ -1,7 +1,6 @@
 #include "display.h"
 #include "FastLED.h"
 #include <cassert>
-#include <initializer_list>
 static unsigned long now=0;
 unsigned long millis() {return now;}
 FakeLEDs FastLED;
@@ -19,24 +18,26 @@ static bool stale=false;
 bool engine_urgent_low_active() {return cfg.glucose_enabled && reading.valid && !stale && reading.glucose<cfg.thresh_urgent_low;}
 // The test runner supplies the actual renderer body from ble_manager.cpp.
 #include "ble_render.inc"
-static void frame(char expected) {
+static void frame(char expected, bool transfer=true) {
  int before=FastLED.shows;
  display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();
  ble_render();assert(FastLED.shows==before);
- display_end_frame();assert(FastLED.shows==before+1);
+ display_end_frame();assert(FastLED.shows==before+int(transfer));
  assert(FastLED.last[3].r==expected);
 }
 int main() {
  display_init();
- for(auto t:{0UL,600UL,1500UL,3999UL,4000UL}) {now=t;frame('P');}
+ // PAIR repeats at 1 and 26. The extra attempt leaves the 601 ms refresh intact.
+ for(now=0;now<4000;++now) frame('P',now==0 || now==26 || now%600==1);
+ frame('P',false);
  assert(display_get_brightness()==40);
  suspended=true;enabled=false;frame('W');enabled=true;suspended=false;
  admission=false;frame('G');admission=true;
  secure=true;frame('G');secure=false;
- updating=true;frame('G');updating=false;
- buzzing=true;frame('G');buzzing=false;
- urgent=true;frame('G');urgent=false;
- reading.glucose=40;frame('G');stale=true;frame('P');stale=false;reading.glucose=350;frame('P');reading.glucose=100;
+ updating=true;frame('G',false);updating=false;
+ buzzing=true;frame('G',false);buzzing=false;
+ urgent=true;frame('G',false);urgent=false;
+ reading.glucose=40;frame('G',false);stale=true;frame('P');stale=false;reading.glucose=350;frame('P');reading.glucose=100;
  enabled=false;frame('G');enabled=true;
  passkeyUntil=now+30000;
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();

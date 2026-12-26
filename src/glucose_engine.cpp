@@ -291,7 +291,9 @@ static void update_alarm_flash() {
     if (on != alarm_flash_on) {
         alarm_flash_on = on;
         if (!on) display_set_brightness(normal);
-        display_show();
+        // Preserve every existing flash submission, including a rising edge
+        // between scheduled renders. A 150 ms pulse has only 3–4 chances.
+        display_show(/*force=*/true);
     }
 }
 
@@ -301,7 +303,15 @@ static void check_alerts() {
     const AlarmStyle style = cfg.alarm_style >= 0 && cfg.alarm_style < ALARM_STYLE_COUNT
         ? (AlarmStyle)cfg.alarm_style : ALARM_STYLE_STEADY;
     const uint16_t hz = cfg.alarm_hz >= 200 && cfg.alarm_hz <= 8000 ? cfg.alarm_hz : ALARM_DEFAULT_HZ;
-    buzzer_set_alarm(select_alarm(), hz, style);
+    // Warnings and no-data alarms can start with unchanged pixels. Urgent
+    // alarms already force a transfer on the first flash edge.
+    static AlarmKind previous_alarm = ALARM_NONE;
+    const AlarmKind alarm = select_alarm();
+    buzzer_set_alarm(alarm, hz, style);
+    if (alarm != previous_alarm && (alarm == ALARM_WARNING || alarm == ALARM_TECHNICAL)) {
+        display_show(/*force=*/true);
+    }
+    previous_alarm = alarm;
 
     const uint16_t sweep_hz = buzzer_sweep_hz();
     if (sweep_hz != 0 && sweep_hz != shown_sweep_hz) {
@@ -598,7 +608,18 @@ static void render_state(DisplayState state) {
                 display_draw_trend(reading.trend, arrow_x, 0, color);
             }
 
-            display_show();
+            // A new sample can look identical after mmol/L rounding. Restore
+            // it even if the panel silently reset since the previous transfer.
+            static int displayed_glucose = 0;
+            static unsigned long displayed_sample = 0;
+            const unsigned long sample = reading.timestamp ? reading.timestamp : reading.received_at_ms;
+            if (reading.glucose != displayed_glucose || sample != displayed_sample) {
+                displayed_glucose = reading.glucose;
+                displayed_sample = sample;
+                display_show(/*force=*/true);
+            } else {
+                display_show();
+            }
             break;
         }
 

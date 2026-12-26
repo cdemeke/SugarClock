@@ -239,4 +239,41 @@ int main() {
         assert(FastLED.brightness == 0);
         assert(std::memcmp(FastLED.last, colors, sizeof(colors)) == 0);
     }
+
+    // Different raw colors can produce identical output at the brightness floor.
+    // The viewer still needs the original color, even on a skipped transfer.
+    display_set_brightness(1);
+    display_set_transition_level(255);
+    display_clear();
+    fake_ms += 6000;
+    auto submit = [](CRGB pixel, bool transfer) {
+        const int before = FastLED.shows;
+        display_begin_frame();
+        drawing().buffer[255] = pixel;
+        display_show();
+        display_end_frame();
+        assert(FastLED.shows == before + int(transfer));
+    };
+    submit({0, 1, 0}, true);
+    assert(FastLED.last[255].g == 128);
+    submit({0, 1, 0}, true); // First repeat of the corrected output.
+    assert(!display_request_frame().ready);
+    submit({0, 1, 0}, false);
+    assert(display_request_frame().ready);
+    display_copy_frame(published);
+    constexpr int green = 7 * MATRIX_WIDTH * 3 + 1; // LED 255 is logical (0, 7).
+    assert(published.rgb[green] == 1);
+    fake_ms += 50;
+    submit({0, 1, 0}, true); // Delayed repeat.
+    fake_ms += 200;
+    submit({0, 2, 0}, false);
+    display_copy_frame(low_frame);
+    assert(low_frame.sequence == published.sequence + 1);
+    assert(low_frame.rgb[green] == 2);
+    submit({0, 2, 1}, true); // Blue alone changed, including on the last LED.
+    assert(FastLED.last[255].g == 128 && FastLED.last[255].b == 1);
+    submit({0, 2, 2}, true);
+    assert(FastLED.last[255].g == 128 && FastLED.last[255].b == 128);
+    submit({0, 0, 2}, true);
+    assert(FastLED.last[255].g == 0 && FastLED.last[255].b == 128);
 }
