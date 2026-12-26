@@ -21,6 +21,8 @@ jobs:
           swiftc -parse-as-library tests/test_usb_detector.swift "$app/Helpers/USBDetector.swift" \
             "$app/Models/SetupState.swift" -o "$RUNNER_TEMP/test-usb-detector"
           "$RUNNER_TEMP/test-usb-detector"
+      - name: Mac USB listener registration, callbacks and cleanup with stubbed IOKit
+        run: tests/usb_listener/run.sh
 
   site:
     runs-on: ubuntu-latest
