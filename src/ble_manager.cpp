@@ -145,6 +145,9 @@ class ServerCallbacks:public NimBLEServerCallbacks {
    unsigned(c.getConnHandle()),reason,int(networkLease.load()),unsigned(c.getConnInterval())*1250,
    unsigned(c.getConnLatency()),unsigned(c.getConnTimeout())*10);
   if(connection!=c.getConnHandle()) return;
+  // Keep TX access on the NimBLE host task with onRead. Clear the old
+  // response before the loop sees the disconnect and restarts advertising.
+  if(tx && tx->getLength()) tx->setValue("");
   secure=false;connection=BLE_HS_CONN_HANDLE_NONE;passkeyUntil=0;admittedPairing=false;
   Guard g;++sessionEpoch;clearMailbox(); // queued but unexecuted work is canceled; Wi-Fi/OTA already started continues.
  }
@@ -378,7 +381,6 @@ void ble_loop() {
  uint32_t now=millis();
  if(ble_is_connected() && ((!secure && now-connectedAt>45000) || now-lastActivity>60000 || now-connectedAt>600000)) disconnect();
  if(!ble_is_connected()) {
-  if(tx && tx->getValue().size()) tx->setValue("");
   if(!ota_is_busy() && !NimBLEDevice::getAdvertising()->isAdvertising()) NimBLEDevice::startAdvertising();
  }
  if(ota_is_busy()) NimBLEDevice::stopAdvertising();

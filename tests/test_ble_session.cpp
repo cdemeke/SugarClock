@@ -113,11 +113,22 @@ std::atomic<uint32_t> connectedAt{0},lastActivity{0},sessionEpoch{0};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0};
 std::atomic<bool> secure{false},networkLease{false},admittedPairing{false};
 scble::BondOrder bondOrder;
+struct ResponseCharacteristic {
+ size_t length=0;
+ unsigned clears=0;
+ size_t getLength() const {return length;}
+ void setValue(const char* value) {
+  assert(connection!=BLE_HS_CONN_HANDLE_NONE && !*value);
+  length=0;++clears;
+ }
+} fakeTx;
+ResponseCharacteristic* tx=&fakeTx;
 #include "ble_session.inc"
 NimBLEServerCallbacks& callbacks=serverCallbacks;
 NimBLEDeviceCallbacks& storeCallbacks=deviceCallbacks;
 
 void reset() {
+ fakeTx={};
  fakeServer.rejected.clear();connection=BLE_HS_CONN_HANDLE_NONE;secure=false;
  fakeServer.requestedParameters.clear();Serial.output.clear();
  connectedAt=lastActivity=0;sessionEpoch=0;now=1000;
@@ -161,22 +172,33 @@ int main() {
  assert(fakeServer.rejected.empty());
 
  // A different peer cannot take over or clear an existing authenticated link.
+ fakeTx.length=scble::MaxPacket;
  auto other=peer;other.handle=2;
  callbacks.onAuthenticationComplete(other);
  callbacks.onConnect(server,other);
  callbacks.onDisconnect(server,other,534);
+ assert(fakeTx.length==scble::MaxPacket && fakeTx.clears==0);
  assert(allowed(peer));assert(!allowed(other));assert(sessionEpoch==1);
  assert(receiver.used==7 && responsePending);
  assert(fakeServer.rejected==std::vector<uint16_t>({2,2}));
 
  // Handle reuse after disconnect must not reuse authentication or requests.
  callbacks.onDisconnect(server,peer,534);
+ assert(fakeTx.length==0 && fakeTx.clears==1);
  assert(Serial.output.find("reason=534 network=0 interval_us=15000 latency=0 timeout_ms=720")!=std::string::npos);
  assert(!secure && connection==BLE_HS_CONN_HANDLE_NONE);
  assert(!receiver.used && !queued && !responsePending && responseLen==0 && lastID==0);
  callbacks.onConnect(server,unencrypted);
  assert(!allowed(peer));assert(sessionEpoch==3);
  callbacks.onAuthenticationComplete(peer);assert(allowed(peer));
+ fakeTx.length=20;
+ callbacks.onDisconnect(server,other,534);
+ assert(fakeTx.length==20 && fakeTx.clears==1);
+ callbacks.onDisconnect(server,peer,534);
+ assert(fakeTx.length==0 && fakeTx.clears==2);
+ callbacks.onConnect(server,peer);
+ callbacks.onDisconnect(server,peer,534);
+ assert(fakeTx.clears==2); // No read in this session.
 
  // Every security requirement still applies in both callback orders.
  for(int requirement=0;requirement<5;++requirement) {
