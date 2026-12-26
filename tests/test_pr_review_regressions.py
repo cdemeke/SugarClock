@@ -13,14 +13,14 @@ class ReviewRegressionTests(unittest.TestCase):
         subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-Iinclude','-I'+tmp,'-I'+str(library),'tests/'+test+'.cpp',*extra,'-o',exe],cwd=ROOT,check=True)
         subprocess.run([exe],check=True)
 
-    def test_public_status_weather(self):
+    def test_public_status_and_history_serialization(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = (ROOT / 'src/web_server.cpp').read_text()
-            parts = []
+            parts = [source[source.index('class SizedJsonResponse'):source.index('// Helper: convert')]]
             # The companion projection splits the public handler from dispatch.
             public = 'handle_public_status' if 'static void handle_public_status(' in source else 'handle_status'
             names = ['add_clock_reading'] if public == 'handle_public_status' else []
-            for name in names + [public]:
+            for name in names + [public, 'handle_history']:
                 start = source.index('static void ' + name + '(')
                 parts.append(source[start:source.index('\n}', start) + 2])
             parts.append('#define PUBLIC_STATUS ' + public)
