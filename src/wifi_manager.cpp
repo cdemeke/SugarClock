@@ -399,7 +399,9 @@ static void trial_finish_failure(WifiTrialState st, int reason) {
 static void trial_loop() {
     unsigned long elapsed = millis() - trial_start_ms;
 
-    if (wifi_trial_has_address(WiFi.status()==WL_CONNECTED,WiFi.localIP()!=IPAddress((uint32_t)0))) {
+    const bool connected = WiFi.status() == WL_CONNECTED;
+    const bool has_ip = connected && WiFi.localIP() != IPAddress((uint32_t)0);
+    if (wifi_trial_has_address(connected, has_ip)) {
         set_ip_from_sta();
         trial_state = WIFI_TRIAL_CONNECTED;
         trial_active = false;
