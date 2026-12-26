@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ DEFAULT_PROFILE = "prod"
 KEYCHAIN_SERVICE = "sugarclock-fleet-mcp"
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 TOKEN_FORMAT_RE = re.compile(r"^scfleet_[a-f0-9]{12}_[A-Za-z0-9_-]{43}$")
+INSTALLATION_ID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
@@ -284,7 +286,7 @@ class FleetClient:
             raise FleetClientError(
                 self._scrub(f"Failed to connect to Fleet API at {self.base_url}: {exc.reason}")
             ) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.IncompleteRead) as exc:
             raise FleetClientError(
                 self._scrub(f"Fleet API request failed: {exc}")
             ) from None
@@ -293,11 +295,16 @@ class FleetClient:
         return self.request("GET", "/admin/api/overview")
 
     def list_devices(
-        self, *, state: str | None = None, channel: str | None = None
+        self, *, state: str | None = None, channel: str | None = None,
+        installation_id: str | None = None,
     ) -> dict:
-        return self.request(
-            "GET", "/admin/api/devices", params={"state": state or "", "channel": channel or ""}
-        )
+        params = {"state": state or "", "channel": channel or ""}
+        if installation_id is not None:
+            # Only canonical UUIDs can match. Keep arbitrary tool input out of URLs.
+            if not INSTALLATION_ID_RE.fullmatch(installation_id):
+                return {"devices": []}
+            params["installation_id"] = installation_id
+        return self.request("GET", "/admin/api/devices", params=params)
 
     def get_device(self, device_id: int) -> dict:
         if type(device_id) is not int or device_id <= 0:

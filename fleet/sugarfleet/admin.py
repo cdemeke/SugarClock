@@ -34,6 +34,7 @@ from .util import (
     json_body,
     json_text,
     now_epoch,
+    valid_uuid,
 )
 from .validation import validate_command, validate_expiration
 
@@ -189,10 +190,18 @@ def releases_page():
 def api_devices():
     state = request.args.get("state")
     channel = request.args.get("channel")
-    devices = [
-        _device_json(row)
-        for row in get_db().execute("SELECT * FROM devices ORDER BY last_seen DESC")
-    ]
+    installation_id = request.args.get("installation_id")
+    if installation_id is None:
+        rows = get_db().execute("SELECT * FROM devices ORDER BY last_seen DESC")
+    else:
+        if not valid_uuid(installation_id):
+            raise ApiError("invalid_installation_id", "installation_id must be a canonical UUID")
+        # Registration preserves case. Return all case variants in inventory order.
+        rows = get_db().execute(
+            "SELECT * FROM devices WHERE installation_id=? COLLATE NOCASE ORDER BY last_seen DESC, id",
+            (installation_id,),
+        )
+    devices = [_device_json(row) for row in rows]
     if state:
         devices = [device for device in devices if device["connectivity"] == state]
     if channel:

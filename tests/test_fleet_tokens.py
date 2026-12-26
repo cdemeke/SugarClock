@@ -186,6 +186,33 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         self.assertEqual(stray.status_code, 400)
         self.assertEqual(stray.get_json()["error"]["code"], "invalid_candidate_devices")
 
+    def test_device_installation_filter_requires_read_and_composes_with_inventory_filters(self):
+        path = "/admin/api/devices?installation_id=" + DEV_CLOCK_UUID.upper()
+        _, writer = self._mint(["releases:sync"])
+        denied = self.client.get(path, headers=self._bearer(writer))
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json["error"]["code"], "insufficient_scope")
+
+        _, reader = self._mint(["read"])
+        headers = self._bearer(reader)
+        result = self.client.get(path, headers=headers).json["devices"]
+        self.assertEqual([d["installation_id"] for d in result], [DEV_CLOCK_UUID])
+        for extra in ("&channel=preview", "&state=blocked"):
+            self.assertEqual(self.client.get(path + extra, headers=headers).json, {"devices": []})
+        for invalid in ("", "not-a-uuid", DEV_CLOCK_UUID.replace("-", "")):
+            response = self.client.get("/admin/api/devices?installation_id=" + invalid, headers=headers)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json["error"]["code"], "invalid_installation_id")
+
+        # Case-sensitive uniqueness allows two registrations with the same folded ID.
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("UPDATE devices SET installation_id=?, last_seen=last_seen+1 WHERE id=2",
+                         (DEV_CLOCK_UUID.upper(),))
+            conn.commit()
+        devices = self.client.get(path, headers=headers).json["devices"]
+        self.assertEqual([d["id"] for d in devices], [2, 1])
+
     def test_bad_bearer_header_never_falls_back_to_cookie_session(self):
         self._login_session()
         # With valid cookie session active, an invalid Authorization header MUST fail with 401.

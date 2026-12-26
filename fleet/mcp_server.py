@@ -438,9 +438,10 @@ def _handle_get_device(client: FleetClient, args: dict[str, Any]) -> dict[str, A
         raise FleetClientError("Provide either 'device_id' or 'installation_id'")
     if device_id is None and installation_id is not None:
         needle = installation_id.lower()
+        # Older servers ignore the filter. Keep the first exact match in inventory order.
         matches = [
             item
-            for item in client.list_devices().get("devices", [])
+            for item in client.list_devices(installation_id=needle).get("devices", [])
             if (item.get("installation_id") or "").lower() == needle
         ]
         if not matches:

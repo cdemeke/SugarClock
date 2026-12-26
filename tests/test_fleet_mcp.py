@@ -3,10 +3,12 @@
 import io
 import json
 import os
+from http.client import IncompleteRead
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -166,6 +168,69 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(len(lines[2]["result"]["tools"]), 5)
         self.assertEqual(lines[3]["error"]["code"], -32601)
         self.assertEqual(lines[4]["error"]["code"], -32700)
+
+    def test_installation_lookup_filters_before_response_cap_and_keeps_detail(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        expected = client.get_device(2)
+        args = {"installation_id": f" {self.kitchen_uuid.upper()} "}
+        with patch("fleet.client.MAX_RESPONSE_BYTES", 8192):
+            with self.assertRaisesRegex(FleetClientError, "exceeded size limit"):
+                client.list_devices()
+            error, result = self._call(mcp, "fleet_get_device", args)
+            self.assertFalse(error, result)
+            result.pop("observed_at")
+            self.assertEqual(result, expected)
+
+    def test_installation_lookup_checks_legacy_inventory_and_preserves_first_match(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        legacy = {"devices": [
+            {"id": 1, "installation_id": self.desk_uuid},
+            {"id": 2, "installation_id": self.kitchen_uuid.upper()},
+            {"id": 3, "installation_id": self.kitchen_uuid},
+        ]}
+        args = {"installation_id": self.kitchen_uuid}
+        with patch.object(client, "request", side_effect=[legacy, {"device": {"id": 2}}]) as request:
+            error, result = self._call(mcp, "fleet_get_device", args)
+            self.assertFalse(error, result)
+            self.assertEqual(result["device"]["id"], 2)
+            self.assertEqual(request.call_args_list[0].kwargs["params"]["installation_id"], self.kitchen_uuid)
+            request.assert_called_with("GET", "/admin/api/devices/2")
+
+        with patch.object(client, "request", return_value=legacy) as request:
+            args = {"installation_id": "00000000-0000-0000-0000-000000000000"}
+            error, result = self._call(mcp, "fleet_get_device", args)
+            self.assertTrue(error)
+            self.assertEqual(result["status_code"], 404)
+            request.assert_called_once()
+
+    def test_installation_lookup_keeps_invalid_input_local_and_prefers_numeric_id(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        with patch.object(client._opener, "open") as opener:
+            args = {"installation_id": self.desk_uuid + "&channel=stable"}
+            error, result = self._call(mcp, "fleet_get_device", args)
+            self.assertTrue(error)
+            self.assertEqual(result["status_code"], 404)
+            opener.assert_not_called()
+
+        with patch.object(client, "request", return_value={"device": {"id": 2}}) as request:
+            args = {"device_id": 2, "installation_id": self.desk_uuid}
+            error, result = self._call(mcp, "fleet_get_device", args)
+            self.assertFalse(error, result)
+            request.assert_called_once_with("GET", "/admin/api/devices/2")
+
+    def test_installation_lookup_does_not_retry_failures(self):
+        client = FleetClient(self.base_url, self.token)
+        mcp = FleetMCPServer(lambda: client, read_only=True)
+        for failure in (TimeoutError(), IncompleteRead(b'{"devices":')):
+            with patch.object(client._opener, "open") as opener:
+                opener.return_value.__enter__.return_value.read.side_effect = failure
+                error, result = self._call(mcp, "fleet_get_device", {"installation_id": self.desk_uuid})
+                self.assertTrue(error)
+                self.assertIn("request failed", result["error"])
+                opener.assert_called_once()
 
     def test_end_to_end_read_candidate_and_stable_flows(self):
         mcp = self._make_mcp(enable_stable=True)
