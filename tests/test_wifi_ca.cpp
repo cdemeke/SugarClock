@@ -101,9 +101,59 @@ void* allocate(size_t size) {
 #include "wifi_manager.cpp"
 #undef malloc
 
+// The CA becomes available during an outage. A failed intervening attempt
+// must neither postpone the normal retry nor make it run immediately.
+static void test_retry_deadline(bool boot) {
+    strcpy(cfg.wifi_ssid, "Saved");
+    cfg.wifi_security = 1;
+    cfg.wifi_validate_ca = true;
+    pem.clear();
+    wifi_init();
+    // The first missing-router event can trigger a driver retry.
+    now += 1000;
+    on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {{WIFI_REASON_NO_AP_FOUND}});
+    if (!boot) {
+        WiFi.connected = true;
+        wifi_loop();
+        now += 60000;
+        WiFi.connected = false;
+        wifi_loop();
+    }
+    const unsigned long start = boot ? attempt_start_ms : now;
+    now = start + 3000;
+    on_wifi_event(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {{WIFI_REASON_NO_AP_FOUND}});
+    wifi_loop();
+    const int joins = WiFi.joins;
+    pem = "new";
+    no_memory = true;
+    now = start + 15001;
+    wifi_loop();
+    const int before = allocations;
+    ++now;  // A future wait start must not look overdue by unsigned wrap.
+    wifi_loop();
+    now = start + 25001;
+    wifi_loop();
+    // At boot, wait for the 25 s timeout and the 30 s retry interval.
+    // A lost connection only has the 30 s interval.
+    now = start + (boot ? 55000 : 30000);
+    wifi_loop();
+    assert(allocations == before && WiFi.joins == joins && !sets);
+    now += 2;
+    wifi_loop();
+    assert(allocations == before + 1 && WiFi.joins == joins && !sets);
+    no_memory = false;
+    now += 30001;
+    wifi_loop();
+    assert(WiFi.joins == joins + 1 && sets == 1 && !saves);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     std::string scenario = argv[1];
+    if (scenario == "boot-deadline" || scenario == "drop-deadline") {
+        test_retry_deadline(scenario == "boot-deadline");
+        return 0;
+    }
     WifiTrialParams p{};
     strcpy(p.ssid, "Candidate");
     if (scenario == "reload") {
@@ -117,17 +167,21 @@ int main(int argc, char** argv) {
         start_attempt(p);
         assert(!allocations && WiFi.joins == 4 && clears == 3);
         no_memory = false;
-        pem.resize(4095);
+        pem.resize(1500);
         start_attempt(p);
-        assert(sets == 1 && retained[4094] == 'X' && !retained[4095]);
+        assert(sets == 1 && retained[1499] == 'X' && !retained[1500]);
+        // A larger replacement must work without moving the retained pointer.
         no_memory = true;
+        pem.assign(4095, 'Y');
+        start_attempt(p);
+        assert(sets == 2 && retained[4094] == 'Y' && !retained[4095]);
         p.eap_method = 1;
         pem = "replacement";
         start_attempt(p);
-        assert(sets == 2 && allocations == 1);
+        assert(sets == 3 && allocations == 1);
         short_read = true;
         start_attempt(p);
-        assert(clears == 4 && sets == 2 && WiFi.joins == 7);
+        assert(clears == 4 && sets == 3 && WiFi.joins == 8);
         return 0;
     }
 
