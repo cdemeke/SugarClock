@@ -102,6 +102,9 @@ bool wifi_scan_start();
 // True while an async scan is in flight
 bool wifi_scan_in_progress();
 
+// BLE setup may skip a sweep only for a completed, recent boot scan.
+bool wifi_boot_scan_fresh();
+
 // Failed/cancelled latest scan; cached results may still belong to an older scan.
 bool wifi_scan_failed();
 

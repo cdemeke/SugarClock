@@ -26,7 +26,7 @@ private class StubLocalHTTP(
     }
 }
 
-private class StubConnectionTransport(
+internal open class StubConnectionTransport(
     powered: Boolean = false,
 ) : ClockConnectionTransport {
     override val packetLimit: Int = 180

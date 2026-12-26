@@ -712,7 +712,7 @@ struct OnboardingFlowView: View {
                 }
                 if !model.scanningWiFi {
                     Button {
-                        Task { await loadWiFiNetworks() }
+                        Task { await loadWiFiNetworks(force: true) }
                     } label: {
                         Label("Rescan networks", systemImage: "arrow.clockwise")
                             .font(.footnote.weight(.medium))
@@ -1580,27 +1580,13 @@ struct OnboardingFlowView: View {
         selectedAlarm = !alertOn ? "none" : (mode == 1 ? "low" : "both")
     }
 
-    private func loadWiFiNetworks() async {
+    private func loadWiFiNetworks(force: Bool = false) async {
         wifiError = ""
-        let cachedRaw = await model.loadCachedWiFiNetworks()
-        let cachedSorted = NearbyNetwork.sorted(cachedRaw)
-        if !cachedSorted.isEmpty {
-            wifiNetworks = cachedSorted
-            selectFirstNetworkIfNeeded(cachedSorted)
-        }
-        for attempt in 0..<2 {
-            if await model.scanWiFi() {
-                let mergedRaw = ClockModel.mergeWiFiNetworks(fresh: model.networks, cached: cachedRaw)
-                model.networks = mergedRaw
-                let sorted = NearbyNetwork.sorted(mergedRaw)
-                wifiNetworks = sorted
-                wifiSearched = true
-                selectFirstNetworkIfNeeded(sorted)
-                if !sorted.isEmpty || attempt == 1 { return }
-            } else {
-                wifiSearched = true
-                return
-            }
+        let firstEntry = !force && !wifiSearched
+        wifiSearched = true
+        await model.loadSetupWiFiNetworks(firstEntry: firstEntry) { sorted in
+            wifiNetworks = sorted
+            selectFirstNetworkIfNeeded(sorted)
         }
     }
 

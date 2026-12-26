@@ -5,6 +5,7 @@
 #include "net_check.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_timer.h>
 #include <Arduino.h>
 #include <atomic>
 
@@ -84,6 +85,10 @@ static int scan_cache_count = 0;
 static bool scan_running = false;
 static bool scan_failed = false;
 static unsigned long scan_completed_ms = 0;
+// A web refresh can invalidate the boot result from the async server task.
+// Only the main loop collects the list, timestamps it and serves BLE results.
+static std::atomic<bool> boot_scan{false};
+static int64_t boot_scan_completed_us = -1;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -306,7 +311,7 @@ void wifi_init() {
         status_str = "SETUP AP";
         first_failure_ms = millis();
         portal_start();
-        wifi_scan_start();
+        boot_scan = wifi_scan_start();
         return;
     }
 
@@ -318,7 +323,8 @@ void wifi_init() {
 
     // One scan at boot seeds the cache used if the setup AP is needed later.
     // Association begins as soon as the asynchronous scan completes.
-    if (!wifi_scan_start()) {
+    boot_scan = wifi_scan_start();
+    if (!boot_scan) {
         WifiTrialParams p;
         params_from_config(p);
         boot_connect_pending = false;
@@ -448,6 +454,8 @@ static void trial_loop() {
 
 bool wifi_scan_start() {
     if (scan_running) return false;
+    // Invalidate before touching the driver, even on failure or zero beacons.
+    boot_scan = false;
     // Scanning requires the STA interface; keep the AP up if the portal is live
     if (portal_up) {
         WiFi.mode(WIFI_AP_STA);
@@ -526,6 +534,7 @@ static void scan_collect() {
     }
 
     WiFi.scanDelete();
+    if (boot_scan && scan_cache_count > 0) boot_scan_completed_us = esp_timer_get_time();
     scan_running = false;
     scan_completed_ms = millis();
     Serial.printf("[WIFI] Scan complete: %d networks (%d raw)\n", scan_cache_count, n);
@@ -704,6 +713,13 @@ int wifi_ap_station_count() {
 }
 
 bool wifi_scan_failed() {return scan_failed;}
+
+bool wifi_boot_scan_fresh() {
+    if (!boot_scan || scan_running || scan_failed || !scan_cache_count || boot_scan_completed_us < 0) return false;
+    // Unlike millis(), this won't make an expired result look new after 49 days.
+    const int64_t age = esp_timer_get_time() - boot_scan_completed_us;
+    return age >= 0 && age < 30000000;
+}
 
 bool wifi_scan_in_progress() {
     return scan_running;

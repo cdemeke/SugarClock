@@ -1090,12 +1090,74 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// Reads whatever networks the clock already has cached (for example from its boot scan)
     /// without starting a new radio sweep.
     @discardableResult func loadCachedWiFiNetworks() async -> [[String:Any]] {
-        guard canSend,let client else {return networks}
-        guard let response=try? await client.request("wifi.results"),
-              let found=response["networks"] as? [[String:Any]],!found.isEmpty else {return networks}
-        let merged=Self.mergeWiFiNetworks(fresh:found,cached:networks)
-        networks=merged
-        return merged
+        await loadWiFiSnapshot(firstEntry:false)?.rows ?? networks
+    }
+
+    func loadSetupWiFiNetworks(firstEntry:Bool,pollDelay:UInt64=1_500_000_000,
+                               display:([NearbyNetwork])->Void) async {
+        guard let snapshot=await loadWiFiSnapshot(firstEntry:firstEntry) else {return}
+        let cached=NearbyNetwork.sorted(snapshot.rows)
+        if !cached.isEmpty {
+            display(cached)
+            if snapshot.fresh {return}
+        }
+        for _ in 0..<2 {
+            guard await scanWiFi(pollDelay:pollDelay) else {return}
+            networks=Self.mergeWiFiNetworks(fresh:networks,cached:snapshot.rows)
+            let sorted=NearbyNetwork.sorted(networks)
+            display(sorted)
+            if !sorted.isEmpty {return}
+        }
+    }
+
+    /// A missing snapshot means the session changed. Don't start a sweep on a different clock.
+    private func loadWiFiSnapshot(firstEntry:Bool) async -> (rows:[[String:Any]],fresh:Bool)? {
+        guard canSend,let client,let clock=selected,hello["device_id"] as? String==clock.id else {return nil}
+        let requestFresh=firstEntry && activeLink == .bluetooth
+        // Reserve the BLE mailbox until the initial read finishes, including fragmented lists.
+        if requestFresh {busy=true;scanningWiFi=true;operationTitle="Finding networks…"}
+        let response=try? await client.request("wifi.results",fields:requestFresh ? ["fresh_scan":true] : [:])
+        if requestFresh {
+            busy=false;scanningWiFi=false
+            if !sessionReady {startReconnect()}
+        }
+        guard !Task.isCancelled,canSend,self.client === client,selected?.id==clock.id,
+              selected?.peripheral==clock.peripheral else {return nil}
+        guard let response,let found=response["networks"] as? [[String:Any]],!found.isEmpty else {
+            return (networks,false)
+        }
+        if requestFresh,response["fresh_scan"] != nil {
+            // JSONSerialization bridges 0 and 1 to Bool. Require actual JSON booleans.
+            guard response["state"] as? String=="applied",response["error"]==nil,
+                  Self.validBootNetworks(found) else {return (networks,false)}
+            if response["fresh_scan"] as? NSNumber === kCFBooleanTrue,
+               response["scanning"] as? NSNumber === kCFBooleanFalse {
+                // Only this response is current. Don't promote older phone-only rows.
+                networks=found
+                wifiScanMessage=""
+                return (found,true)
+            }
+        }
+        networks=Self.mergeWiFiNetworks(fresh:found,cached:networks)
+        return (networks,false)
+    }
+
+    private static func validBootNetworks(_ rows:[[String:Any]]) -> Bool {
+        func integer(_ value:Any?) -> Int? {
+            guard let number=value as? NSNumber,CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(number) else {return nil}
+            return number as? Int
+        }
+        var seen=Set<String>()
+        return rows.count<=24 && rows.allSatisfy { row in
+            guard let ssid=row["ssid"] as? String,(1...32).contains(ssid.utf8.count),
+                  !ssid.utf8.contains(0),seen.insert(ssid).inserted,
+                  let rssi=integer(row["rssi"]),(-128...0).contains(rssi),
+                  let auth=integer(row["auth"]),(0...9).contains(auth),
+                  let enterprise=row["enterprise"] as? NSNumber,CFGetTypeID(enterprise)==CFBooleanGetTypeID()
+            else {return false}
+            return enterprise.boolValue == (auth==5 || auth==9)
+        }
     }
     @discardableResult func scanWiFi(pollDelay:UInt64=1_500_000_000) async -> Bool {
         guard canSend,let client else {return false}

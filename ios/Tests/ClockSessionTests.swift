@@ -37,6 +37,9 @@ import CoreBluetooth
 
     var scanStartFails=false
     var scanResultsFail=false
+    var firstScanReply:[String:Any]?
+    var freshRequests:[Bool?]=[]
+    var holdResults=false
     var scanNeverFinishes=false
     var scanResultsReads=0
     var holdSave=false
@@ -97,6 +100,13 @@ import CoreBluetooth
             reply["more"]=page+1<schemaPages
         case "wifi.scan":if scanStartFails {reply["error"]="scan_failed"}
         case "wifi.results":
+            freshRequests.append(request["fresh_scan"] as? Bool)
+            if holdResults {try await pauseUntilReleased()}
+            if scanResultsReads==0,let firstScanReply {
+                scanResultsReads+=1
+                reply.merge(firstScanReply) {_,new in new}
+                break
+            }
             if scanResultsFail {reply["error"]="scan_failed"}
             scanResultsReads+=1
             reply["scanning"]=scanNeverFinishes || scanResultsReads<2
@@ -262,6 +272,107 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(radio.attempts,1,"A healthy session is retained when the watch expires between polls")
         model.suspend()
     }
+    private let bootRow:[String:Any]=["ssid":"Cafe","rssi":-42,"auth":0,"enterprise":false]
+    private var bootReply:[String:Any] {["scanning":false,"fresh_scan":true,"networks":[bootRow]]}
+
+    func testFirstSetupUsesOnlyCurrentRowsAndLeavesJoinReady() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        model.networks=[["ssid":"Old","rssi":-20]]
+        radio.operations=[]
+        radio.firstScanReply=bootReply
+        var displays=[[NearbyNetwork]]()
+        await model.loadSetupWiFiNetworks(firstEntry:true,pollDelay:0) {displays.append($0)}
+        XCTAssertEqual(displays,[[NearbyNetwork(ssid:"Cafe",rssi:-42,enterprise:false,open:true)]])
+        XCTAssertEqual(model.networks.count,1)
+        XCTAssertEqual(radio.operations,["wifi.results"])
+        XCTAssertEqual(radio.freshRequests,[true])
+        XCTAssertTrue(model.canSend && !model.scanningWiFi)
+        await model.command("wifi.trial",fields:["patch":["wifi_ssid":"Cafe"]])
+        XCTAssertEqual(radio.operations,["wifi.results","wifi.trial","settings.get","status.get"])
+        model.suspend()
+    }
+
+    func testSetupFallsBackOnManualLegacyStaleIncompleteAndDroppedResults() async {
+        for mode in ["manual","legacy","stale","busy","failed","error","dropped","empty","badFlag",
+                     "badScanning","noScanning","invalidRow","duplicate","wrongAuth","badRSSI"] {
+            let (model,radio,_,id)=fixture()
+            await model.connect(id)
+            radio.operations=[]
+            var reply=bootReply
+            switch mode {
+            case "legacy":reply["fresh_scan"]=nil
+            case "stale":reply["fresh_scan"]=false
+            case "busy":reply["scanning"]=true
+            case "failed":reply["state"]="failed"
+            case "error":reply["error"]="scan_failed"
+            case "dropped":radio.failNextRead=true
+            case "empty":reply["networks"]=[]
+            case "badFlag":reply["fresh_scan"]=1
+            case "badScanning":reply["scanning"]=0
+            case "noScanning":reply["scanning"]=nil
+            case "invalidRow":reply["networks"]=[bootRow,["ssid":""]]
+            case "duplicate":reply["networks"]=[bootRow,bootRow]
+            case "wrongAuth":reply["networks"]=[bootRow.merging(["auth":false]) {_,v in v}]
+            case "badRSSI":reply["networks"]=[bootRow.merging(["rssi":"-42"]) {_,v in v}]
+            default:break
+            }
+            radio.firstScanReply=reply
+            var last=[NearbyNetwork]()
+            await model.loadSetupWiFiNetworks(firstEntry:mode != "manual",pollDelay:0) {last=$0}
+            XCTAssertEqual(radio.operations,["wifi.results","wifi.scan","wifi.results"],mode)
+            XCTAssertEqual(radio.freshRequests,[mode=="manual" ? nil:true,nil],mode)
+            XCTAssertTrue(last.contains {$0.ssid=="Home"},mode)
+            XCTAssertTrue(model.canSend,mode)
+            model.suspend()
+        }
+    }
+
+    func testBootListDoesNotSuppressRetryAfterFailedRescan() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        radio.operations=[]
+        radio.firstScanReply=bootReply
+        await model.loadSetupWiFiNetworks(firstEntry:true,pollDelay:0) {_ in}
+        var last=[NearbyNetwork]()
+        for fail in [true,false] {
+            radio.scanStartFails=fail
+            await model.loadSetupWiFiNetworks(firstEntry:false,pollDelay:0) {last=$0}
+            XCTAssertEqual(!model.wifiScanMessage.isEmpty,fail)
+            XCTAssertTrue(last.contains {$0.ssid=="Cafe"})
+        }
+        XCTAssertEqual(radio.operations,["wifi.results","wifi.results","wifi.scan","wifi.results","wifi.scan","wifi.results"])
+        XCTAssertEqual(radio.freshRequests,[true,nil,nil,nil])
+        model.suspend()
+    }
+
+    func testDelayedBootListCannotCrossSelectionOrDisconnect() async {
+        for drop in [false,true] {
+            let (model,radio,_,id)=fixture()
+            await model.connect(id)
+            radio.operations=[]
+            radio.firstScanReply=bootReply
+            radio.holdResults=true
+            let read=Task {await model.loadSetupWiFiNetworks(firstEntry:true,pollDelay:0) {_ in XCTFail()}}
+            await settle {radio.waiting != nil}
+            XCTAssertFalse(model.canSend)
+            XCTAssertTrue(model.scanningWiFi)
+            if drop {model.disconnect()} else {
+                model.selected=SavedClock(id:"other",peripheral:UUID(),nickname:"Other")
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+            }
+            await read.value
+            XCTAssertEqual(radio.operations,["wifi.results"])
+            XCTAssertTrue(model.networks.isEmpty)
+            XCTAssertFalse(model.busy || model.scanningWiFi)
+            // A selected clock that no longer matches hello must not even issue the read.
+            radio.holdResults=false
+            await model.loadSetupWiFiNetworks(firstEntry:true,pollDelay:0) {_ in XCTFail()}
+            XCTAssertEqual(radio.operations,["wifi.results"])
+            model.suspend()
+        }
+    }
+
     func testWiFiStartAndCompletionFailuresKeepPreviousResultsWithoutReconnecting() async {
         for failAtStart in [true,false] {
             let (model,radio,_,id)=fixture()
