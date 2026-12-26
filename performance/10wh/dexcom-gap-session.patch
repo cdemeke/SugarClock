@@ -1,0 +1,15 @@
+--- a/tests/test_dexcom_session.cpp
++++ b/tests/test_dexcom_session.cpp
+@@ -168,5 +168,11 @@
+     assert(requests.back().step==READ && http_get_failure_count()==1);
+     requests.clear();run_for(HOUR);
+-    assert(count(AUTH)<=13 && count(READ)==count(AUTH) && http_get_failure_count()==1+count(READ));
++    // #301 also reads between scheduled attempts. Only the initial failure
++    // and the 13 scheduled login attempts advance the failure count.
++    assert(count(AUTH)==13 && count(LOGIN)==0 && count(READ)==35);
++    assert(http_get_failure_count()==1+count(AUTH));
++    for(const auto& request:requests) {
++        if(request.step==READ) assert(request.session==valid_session);
++    }
+     odd_reply=nullptr;run_for(6*MINUTE);
+     assert(reading_current() && !count(LOGIN));
