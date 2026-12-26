@@ -201,12 +201,19 @@ public:
                 c = nextByte();
             } while (isxdigit(c));
             while (c == ' ' || c == '\t') c = nextByte();
-            if (c == ';') c = skipToCR();  // chunk extensions
+            if (c == ';') {
+                do { c = nextByte(); } while (c == ' ' || c == '\t');
+                if (!tokenByte(c)) return false;
+                c = skipToCR();  // ignore extension values
+            }
             if (c != '\r' || nextByte() != '\n') return false;
             if (!size) {
-                // A final zero chunk still needs a complete trailer section.
+                // Only header fields may precede the final empty line. Never
+                // mistake a second chunk or a damaged trailer for completion.
                 while ((c = nextByte()) != '\r') {
-                    if (c < 0 || c == '\n' || skipToCR() != '\r' || nextByte() != '\n') return false;
+                    if (!tokenByte(c)) return false;
+                    do { c = nextByte(); } while (tokenByte(c));
+                    if (c != ':' || skipToCR() != '\r' || nextByte() != '\n') return false;
                 }
                 return nextByte() == '\n';
             }
@@ -259,11 +266,15 @@ private:
         return readSome(&byte, 1) == 1 ? byte : -1;
     }
 
+    static bool tokenByte(int c) {
+        return c > 0 && (isalnum(c) || strchr("!#$%&'*+-.^_`|~", c));
+    }
+
     int skipToCR() {
         int c;
         do {
             c = nextByte();
-        } while (c >= 0 && c != '\r' && c != '\n');
+        } while (c == '\t' || (c >= ' ' && c != 127));
         return c;
     }
 

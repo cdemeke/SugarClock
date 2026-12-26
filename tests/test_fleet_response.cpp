@@ -186,13 +186,27 @@ int main() {
     expect(-1, 0);
     const std::string chunk = "2\r\n{}\r\n0\r\n\r\n";
     for (size_t i = 0; i < chunk.size(); ++i) {
+        for (uint32_t close : {UINT32_MAX, 200U}) {
+            peer.encoding = HTTPC_TE_CHUNKED;
+            if (i) peer.fragments = {{0, chunk.substr(0, i)}};
+            peer.close_at = close;
+            expect(-1, close == UINT32_MAX ? 5000 : close);
+        }
+    }
+    // Never accept a valid JSON prefix when the zero chunk or trailers
+    // are malformed, even if another blank line eventually arrives.
+    for (const auto* tail : {"0;\r\n\r\n", "0\r\nBad trailer\r\n\r\n", "0\r\n: value\r\n\r\n",
+                            "0\r\nX: bad\x01value\r\n\r\n", "0\r\n1\r\nx\r\n0\r\n\r\n"}) {
         peer.encoding = HTTPC_TE_CHUNKED;
-        if (i) peer.fragments = {{0, chunk.substr(0, i)}};
-        expect(-1, 5000);
+        peer.fragments = {{0, std::string("2\r\n{}\r\n") + tail}};
+        expect(-1, 0);
     }
     peer.encoding = HTTPC_TE_CHUNKED;
     peer.fragments = {{0, "2 ;name=value\r"}, {4000,"\n{}"}, {8000,"\r\n0\r\nX: y\r\n"}, {12000,"\r\n"}};
     expect(200, 12000, "{}");
+    peer.encoding = HTTPC_TE_CHUNKED;
+    peer.fragments = {{0, "2; ext=ok\r\n{}\r\n0\r\nX-1:"}, {4500, "\tvalue\r\nX-2:\r\n\r\n"}};
+    expect(200, 4500, "{}");
     for (const auto* invalid : {"FFFFFFFFFFFFFFFF", "2001", "z\r\n", "1\r\naZZ", "0\r\n\n"}) {
         peer.encoding = HTTPC_TE_CHUNKED;
         peer.fragments = {{0, invalid}};
