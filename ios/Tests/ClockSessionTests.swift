@@ -1781,6 +1781,122 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         model.suspend()
         await opening.value
     }
+    func testOpeningDuringAvailabilityResumesAfterListDisappears() async throws {
+        let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC),
+                                    "192.0.2.254":.init(mac:"88:57:21:17:79:0C")])
+        let probes=DelayedProbes(server)
+        probes.responsiveHosts.insert("192.0.2.254")
+        let saved=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.0.2.254")
+        let (model,radio,_,id)=fixture(server:server,hosts:(1...65).map {"192.0.2.\($0)"},clock:saved,
+                                      probeHTTP:probes,minimumSweepInterval:30)
+        model.selected=nil
+        radio.isPoweredOn=false
+        let network=try XCTUnwrap(model.localNetwork)
+        let refresh=Task {await model.refreshAvailability()}
+        // Probe 65 starts only once the moved clock has answered both requests.
+        await settle {probes.started.contains("192.0.2.65")}
+        func greetings()->Int {server.requests.filter {$0=="GET 192.0.2.254/api/debug"}.count}
+        let before=greetings()
+        let opening=Task {await model.connect(id)}
+        let repeated=Task {await model.connect(id)}
+        // Wait for a retry so the first attempt definitely hit the active sweep.
+        await settle {greetings()>=before+2}
+        XCTAssertEqual(probes.started.filter {$0=="192.0.2.1"}.count,2)
+        refresh.cancel()
+        await refresh.value
+        await settle {model.sessionReady}
+        XCTAssertEqual(model.activeLink,.localNetwork("192.0.2.1"))
+        XCTAssertEqual(model.hello["device_id"] as? String,office)
+        XCTAssertEqual(model.clocks.first?.host,"192.0.2.1")
+        XCTAssertEqual(probes.started.filter {$0=="192.0.2.1"}.count,4,"One fresh identity probe after cancellation")
+        XCTAssertFalse(network.shouldSweep(for:office))
+        XCTAssertTrue(network.candidates.isEmpty)
+        model.suspend()
+        await opening.value
+        await repeated.value
+    }
+    func testCancelledAvailabilitySkipsCompletedMissesAndThrottlesAnAbsentClock() async throws {
+        let server=FakeClockServer(),probes=DelayedProbes(server)
+        let hosts=(1...65).map {"192.0.2.\($0)"}
+        let (model,_,_,_)=fixture(server:server,hosts:hosts,probeHTTP:probes,minimumSweepInterval:30)
+        model.selected=nil
+        let network=try XCTUnwrap(model.localNetwork)
+        let refresh=Task {await model.refreshAvailability()}
+        await settle {probes.started.contains(hosts.last!)}
+        XCTAssertFalse(network.shouldSweep(for:office),"A live refresh owns the sweep")
+        refresh.cancel()
+        await refresh.value
+        XCTAssertFalse(network.shouldSweep())
+        XCTAssertTrue(network.shouldSweep(for:office))
+        let before=probes.started.count
+        await model.refreshAvailability()
+        XCTAssertEqual(probes.started.count,before,"List refreshes keep their two-minute limit")
+        probes.slow=false
+        _=await network.recover(until:office)
+        XCTAssertEqual(probes.started.filter {$0==hosts[0]}.count,1)
+        XCTAssertEqual(Set(server.requests).count,hosts.count)
+        XCTAssertEqual(server.requests.count,hosts.count)
+        XCTAssertFalse(network.shouldSweep(for:office))
+        XCTAssertFalse(network.shouldSweep(for:"0C7917215788"))
+        for _ in 0..<10 { _=await network.recover(until:office) }
+        XCTAssertEqual(probes.started.count,before+64)
+    }
+    func testCancelledAvailabilityPreservesEarlierTargetedProgressAndRechecksMovedIdentity() async {
+        let kitchen="0C7917215788"
+        let hosts=(1...66).map {"192.0.2.\($0)"}
+        let server=FakeClockServer([hosts[0]:.init(mac:FakeClockServer.officeMAC),
+                                    hosts[1]:.init(mac:"88:57:21:17:79:0C")])
+        let probes=DelayedProbes(server)
+        let network=LocalClockNetwork(http:server,probeHTTP:probes,hosts:{hosts})
+        _=await network.recover(until:office)
+        probes.responsiveHosts.insert(hosts[1])
+        let refresh=Task {await network.recoverForAvailability()}
+        await settle {probes.started.contains(hosts[65])}
+        refresh.cancel()
+        let cancelled=await refresh.value
+        XCTAssertTrue(cancelled.isEmpty)
+        XCTAssertFalse(network.shouldSweep(for:office))
+        XCTAssertTrue(network.shouldSweep(for:kitchen))
+        server.move(from:hosts[1],to:hosts[65])
+        server.place(.init(mac:"A0:B7:65:01:02:03"),at:hosts[1])
+        probes.slow=false
+        let found=await network.recover(until:kitchen)
+        XCTAssertEqual(found.first {$0.identity==kitchen}?.host,hosts[65])
+        XCTAssertEqual(probes.started.filter {$0==hosts[0]}.count,2)
+        XCTAssertFalse(network.shouldSweep(for:kitchen))
+        XCTAssertTrue(network.candidates.isEmpty)
+    }
+    func testAvailabilityCannotReopenManualOrCompletedSweeps() async {
+        let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC)])
+        let probes=DelayedProbes(server)
+        let network=LocalClockNetwork(http:server,probeHTTP:probes,hosts:{["192.0.2.1","192.0.2.2"]})
+        let refresh=Task {await network.recoverForAvailability()}
+        await settle {probes.started.contains("192.0.2.2")}
+        probes.slow=false
+        let manual=await network.discover()
+        XCTAssertEqual(manual.map(\.identity),[office])
+        XCTAssertTrue(network.searching)
+        refresh.cancel()
+        _=await refresh.value
+        XCTAssertFalse(network.searching)
+        XCTAssertEqual(network.candidates,manual)
+        XCTAssertFalse(network.shouldSweep(for:office))
+
+        probes.slow=true
+        let search=Task {await network.discover()}
+        await settle {network.searching}
+        search.cancel()
+        _=await search.value
+        XCTAssertFalse(network.shouldSweep(for:office))
+        XCTAssertEqual(network.candidates,manual)
+        probes.slow=false
+        let completed=LocalClockNetwork(http:server,probeHTTP:probes,hosts:{["192.0.2.1"]})
+        let found=await completed.recoverForAvailability()
+        XCTAssertEqual(found,manual)
+        XCTAssertEqual(completed.candidates,manual)
+        XCTAssertFalse(completed.shouldSweep(for:office))
+        XCTAssertFalse(completed.shouldSweep(for:"0C7917215788"))
+    }
     func testCancelledAvailabilityDoesNotSaveAnIncompleteDiscovery() async {
         let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC)])
         let probes=DelayedProbes(server)

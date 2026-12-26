@@ -796,7 +796,7 @@ private struct EstablishedRoute:@unchecked Sendable {
            localNetwork.shouldSweep() || checkedIDs.contains(where:{found[$0]==nil && localNetwork.canResumeSweep(for:$0)}) {
             lastAvailabilitySweep=Date()
             let missing=checkedIDs.subtracting(found.keys)
-            let candidates=await localNetwork.recover()
+            let candidates=await localNetwork.recoverForAvailability()
             guard !Task.isCancelled else {return}
             rememberLocalHosts(candidates)
             for candidate in candidates where missing.contains(candidate.identity) {found[candidate.identity]=candidate.host}
