@@ -167,15 +167,35 @@
         }
 
         async function load(){
-            try{const[sr,dr]=await Promise.all([fetch('/api/status'),fetch('/api/debug')]);const s=await sr.json(),d=await dr.json();
-            I18n.text(document.getElementById('ip'), s.wifi_ip || '--', false);I18n.text(document.getElementById('mac'), d.mac || '--', false);
-            I18n.text(document.getElementById('rssi'), Number.isFinite(d.wifi_rssi) ? I18n.message("{0} dBm", [d.wifi_rssi]) : '--', Number.isFinite(d.wifi_rssi));I18n.text(document.getElementById('free-heap'), fB(d.free_heap), false);
-            I18n.text(document.getElementById('fs-used'), d.fs_used ? fB(d.fs_used) : '--', false);I18n.text(document.getElementById('fs-total'), d.fs_total ? fB(d.fs_total) : '--', false);
-            I18n.text(document.getElementById('bat-v'), Number.isFinite(d.battery_voltage) ? d.battery_voltage.toFixed(2)+'V' : '--', false);I18n.text(document.getElementById('bat-pct'), Number.isFinite(d.battery_percent) ? d.battery_percent+'%' : '--', false);
-            I18n.text(document.getElementById('uptime'), fU(d.uptime_sec), false);
-            I18n.text(document.getElementById('installation-id'), s.installation_id || 'Unavailable');
-            if(s.firmware_version)I18n.text(document.getElementById('fw-version'), 'v'+s.firmware_version, false);
-            }catch(e){}
+            async function read(path,render){
+                try{
+                    const response=await fetch(path);
+                    if(!response.ok)return;
+                    const data=await response.json();
+                    if(!data || typeof data!=='object' || Array.isArray(data))return;
+                    render(data);
+                }catch(e){
+                    // Keep this group's placeholders if the clock drops the request or sends invalid JSON.
+                }
+            }
+
+            await Promise.all([
+                read('/api/status',s=>{
+                    I18n.text(document.getElementById('ip'), s.wifi_ip || '--', false);
+                    I18n.text(document.getElementById('installation-id'), s.installation_id || 'Unavailable');
+                    if(s.firmware_version)I18n.text(document.getElementById('fw-version'), 'v'+s.firmware_version, false);
+                }),
+                read('/api/debug',d=>{
+                    I18n.text(document.getElementById('mac'), d.mac || '--', false);
+                    I18n.text(document.getElementById('rssi'), Number.isFinite(d.wifi_rssi) ? I18n.message("{0} dBm", [d.wifi_rssi]) : '--', Number.isFinite(d.wifi_rssi));
+                    I18n.text(document.getElementById('free-heap'), fB(d.free_heap), false);
+                    I18n.text(document.getElementById('fs-used'), d.fs_used ? fB(d.fs_used) : '--', false);
+                    I18n.text(document.getElementById('fs-total'), d.fs_total ? fB(d.fs_total) : '--', false);
+                    I18n.text(document.getElementById('bat-v'), Number.isFinite(d.battery_voltage) ? d.battery_voltage.toFixed(2)+'V' : '--', false);
+                    I18n.text(document.getElementById('bat-pct'), Number.isFinite(d.battery_percent) ? d.battery_percent+'%' : '--', false);
+                    I18n.text(document.getElementById('uptime'), fU(d.uptime_sec), false);
+                })
+            ]);
         }
 
         document.getElementById('ota-check-btn').addEventListener('click',()=>otaAction('/api/ota/check'));
