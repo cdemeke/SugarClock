@@ -83,26 +83,31 @@ def record(connection, device_id, value, now):
         )
 
 
-def _summary_counts(rows, now):
-    active = [r for r in rows if r["retired_at"] is None and r["blocked_at"] is None]
+def _summary_counts(rows, now, on_checkin=None):
+    """Count a device cursor once, optionally visiting every eligible check-in."""
     recent_cutoff = now - 30 * 86400
     week_cutoff = now - 7 * 86400
     online_cutoff = now - 600
     counts = {
-        "total": len(rows),
+        "total": 0,
         "active_30d": 0,
         "active_7d": 0,
         "online": 0,
-        "retired": sum(
-            r["retired_at"] is not None and r["blocked_at"] is None for r in rows
-        ),
-        "blocked": sum(r["blocked_at"] is not None for r in rows),
+        "retired": 0,
+        "blocked": 0,
         "dormant": 0,
         "registration_only": 0,
         "feature_reporting": 0,
         "legacy": 0,
     }
-    for r in active:
+    for r in rows:
+        counts["total"] += 1
+        if r["blocked_at"] is not None:
+            counts["blocked"] += 1
+            continue
+        if r["retired_at"] is not None:
+            counts["retired"] += 1
+            continue
         ts = r["last_checkin_at"]
         if not ts:
             counts["registration_only"] += 1
@@ -119,17 +124,14 @@ def _summary_counts(rows, now):
                 counts["legacy"] += 1
         else:
             counts["dormant"] += 1
-    return counts, active
+        # Dormant devices still contribute to the 90-day or all-time breakdown.
+        if on_checkin is not None:
+            on_checkin(r, ts)
+    return counts
 
 
 def overview(connection, now=None):
     now = now if now is not None else now_epoch()
-    rows = connection.execute(
-        "SELECT retired_at, blocked_at, last_checkin_at, capabilities_json, "
-        "features_json, firmware_version, detected_city, detected_region, detected_country_code "
-        "FROM devices"
-    ).fetchall()
-    counts, active = _summary_counts(rows, now)
     windows = (
         ("7", now - 7 * 86400),
         ("30", now - 30 * 86400),
@@ -147,10 +149,8 @@ def overview(connection, now=None):
         }
         for key, _ in windows
     }
-    for row in active:
-        ts = row["last_checkin_at"]
-        if not ts:
-            continue
+
+    def add_to_breakdowns(row, ts):
         location = location_summary(
             row["detected_city"], row["detected_region"], row["detected_country_code"]
         )
@@ -171,6 +171,13 @@ def overview(connection, now=None):
                     bucket["features"][f]["known"] += 1
             bucket["categories"]["data_source"][ds] = bucket["categories"]["data_source"].get(ds, 0) + 1
             bucket["categories"]["companion_character"][cc] = bucket["categories"]["companion_character"].get(cc, 0) + 1
+
+    rows = connection.execute(
+        "SELECT retired_at, blocked_at, last_checkin_at, capabilities_json, "
+        "features_json, firmware_version, detected_city, detected_region, detected_country_code "
+        "FROM devices"
+    )
+    counts = _summary_counts(rows, now, add_to_breakdowns)
     breakdowns = {}
     for key, _ in windows:
         bucket = accum[key]
@@ -199,9 +206,9 @@ def overview(connection, now=None):
         "breakdowns": breakdowns,
         "activity_days": 30,
         "capacity": {
-            "records": len(rows),
+            "records": counts["total"],
             "ceiling": ceiling,
-            "warning": len(rows) >= ceiling * 0.8,
+            "warning": counts["total"] >= ceiling * 0.8,
         },
         "daily": [
             dict(r, **json.loads(r["counts_json"]))
@@ -230,8 +237,8 @@ def maintenance(connection, now):
     )
     rows = connection.execute(
         "SELECT retired_at, blocked_at, last_checkin_at, capabilities_json, features_json FROM devices"
-    ).fetchall()
-    counts, _ = _summary_counts(rows, now)
+    )
+    counts = _summary_counts(rows, now)
     connection.execute(
         "INSERT INTO daily_metrics VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET captured_at=excluded.captured_at,counts_json=excluded.counts_json",
         (day, now, json_text(counts)),
