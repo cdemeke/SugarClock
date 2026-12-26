@@ -99,6 +99,8 @@ static void build_weather_url(const AppConfig& cfg, char* url, size_t url_len) {
     }
 }
 
+#include "provider_http.h"
+
 // Internal fetch logic (shared by loop and force_fetch)
 static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
     auto& current_weather=result.reading;
@@ -127,7 +129,7 @@ static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
     client.setInsecure();
     client.setTimeout(10);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         Serial.println("[WEATHER] Failed to begin connection");
         last_http_code = -1;

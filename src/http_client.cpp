@@ -10,6 +10,7 @@
 #include <time.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include "provider_http.h"
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <atomic>
@@ -115,7 +116,7 @@ static String dexcom_post(const char* url, const String& body, int& httpCode) {
     client.setInsecure();
     client.setTimeout(15);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         httpCode = -1;
         return "";
@@ -164,6 +165,7 @@ static bool dexcom_login() {
     String accountId = authResp;
     accountId.trim();
     accountId.replace("\"", "");
+    if (!accountId.length()) return false;
 
     // Step 2: LoginPublisherAccountById (get session ID using account ID)
     JsonDocument loginDoc;
@@ -225,7 +227,7 @@ static bool dexcom_fetch_glucose() {
     client.setInsecure();
     client.setTimeout(10);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         Serial.println("[DEXCOM] Fetch: failed to begin");
         failure_count++;
@@ -361,7 +363,7 @@ static void generic_fetch() {
     client.setInsecure();
     client.setTimeout(10);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     Serial.println("[HTTP] Polling configured endpoint");
 
     if (!http.begin(client, cfg.server_url)) {
