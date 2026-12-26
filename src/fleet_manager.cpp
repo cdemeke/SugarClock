@@ -256,10 +256,12 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
     prefs.remove("ota_outcome");
     prefs.remove("ota_reason");
-    bool ok = prefs.putString("ota_cmd", pending_ota_command) &&
-              prefs.putString("ota_version", pending_ota_version) &&
+    // load_identity treats ota_cmd as the commit marker. Publish it only after
+    // a reboot can identify this as a target and use the correct result URL.
+    bool ok = prefs.putString("ota_version", pending_ota_version) &&
               prefs.putString("ota_channel", pending_ota_channel) &&
-              prefs.putBool("ota_target", true) && prefs.putBool("ota_started", false);
+              prefs.putBool("ota_target", true) && prefs.putBool("ota_started", false) &&
+              prefs.putString("ota_cmd", pending_ota_command);
     prefs.end();
     return ok;
 }
@@ -290,8 +292,19 @@ static bool download_retry_waiting(const char* id) {
     prefs.getString("dl_target", target, sizeof(target));
     const uint32_t retry_at = strcmp(target, id) == 0 ? prefs.getUInt("dl_retry_at", 0) : 0;
     prefs.end();
-    return fleet_download_retry_waiting(static_cast<uint32_t>(time(nullptr)), retry_at,
-                                        ota_retry_delay_ms(FLEET_DOWNLOAD_ATTEMPTS) / 1000U);
+    if (!retry_at) return false;
+    const uint32_t now = static_cast<uint32_t>(time(nullptr));
+    if (fleet_download_retry_waiting(now, retry_at,
+                                     ota_retry_delay_ms(FLEET_DOWNLOAD_ATTEMPTS) / 1000U)) return true;
+
+    // Give a recovering source a chance between radio pauses, including after
+    // reboot. Bound the extra wait so an offline source cannot block updates.
+    if (now < retry_at || now - retry_at >= 30U * 60U) return false;
+    {
+        ConfigGuard guard;
+        if (!config_get().glucose_enabled) return false;
+    }
+    return !http_has_ever_received() || http_time_since_last_reading() >= ota_retry_delay_ms(1);
 }
 
 static void clear_pending_ota() {

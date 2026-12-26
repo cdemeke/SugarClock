@@ -19,6 +19,7 @@
 #include "weather_client.h"
 #include "web_assets.h"
 #include "wifi_manager.h"
+#include <climits>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -31,10 +32,15 @@ static std::vector<std::string> faults;
 static uint32_t started_at;
 static uint64_t elapsed_ms;
 static AppConfig config;
+static bool paused;
 
 uint32_t millis() { return uint32_t(elapsed_ms); }
+// The clock's own idea of the time can be wrong until it is corrected.
+static uint32_t real_time() { return uint32_t(started_at + elapsed_ms / 1000); }
+static std::vector<std::pair<uint32_t, int>> corrections;
 extern "C" time_t time(time_t* out) {
-    const time_t now = time_t(started_at + elapsed_ms / 1000);
+    time_t now = real_time();
+    for (const auto& change : corrections) if (real_time() >= change.first) now = time_t(real_time()) + change.second;
     if (out) *out = now;
     return now;
 }
@@ -44,7 +50,18 @@ static void report_state() {
     const std::string line = std::string("STATE ") + ota_state_name(ota.state) + "|" + ota.safety_reason + "|" + ota.last_error;
     if (line != state_line) std::cout << (state_line = line) << std::endl;
 }
-void delay(uint32_t ms) { elapsed_ms += ms; report_state(); }
+// The sensor has a new reading every five minutes. The clock sees it while
+// polling isn't paused and the source is up.
+static uint32_t reading_at, source_down_from, source_down_to;
+static void poll_glucose() {
+    const uint32_t newest = real_time() / 300 * 300;
+    if (paused || newest == reading_at || (real_time() >= source_down_from && real_time() < source_down_to)) return;
+    reading_at = newest;
+    std::cout << "READING " << newest << std::endl;
+}
+bool http_has_ever_received() { return reading_at != 0; }
+unsigned long http_time_since_last_reading() { return reading_at ? (real_time() - reading_at) * 1000UL : ULONG_MAX; }
+void delay(uint32_t ms) { elapsed_ms += ms; poll_glucose(); report_state(); }
 
 // Only flash and NVS outlive this process, exactly like a restart or power cut.
 [[noreturn]] static void power_off(const char* why) {
@@ -55,6 +72,19 @@ void delay(uint32_t ms) { elapsed_ms += ms; report_state(); }
     _Exit(0);
 }
 void HostEsp::restart() { power_off("RESTART"); }
+
+// ---- what goes wrong after a download has dropped: "cut_3" loses power right
+// after the third flash write, "fail_KEY" can't write KEY, "open_NAME" can't open NAME
+static bool dropped;
+static unsigned writes;
+static bool fault_is(const char* kind, const std::string& detail) { return dropped && fault == kind + detail; }
+bool nvs_can_open(const char* name) { return !fault_is("open_", name); }
+bool nvs_can_write(const char* key) { return !fault_is("fail_", key); }
+void nvs_written() { if (fault_is("cut_", std::to_string(writes += dropped))) power_off("POWER"); }
+static bool connection_drops() {
+    for (const char* kind : {"closed", "cut_", "fail_", "open_"}) if (fault.rfind(kind, 0) == 0) return true;
+    return false;
+}
 
 // ---- the release
 static const size_t IMAGE_BYTES = 40000;
@@ -81,7 +111,9 @@ int HTTPClient::GET() {
     if (url_ == "https://example.com/m.json") {
         fault = faults.empty() ? "" : faults.front();
         if (!faults.empty()) faults.erase(faults.begin());
-        std::cout << "ATTEMPT " << time(nullptr) << std::endl;
+        dropped = false;
+        writes = 0;
+        std::cout << "ATTEMPT " << real_time() << std::endl;
         if (fault == "manifest_lost") return -1;
         JsonDocument doc;
         doc["schema"] = 1;
@@ -100,16 +132,29 @@ int HTTPClient::GET() {
         size_ = int(body_.size());
         return 200;
     }
-    std::cout << "DOWNLOAD " << time(nullptr) << std::endl;
+    const bool redirected = url_ == "https://example.com/moved.bin";
+    if (!redirected) std::cout << "DOWNLOAD " << real_time() << std::endl;
     if (fault == "refused" || fault == "untrusted") return -1;
+    if (fault.compare(0, 9, "redirect_") == 0) {
+        if (!redirected || fault == "redirect_loop") return 302;
+        if (fault == "redirect_dropped") return HTTPC_ERROR_CONNECTION_LOST;
+    }
     if (fault.compare(0, 5, "http_") == 0) return atoi(fault.c_str() + 5);
-    size_ = int(IMAGE_BYTES) - (fault == "wrong_size");
+    size_ = fault == "no_length" ? -1 : int(IMAGE_BYTES) - (fault == "wrong_size") + (fault == "announced_extra");
     sent = 0;
-    sendable = fault == "closed" || fault == "stalled" || fault == "power" ? IMAGE_BYTES / 2 : IMAGE_BYTES;
+    sendable = fault == "closed_first_byte" ? 0 : fault == "closed_last_byte" ? IMAGE_BYTES - 1 :
+               fault == "closed_complete" ? IMAGE_BYTES : fault == "extra" ? IMAGE_BYTES + 500 :
+               connection_drops() || fault == "stalled" || fault == "power" ? IMAGE_BYTES / 2 : IMAGE_BYTES;
     return 200;
 }
+String HTTPClient::getLocation() {
+    return fault == "redirect_plain" ? "http://example.com/moved.bin" : fault == "redirect_nowhere" ? "" : "https://example.com/moved.bin";
+}
 int WiFiClientSecure::lastError(char*, size_t) { return fault == "untrusted" ? -0x2700 : fault == "refused" ? -1 : 54; }
-bool HTTPClient::connected() { return !(fault == "closed" && sent == sendable); }
+bool HTTPClient::connected() {
+    if (connection_drops() && sent == sendable) dropped = true;
+    return !dropped;
+}
 int WiFiClient::available() {
     if (fault == "power" && sent == sendable) power_off("POWER");
     return int(sendable - sent);
@@ -121,7 +166,7 @@ int WiFiClient::read(uint8_t* out, size_t size) {
 int HTTPClient::POST(uint8_t* body, size_t size) {
     delay(1000);
     const std::string path = url_.substr(url_.find("/device/"));
-    std::cout << "POST " << time(nullptr) << ' ' << path << ' ' << std::string(reinterpret_cast<char*>(body), size) << std::endl;
+    std::cout << "POST " << real_time() << ' ' << path << ' ' << std::string(reinterpret_cast<char*>(body), size) << std::endl;
     std::string code;
     std::getline(std::cin, code);
     std::getline(std::cin, body_);
@@ -147,6 +192,7 @@ esp_err_t esp_ota_write(esp_ota_handle_t, const void*, size_t size) { assert(wri
 esp_err_t esp_ota_abort(esp_ota_handle_t) { assert(writing); writing = false; return ESP_OK; }
 esp_err_t esp_ota_end(esp_ota_handle_t) {
     assert(writing && written == IMAGE_BYTES);
+    if (fault == "power_complete") power_off("POWER");
     writing = false;
     image_checked = fault != "bad_image";
     return image_checked ? ESP_OK : 1;
@@ -171,6 +217,7 @@ void config_lock() {}
 void config_unlock() {}
 bool config_save() { return true; }
 bool config_is_loaded() { return true; }
+bool config_has_server() { return true; }
 bool settings_apply(const AppConfig&) { return true; }
 const char* config_patch(AppConfig&, JsonObjectConst, bool, const LibrePatientSnapshot*) { return nullptr; }
 bool wifi_is_connected() { return true; }
@@ -193,8 +240,8 @@ size_t get_web_assets_count() { return 20; }
 void display_clear() {}
 void display_draw_text(const char*, int, int, uint16_t) {}
 void display_show() {}
+void display_show(bool) {}  // PR #150 adds this parameter.
 uint16_t display_color(uint8_t, uint8_t, uint8_t) { return 0; }
-static bool paused;
 bool http_is_fetching() { return false; }
 void http_set_paused(bool value) { paused = value; }
 void weather_set_paused(bool) {}
@@ -205,9 +252,11 @@ bool ble_network_is_busy() { return false; }
 bool ble_network_batch_window() { return false; }
 void ble_suspend_for_ota() {}
 
-// argv: nvs file, start time, seconds, version, automatic updates, action, faults
+// argv: nvs file, start time, seconds, version, automatic updates, action, faults,
+// glucose enabled, source down from, until, then pairs of when the clock's time
+// is corrected and how far off it is from then on
 int main(int argc, char** argv) {
-    assert(argc == 8);
+    assert(argc >= 11 && argc % 2);
     nvs_path = argv[1];
     std::ifstream in(nvs_path);
     for (std::string key, value; std::getline(in, key) && std::getline(in, value);) nvs[key] = value;
@@ -220,6 +269,11 @@ int main(int argc, char** argv) {
     strcpy(config.timezone, "UTC0");
     config.auto_update_enabled = argv[5][0] == '1';
     config.auto_update_hour = 3;
+    config.data_source = 1;
+    config.glucose_enabled = argv[8][0] == '1';
+    source_down_from = uint32_t(strtoul(argv[9], nullptr, 10));
+    source_down_to = uint32_t(strtoul(argv[10], nullptr, 10));
+    for (int i = 11; i < argc; i += 2) corrections.emplace_back(uint32_t(strtoul(argv[i], nullptr, 10)), atoi(argv[i + 1]));
     const std::string action = argv[6];
     std::string list = argv[7];
     for (size_t comma; !list.empty(); list = comma == std::string::npos ? "" : list.substr(comma + 1)) {

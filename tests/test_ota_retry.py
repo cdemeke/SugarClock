@@ -73,6 +73,9 @@ class OtaRetryTests(unittest.TestCase):
         self.nvs.write_text(self.identity + "sugarfleet/window_start\n0\nsugarfleet/window_end\n0\n")
         self.rollout = None
         self.offline = lambda now: False
+        self.glucose = True
+        self.source_down = (0, 0)
+        self.corrections = []  # (when, seconds the clock is off from then on)
 
     def query(self, sql, *args):
         with self.app.app_context():
@@ -101,7 +104,8 @@ class OtaRetryTests(unittest.TestCase):
     def boot(self, faults="", start=WINDOW, seconds=HOUR, version="0.4.2", automatic=True, action="", during=None):
         """Power the clock on and return its log; NVS carries over to the next boot."""
         process = subprocess.Popen(
-            [self.clock, str(self.nvs), str(start), str(seconds), version, str(int(automatic)), action, faults],
+            [self.clock, str(self.nvs), str(start), str(seconds), version, str(int(automatic)), action, faults,
+             str(int(self.glucose)), *map(str, self.source_down), *(str(part) for pair in self.corrections for part in pair)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         log = []
         with process:
@@ -169,6 +173,34 @@ class OtaRetryTests(unittest.TestCase):
                 self.assertEqual(log.count(("AUTHORIZE", "200")), int(fault in authorized))
                 self.assertNotIn(("BOOTABLE", ""), log)
 
+    def test_where_a_transfer_ends_decides_whether_it_is_retried(self):
+        for fault in ("closed_first_byte", "closed_last_byte", "redirect_dropped"):
+            with self.subTest(fault=fault):
+                self.doCleanups()
+                self.setUp()
+                log = self.boot(fault)
+                self.assertIn(("RESULT", "deferred/download_interrupted"), log)
+                self.assertEqual(len(self.times(log)), 2)
+                self.assertEqual(log[-1], ("RESTART", ""))
+        # Every byte arrived, so the image is checked and installed as usual.
+        # Bytes after the announced length are never read.
+        for fault in ("closed_complete", "extra"):
+            with self.subTest(fault=fault):
+                self.doCleanups()
+                self.setUp()
+                log = self.boot(fault)
+                self.assertEqual(len(self.times(log)), 1)
+                self.assertEqual(log[-1], ("RESTART", ""))
+                self.assertIn(("BOOTABLE", ""), log)
+        for fault in ("announced_extra", "no_length", "redirect_plain", "redirect_nowhere", "redirect_loop"):
+            with self.subTest(fault=fault):
+                self.doCleanups()
+                self.setUp()
+                log = self.boot(fault, seconds=2 * HOUR)
+                self.assertEqual(self.target(), ("failed", "update_failed"))
+                self.assertEqual(len(self.times(log, "ATTEMPT")), 1)
+                self.assertNotIn(("BOOTABLE", ""), log)
+
     def test_rollback_after_a_retried_download_stays_final(self):
         self.boot("closed")
         # The new image never validated, so the bootloader brought back the old one.
@@ -199,6 +231,106 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(len(downloads), 5)
         self.assertGreaterEqual(downloads[1] - downloads[0], 15 * 60)
         self.assertEqual(self.target()[0], "failed")
+
+    def check_power_cuts(self, earlier):
+        for write in range(1, 40):
+            with self.subTest(earlier_drops=earlier, write=write):
+                self.doCleanups()
+                self.setUp()
+                log = self.boot(",".join(["closed"] * earlier + [f"cut_{write}"]), seconds=6 * HOUR)
+                if log[-1] != ("POWER", ""):
+                    self.assertGreater(write, 10)  # Both functions and the report were covered.
+                    return
+                self.assertEqual(len(self.times(log)), earlier + 1)
+                later = self.boot(",".join(["closed"] * 9), start=self.now + 60, seconds=6 * HOUR)
+                self.assertNotIn(("BOOTABLE", ""), log + later)
+                # Never a sixth download, and never a target left undecided.
+                self.assertEqual(self.target()[0], "failed")
+                self.assertEqual(len(self.times(log + later)),
+                                 earlier + 1 if self.target()[1] == "interrupted" else 5)
+        self.fail("the clock never finished reporting")
+
+    def test_a_power_cut_after_any_flash_write_of_a_first_drop_keeps_the_limit(self):
+        self.check_power_cuts(earlier=0)
+
+    def test_a_power_cut_after_any_flash_write_of_a_later_drop_keeps_the_limit(self):
+        self.check_power_cuts(earlier=1)
+
+    def test_a_power_cut_after_any_flash_write_of_the_last_drop_keeps_the_limit(self):
+        self.check_power_cuts(earlier=4)
+
+    def test_a_retry_that_cannot_be_saved_stays_final(self):
+        for fault in ("open_sugarfleet", "fail_dl_target", "fail_dl_drops", "fail_dl_retry_at"):
+            for earlier in (0, 4):
+                with self.subTest(fault=fault, drops_of_an_older_target=earlier):
+                    self.doCleanups()
+                    self.setUp()
+                    if earlier:
+                        self.boot(",".join(["closed"] * 5), seconds=6 * HOUR)
+                        self.admin(f"/admin/api/rollouts/{self.rollout}/retry", {})
+                    log = self.boot(fault, start=self.now + 60, seconds=2 * HOUR)
+                    self.assertEqual(len(self.times(log)), 1)
+                    self.assertEqual(self.target(), ("failed", "update_failed"))
+                    log += self.boot(start=self.now + 60, seconds=2 * HOUR)
+                    self.assertEqual(len(self.times(log, "ATTEMPT")), 1)
+                    self.assertNotIn(("BOOTABLE", ""), log)
+                    # Whatever was half saved doesn't count against the next target.
+                    self.admin(f"/admin/api/rollouts/{self.rollout}/retry", {})
+                    log = self.boot(",".join(["closed"] * 4), start=self.now + 60, seconds=6 * HOUR)
+                    self.assertEqual((len(self.times(log)), log[-1]), (5, ("RESTART", "")))
+
+    def assert_glucose_recovers(self, log):
+        """Every retry must follow a reading taken after the previous drop."""
+        downloads = self.times(log)
+        for earlier, later in zip(downloads, downloads[1:]):
+            self.assertTrue([at for at in self.times(log, "READING") if earlier < at < later],
+                            [entry for entry in log if entry[0] in ("READING", "DOWNLOAD")])
+
+    def test_a_corrected_clock_never_loses_or_multiplies_retries(self):
+        for corrections in ([(600, DAY)], [(600, -DAY)], [(600, 2 * HOUR)], [(600, -2 * HOUR)],
+                            [(600, DAY), (4 * HOUR, 0)], [(600, -DAY), (4 * HOUR, 0)]):
+            with self.subTest(corrections=corrections):
+                self.doCleanups()
+                self.setUp()
+                self.corrections = [(WINDOW + after, seconds) for after, seconds in corrections]
+                log = self.boot("closed", seconds=8 * HOUR)
+                if corrections[-1][1] > 0:
+                    # A clock running ahead can't use an authorization, so it waits to be corrected.
+                    self.assertEqual(len(self.times(log)), 1)
+                    self.assertEqual(self.target()[0], "deferred")
+                    self.corrections = []
+                    log += self.boot(start=self.now + 60, seconds=8 * HOUR)
+                self.assertEqual((len(self.times(log)), log[-1]), (2, ("RESTART", "")))
+                self.assert_glucose_recovers(log)
+
+    def test_a_retry_waits_for_a_new_glucose_reading(self):
+        for minutes in (0, 10, 20, 28):
+            with self.subTest(source_down_minutes=minutes):
+                self.doCleanups()
+                self.setUp()
+                self.source_down = (WINDOW, WINDOW + minutes * 60)
+                log = self.boot("closed", seconds=2 * HOUR)
+                self.assertEqual(log[-1], ("RESTART", ""))
+                self.assert_glucose_recovers(log)
+
+    def test_a_restart_while_waiting_still_waits_for_glucose(self):
+        self.source_down = (WINDOW, WINDOW + 40 * 60)
+        log = self.boot("closed", seconds=900)
+        log += self.boot(start=WINDOW + 960, seconds=2 * HOUR)
+        self.assertEqual(log[-1], ("RESTART", ""))
+        self.assert_glucose_recovers(log)
+
+    def test_glucose_that_is_off_or_broken_does_not_block_retries_forever(self):
+        for glucose in (True, False):
+            with self.subTest(glucose=glucose):
+                self.doCleanups()
+                self.setUp()
+                self.glucose = glucose
+                self.source_down = (WINDOW, WINDOW + 9 * DAY)
+                starts = self.times(self.boot(",".join(["closed"] * 9), seconds=6 * HOUR))
+                self.assertEqual(len(starts), 5)
+                self.assertGreaterEqual(starts[1] - starts[0], (30 if glucose else 15) * 60)
+                self.assertEqual(self.target()[0], "failed")
 
     def test_retries_stay_inside_the_nightly_window(self):
         self.nvs.write_text(self.identity)
@@ -241,7 +373,7 @@ class OtaRetryTests(unittest.TestCase):
         self.assertEqual(log[-1], ("RESTART", ""))
 
     def test_power_loss_during_a_download_is_still_final(self):
-        for faults in ("power", "closed,power"):
+        for faults in ("power", "closed,power", "power_complete"):
             with self.subTest(faults=faults):
                 self.doCleanups()
                 self.setUp()

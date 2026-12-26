@@ -59,19 +59,29 @@ struct HostSerial {
 };
 static HostSerial Serial;
 
+// The test decides whether flash can be opened or written, and can cut the
+// power right after any single write.
 extern std::map<std::string, std::string> nvs;
+bool nvs_can_open(const char* name);
+bool nvs_can_write(const char* key);
+void nvs_written();
 class Preferences {
 public:
-    bool begin(const char* name, bool) { prefix_ = std::string(name) + "/"; return true; }
+    bool begin(const char* name, bool) { prefix_ = std::string(name) + "/"; return nvs_can_open(name); }
     void end() {}
     bool isKey(const char* key) { return nvs.count(prefix_ + key) != 0; }
-    void remove(const char* key) { nvs.erase(prefix_ + key); }
-    size_t putString(const char* key, const char* value) { nvs[prefix_ + key] = value; return strlen(value); }
+    void remove(const char* key) { if (nvs.erase(prefix_ + key)) nvs_written(); }
+    size_t putString(const char* key, const char* value) {
+        if (!nvs_can_write(key)) return 0;
+        nvs[prefix_ + key] = value;
+        nvs_written();
+        return strlen(value);
+    }
     size_t getString(const char* key, char* out, size_t size) {
         return isKey(key) ? size_t(snprintf(out, size, "%s", nvs[prefix_ + key].c_str())) : 0;
     }
     String getString(const char* key, const char* fallback) { return isKey(key) ? String(nvs[prefix_ + key]) : String(fallback); }
-    size_t putUInt(const char* key, uint32_t value) { nvs[prefix_ + key] = std::to_string(value); return 4; }
+    size_t putUInt(const char* key, uint32_t value) { return putString(key, std::to_string(value).c_str()) ? 4 : 0; }
     uint32_t getUInt(const char* key, uint32_t fallback) { return isKey(key) ? uint32_t(strtoul(nvs[prefix_ + key].c_str(), nullptr, 10)) : fallback; }
     uint32_t getULong(const char* key, uint32_t fallback) { return getUInt(key, fallback); }
     size_t putBool(const char* key, bool value) { return putUInt(key, value); }
@@ -121,7 +131,7 @@ public:
     void addHeader(const char*, const String&) {}
     int GET();
     int POST(uint8_t* body, size_t size);
-    String getLocation() { return String(); }
+    String getLocation();
     int getSize() { return size_; }
     int writeToStream(Stream* out) {
         return int(out->write(reinterpret_cast<const uint8_t*>(body_.data()), body_.size()));
