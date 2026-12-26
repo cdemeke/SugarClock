@@ -274,9 +274,10 @@ import Combine
         completeWrite(error:error,generation:lifecycle.generation)
     }
     func completeWrite(error:Error?,generation:UInt64) {
-        guard generation==lifecycle.generation else {return}
-        operationTimer?.cancel();let c=writing;writing=nil
-        if let error {c?.resume(throwing:error)} else {c?.resume()}
+        // The timer belongs to whichever operation is waiting; leave another one's running.
+        guard generation==lifecycle.generation,let c=writing else {return}
+        operationTimer?.cancel();writing=nil
+        if let error {c.resume(throwing:error)} else {c.resume()}
     }
     public func peripheral(_ peripheral:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
         guard self.peripheral === peripheral, lifecycle.phase == .ready, characteristic === tx else {return}

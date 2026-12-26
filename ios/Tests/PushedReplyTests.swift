@@ -38,9 +38,9 @@ import XCTest
     }
     func subscribe() async throws -> Bool {subscriptions+=1;return canSubscribe}
     func discardPushed() {queue=[]}
-    var stall:TimeInterval=0
+    var stall:TimeInterval=0,waits=0
     func pushed(within seconds:TimeInterval) async throws -> Data? {
-        if queue.isEmpty {try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
+        if queue.isEmpty {waits+=1;try await Task.sleep(nanoseconds:UInt64(stall*1e9));return nil}
         return queue.removeFirst()
     }
     var closed=false
@@ -97,6 +97,24 @@ import XCTest
             XCTAssertEqual(brightness(settings),77,name);XCTAssertEqual(clock.reads,0,name)
         }
     }
+    func testPushingThatNeverWorksStopsAfterTwoReplies() async throws {
+        let clock=PushingClock();let client=try await ready(clock)
+        clock.deliver={_ in []}
+        for _ in 0..<4 {let settings=try await client.request("settings.get");XCTAssertEqual(brightness(settings),77)}
+        XCTAssertEqual(clock.waits,2) // Later replies are read without waiting for a push.
+        XCTAssertEqual(clock.commands.map {$0["stream"] as? Bool},[nil,true,true,nil,nil])
+        // A new connection tries again.
+        clock.deliver={$0};let reconnected=try await ready(clock)
+        _=try await reconnected.request("settings.get")
+        XCTAssertEqual(clock.commands.last?["stream"] as? Bool,true);XCTAssertEqual(clock.reads,0)
+        // A reply that starts arriving proves pushing works, so occasional silence keeps it on.
+        let flaky=PushingClock();let other=try await ready(flaky)
+        for pieces in [0,2,0,2,0,2] {
+            flaky.deliver={Array($0.prefix(pieces))}
+            try await other.save(["brightness":77])
+        }
+        XCTAssertEqual(flaky.saves,6);XCTAssertEqual(flaky.commands.last?["stream"] as? Bool,true)
+    }
     func testStallPastTheDeadlineStartsNoFurtherWork() async throws {
         let clock=PushingClock();let client=try await ready(clock)
         clock.deliver={Array($0.prefix(2))};clock.stall=0.3;client.requestTimeout=0.2
@@ -144,6 +162,15 @@ import XCTest
         transport.completeRead(data:Data([4]),error:nil,generation:session);transport.discardPushed()
         let discarded=try await transport.pushed(within:0.01);XCTAssertNil(discarded)
         transport.close()
+    }
+    func testStrayWriteCompletionCannotStrandAWaitForAPush() async throws {
+        let transport=try await subscribed();var finished=false
+        let waiting=Task {let value=try await transport.pushed(within:0.05);finished=true;return value}
+        await Task.yield();await Task.yield()
+        transport.completeWrite(error:nil,generation:transport.sessionGeneration)
+        await settle {finished}
+        transport.close() // Ends the wait if it was stranded.
+        let value=try await waiting.value;XCTAssertNil(value)
     }
     func testUnreadPushedPiecesDoNotSurviveADisconnect() async throws {
         let transport=try await subscribed()

@@ -68,6 +68,12 @@ object SessionPolicy {
      * pause Bluetooth, or a reply that lost a piece would become unconfirmed.
      */
     const val PUSHED_REPLY_TIMEOUT_MS: Long = 1_000L
+
+    /**
+     * After this many replies in a row without one pushed piece, read for the
+     * rest of the connection instead of waiting for a push every time.
+     */
+    const val UNPUSHED_REPLY_LIMIT: Int = 2
     const val SUBSCRIPTION_TIMEOUT_MS: Long = 3_000L
 
     fun mailboxDelayMs(emptyReads: Int, maximumMs: Long): Long {

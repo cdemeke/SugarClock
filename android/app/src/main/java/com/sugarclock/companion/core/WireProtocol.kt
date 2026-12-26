@@ -166,6 +166,7 @@ class ClockClient(
     private var nextId: Int = 1
     private var busy: Boolean = false
     private var streaming: Boolean = false
+    private var unpushedReplies: Int = 0
 
     override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> {
         val state = progress ?: SchemaProgress()
@@ -223,9 +224,14 @@ class ClockClient(
                     if (pushed == null || pushed.offset > assembly.size) {
                         // A piece is late, lost or out of order. The clock still holds this reply, so
                         // read it within the same deadline. Never send the command again.
+                        if (pushed == null && assembly.size == 0) {
+                            unpushedReplies += 1
+                            if (unpushedReplies >= SessionPolicy.UNPUSHED_REPLY_LIMIT) streaming = false
+                        }
                         pushing = false
                         continue
                     }
+                    unpushedReplies = 0
                     pushed
                 } else {
                     Frame.parse(transport.read())

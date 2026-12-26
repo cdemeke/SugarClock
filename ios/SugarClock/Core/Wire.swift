@@ -93,6 +93,7 @@ public extension ClockTransport {
     private var nextID: UInt16=1
     private var busy=false
     private var streaming=false
+    private var unpushedReplies=0
     public var requestTimeout:TimeInterval
     private let pollDelay:UInt64
     public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
@@ -135,8 +136,14 @@ public extension ClockTransport {
                 if let pushed,pushed.id != id {continue}
                 // A piece is late, lost or out of order. The clock still holds this reply, so
                 // read it within the same deadline. Never send the command again.
-                guard let pushed,pushed.offset<=assembly.bytes.count else {pushing=false;continue}
-                frame=pushed
+                guard let pushed,pushed.offset<=assembly.bytes.count else {
+                    if pushed==nil,assembly.bytes.isEmpty {
+                        unpushedReplies+=1
+                        if unpushedReplies>=SessionPolicy.unpushedReplyLimit {streaming=false}
+                    }
+                    pushing=false;continue
+                }
+                unpushedReplies=0;frame=pushed
             } else {frame=try Frame(data:await transport.read())}
             if frame.id != id || frame.total==0 {
                 emptyReads+=1

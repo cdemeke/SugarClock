@@ -435,14 +435,7 @@ class AndroidBluetoothTransport(
                     lifecycle.phase != ConnectionLifecycle.Phase.READY ||
                     characteristic.uuid != REQUEST_UUID
                 ) return@launch
-                operationTimer?.cancel()
-                val cont = writingCont
-                writingCont = null
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    cont?.resume(Unit)
-                } else {
-                    cont?.resumeWithException(gattStatusError(status))
-                }
+                completeWrite(status, generation)
             }
         }
 
@@ -544,14 +537,32 @@ class AndroidBluetoothTransport(
                 lifecycle.phase != ConnectionLifecycle.Phase.READY ||
                 characteristic.uuid != RESPONSE_UUID
             ) return@launch
-            operationTimer?.cancel()
-            val cont = readingCont
-            readingCont = null
-            when {
-                status != BluetoothGatt.GATT_SUCCESS -> cont?.resumeWithException(gattStatusError(status))
-                value != null -> cont?.resume(value)
-                else -> cont?.resumeWithException(ClockError.Malformed)
-            }
+            completeRead(value, status, generation)
+        }
+    }
+
+    // The timer belongs to whichever operation is waiting; leave another one's running.
+    internal fun completeWrite(status: Int, generation: Long) {
+        if (lifecycle.generation != generation) return
+        val cont = writingCont ?: return
+        operationTimer?.cancel()
+        writingCont = null
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            cont.resume(Unit)
+        } else {
+            cont.resumeWithException(gattStatusError(status))
+        }
+    }
+
+    internal fun completeRead(value: ByteArray?, status: Int, generation: Long) {
+        if (lifecycle.generation != generation) return
+        val cont = readingCont ?: return
+        operationTimer?.cancel()
+        readingCont = null
+        when {
+            status != BluetoothGatt.GATT_SUCCESS -> cont.resumeWithException(gattStatusError(status))
+            value != null -> cont.resume(value)
+            else -> cont.resumeWithException(ClockError.Malformed)
         }
     }
 

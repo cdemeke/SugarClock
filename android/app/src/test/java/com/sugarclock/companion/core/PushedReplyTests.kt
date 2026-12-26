@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -167,6 +168,33 @@ class PushedReplyTests {
     }
 
     @Test
+    fun pushingThatNeverWorksStopsAfterTwoReplies() = runTest {
+        val clock = PushingClock()
+        val client = ready(clock)
+        var waits = 0
+        clock.onStall = { waits += 1 }
+        clock.deliver = { emptyList() }
+        repeat(4) { assertEquals(77, brightness(client.request("settings.get"))) }
+        assertEquals(2, waits) // Later replies are read without waiting for a push.
+        assertEquals(listOf(null, true, true, null, null), clock.commands.map { it["stream"] })
+        // A new connection tries again.
+        clock.deliver = { it }
+        val reconnected = ready(clock)
+        reconnected.request("settings.get")
+        assertEquals(true, clock.commands.last()["stream"])
+        assertEquals(0, clock.reads)
+        // A reply that starts arriving proves pushing works, so occasional silence keeps it on.
+        val flaky = PushingClock()
+        val other = ready(flaky)
+        for (pieces in listOf(0, 2, 0, 2, 0, 2)) {
+            flaky.deliver = { it.take(pieces) }
+            other.save(mapOf("brightness" to 77))
+        }
+        assertEquals(6, flaky.saves)
+        assertEquals(true, flaky.commands.last()["stream"])
+    }
+
+    @Test
     fun stallPastTheDeadlineStartsNoFurtherWork() = runTest {
         var now = 0L
         val clock = PushingClock()
@@ -224,6 +252,19 @@ class PushedReplyTests {
         transport.receivePush(byteArrayOf(4), session)
         transport.discardPushed()
         assertNull(transport.pushed(1_000))
+    }
+
+    @Test
+    fun strayCompletionsCannotStrandAWaitForAPush() = transportTest { transport ->
+        assertTrue(transport.answer(true))
+        val waiting = async { runCatching { transport.pushed(1_000) } }
+        runCurrent()
+        transport.completeWrite(0, transport.sessionGeneration)
+        transport.completeRead(byteArrayOf(1), 0, transport.sessionGeneration)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertTrue(waiting.isCompleted)
+        assertNull(waiting.await().getOrThrow())
     }
 
     @Test
