@@ -135,6 +135,22 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertEqual(LocalClockIdentity.peripheralID(for: "DC20F8319D48"), id)
         XCTAssertNil(LocalClockIdentity.peripheralID(for: "not-hex"))
     }
+    func testCompactIdentityForDiscoveryAndSettingsRejectsReplacementBeforeSave() async throws {
+        let host = "192.168.1.81"
+        let server = FakeClockServer([host: .init(mac: FakeClockServer.officeMAC, compactDebug: true)])
+        let candidate = await LocalClockNetwork.probe(host: host, http: server)
+        XCTAssertEqual(candidate?.identity, FakeClockServer.officeIdentity)
+        let client = LocalNetworkClockClient(host: host, http: server)
+        _ = try await client.request("hello")
+        _ = try await client.request("settings.get")
+        server.mutateClock(at: host) { $0.mac = "88:57:21:17:79:0C" }
+        do {
+            try await client.save(["brightness": 120])
+            XCTFail("A replacement clock must never receive settings")
+        } catch { XCTAssertEqual(error as? ClockError, .disconnected) }
+        XCTAssertEqual(server.requests, ["status", "debug", "debug", "status", "debug", "config", "debug", "debug"]
+            .map { "GET \(host)/api/\($0)" })
+    }
     func testTypedAddressesAreNormalized() {
         XCTAssertEqual(LocalClockIdentity.normalizedHost(" http://192.168.1.81/ "), "192.168.1.81")
         XCTAssertEqual(LocalClockIdentity.normalizedHost("clock.local:8080"), "clock.local:8080")
@@ -380,22 +396,6 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertEqual(typed?.identity, FakeClockServer.officeIdentity)
         let printer = await network.probe(host: "192.168.1.10")
         XCTAssertNil(printer)
-    }
-    func testCompactIdentityForDiscoveryAndSettingsRejectsReplacementBeforeSave() async throws {
-        let host = "192.168.1.81"
-        let server = FakeClockServer([host: .init(mac: FakeClockServer.officeMAC, compactDebug: true)])
-        let candidate = await LocalClockNetwork.probe(host: host, http: server)
-        XCTAssertEqual(candidate?.identity, FakeClockServer.officeIdentity)
-        let client = LocalNetworkClockClient(host: host, http: server)
-        _ = try await client.request("hello")
-        _ = try await client.request("settings.get")
-        server.mutateClock(at: host) { $0.mac = "88:57:21:17:79:0C" }
-        do {
-            try await client.save(["brightness": 120])
-            XCTFail("A replacement clock must never receive settings")
-        } catch { XCTAssertEqual(error as? ClockError, .disconnected) }
-        XCTAssertEqual(server.requests, ["status", "debug", "debug", "status", "debug", "config", "debug", "debug"]
-            .map { "GET \(host)/api/\($0)" })
     }
     func testConnectRejectsADifferentClockAtTheSavedAddress() async {
         let network = LocalClockNetwork(http: officeServer(), probeHTTP: officeServer(), hosts: { [] })
