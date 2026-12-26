@@ -37,6 +37,16 @@ def encode_asset(data):
     compressed = deterministic_gzip(data)
     return (compressed, "gzip") if len(compressed) < len(data) else (data, None)
 
+# A double-quoted src/href naming a file beside the page: "style.css", "/logo.png".
+ASSET_REF = re.compile(rb'(\b(?:src|href)="/?([A-Za-z0-9_-]+\.(?:css|js|png)))"')
+
+def fingerprint_html(html, etags):
+    """Add ?v=<etag> to local assets, so a changed file always has a new URL."""
+    def add(match):
+        etag = etags.get("/" + match[2].decode())
+        return match[1] + b"?v=" + etag.encode() + b'"' if etag else match[0]
+    return ASSET_REF.sub(add, html)
+
 def generate_web_assets():
     if not os.path.exists(DATA_WWW_DIR):
         print(f"Warning: {DATA_WWW_DIR} does not exist.")
@@ -58,23 +68,25 @@ def generate_web_assets():
 
                 with open(full_path, "rb") as fp:
                     raw_data = fp.read()
-
-                # mtime=0 makes identical source assets produce byte-identical
-                # firmware. SHA-256 is also used for the cache tag so MD5 is not
-                # present anywhere in the OTA implementation.
-                payload, encoding = encode_asset(raw_data)
-                etag = hashlib.sha256(payload).hexdigest()[:16]
                 ident = "asset_" + sanitize_ident(rel_path.lstrip("/")) + "_data"
 
                 assets.append({
                     "rel_path": rel_path,
                     "ident": ident,
                     "mime": mime,
-                    "raw_size": len(raw_data),
-                    "data": payload,
-                    "encoding": encoding,
-                    "etag": etag
+                    "raw": raw_data
                 })
+
+    # Pages go last: they embed the tags of the final css, js and png bytes.
+    etags = {}
+    for a in sorted(assets, key=lambda a: a["rel_path"].endswith(".html")):
+        if a["rel_path"].endswith(".html"):
+            a["raw"] = fingerprint_html(a["raw"], etags)
+        # mtime=0 makes identical source assets produce byte-identical
+        # firmware. SHA-256 is also used for the cache tag so MD5 is not
+        # present anywhere in the OTA implementation.
+        a["data"], a["encoding"] = encode_asset(a["raw"])
+        a["etag"] = etags[a["rel_path"]] = hashlib.sha256(a["data"]).hexdigest()[:16]
 
     # Generate header
     header_content = """#ifndef WEB_ASSETS_H
@@ -109,7 +121,7 @@ const WebAsset* get_web_asset_at(size_t index);
     ]
 
     for a in assets:
-        cpp_lines.append(f'// {a["rel_path"]} (raw {a["raw_size"]} bytes, stored {len(a["data"])} bytes, {a["encoding"] or "identity"})')
+        cpp_lines.append(f'// {a["rel_path"]} (raw {len(a["raw"])} bytes, stored {len(a["data"])} bytes, {a["encoding"] or "identity"})')
         cpp_lines.append(f'static const uint8_t {a["ident"]}[] PROGMEM = {{')
         bytes_hex = [f'0x{b:02x}' for b in a["data"]]
         for i in range(0, len(bytes_hex), 16):
