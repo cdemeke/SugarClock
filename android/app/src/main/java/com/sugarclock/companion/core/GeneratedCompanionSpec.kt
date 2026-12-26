@@ -51,9 +51,10 @@ object CompanionSpec {
     }
 
     val colorKeys: Set<String> = setOf("color_urgent_low", "color_low", "color_in_range", "color_high", "color_urgent_high", "color_stale", "color_clock", "color_weather")
-    val knownSecrets: Set<String> = setOf("wifi_password", "wifi_eap_password", "dexcom_password", "auth_token", "server_url", "weather_api_key", "libre_email", "libre_password")
+    val knownSecrets: Set<String> = setOf("wifi_password", "wifi_eap_password", "dexcom_password", "auth_token", "server_url", "weather_api_key", "libre_email", "libre_password", "libre_patient_id")
 
-    val fields: List<FieldSpec> = listOf(
+    const val BLE_FINGERPRINT = "807bca97c4d41053fb9f6e97"
+    val bleFields: List<FieldSpec> = listOf(
         FieldSpec(key = "glucose_enabled", type = "bool"),
         FieldSpec(key = "data_source", type = "int", min = 0, max = 3),
         FieldSpec(key = "server_url", type = "secret", maxLength = 255),
@@ -63,6 +64,7 @@ object CompanionSpec {
         FieldSpec(key = "dexcom_us", type = "bool"),
         FieldSpec(key = "libre_email", type = "secret", maxLength = 63),
         FieldSpec(key = "libre_password", type = "secret", maxLength = 63),
+        FieldSpec(key = "libre_patient_id", type = "secret", maxLength = 63),
         FieldSpec(key = "ambient_style", type = "int", min = 0, max = 2),
         FieldSpec(key = "ambient_use_glucose_colors", type = "bool"),
         FieldSpec(key = "glucose_only_when_low", type = "bool"),
@@ -134,6 +136,8 @@ object CompanionSpec {
         FieldSpec(key = "device_name", type = "text", maxLength = 47),
     )
 
+    // Patient selection requires the web picker. Keep it out of local editing and previews.
+    val fields = bleFields.filterNot { it.key == "libre_patient_id" }
     val wifiMetadata: List<FieldSpec> = listOf(
         FieldSpec(key = "wifi_ssid", type = "text", maxLength = 32),
         FieldSpec(key = "wifi_password", type = "secret", maxLength = 63),

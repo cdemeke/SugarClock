@@ -132,13 +132,14 @@ public enum LocalClockSchema {
         config[field.key] != nil || config["has_" + field.key] != nil
     }
     public static func fields(supportedBy config: [String: Any]) -> [[String: Any]] {
-        all.filter { supported($0, by: config) }.map { field in
-            var entry: [String: Any] = ["key": field.key, "type": field.type]
-            if let min = field.min { entry["min"] = min }
-            if let max = field.max { entry["max"] = max }
-            if let length = field.maxLength { entry["max_length"] = length }
-            return entry
-        }
+        all.filter { supported($0, by: config) }.map(descriptor)
+    }
+    static func descriptor(_ field: Field) -> [String: Any] {
+        var entry: [String: Any] = ["key": field.key, "type": field.type]
+        if let min = field.min { entry["min"] = min }
+        if let max = field.max { entry["max"] = max }
+        if let length = field.maxLength { entry["max_length"] = length }
+        return entry
     }
     /// Web GET → Bluetooth `settings.get` shape: secrets become configured
     /// flags only, and hex colors become the integers the schema describes.

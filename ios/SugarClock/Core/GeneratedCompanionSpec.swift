@@ -51,9 +51,10 @@ public enum CompanionSpec {
     }
 
     public static let colorKeys: [String] = ["color_urgent_low", "color_low", "color_in_range", "color_high", "color_urgent_high", "color_stale", "color_clock", "color_weather"]
-    public static let knownSecrets: Set<String> = ["wifi_password", "wifi_eap_password", "dexcom_password", "auth_token", "server_url", "weather_api_key", "libre_email", "libre_password"]
+    public static let knownSecrets: Set<String> = ["wifi_password", "wifi_eap_password", "dexcom_password", "auth_token", "server_url", "weather_api_key", "libre_email", "libre_password", "libre_patient_id"]
 
-    public static let fields: [FieldSpec] = [
+    public static let bleFingerprint = "807bca97c4d41053fb9f6e97"
+    public static let bleFields: [FieldSpec] = [
         FieldSpec(key: "glucose_enabled", type: "bool"),
         FieldSpec(key: "data_source", type: "int", min: 0, max: 3),
         FieldSpec(key: "server_url", type: "secret", maxLength: 255),
@@ -63,6 +64,7 @@ public enum CompanionSpec {
         FieldSpec(key: "dexcom_us", type: "bool"),
         FieldSpec(key: "libre_email", type: "secret", maxLength: 63),
         FieldSpec(key: "libre_password", type: "secret", maxLength: 63),
+        FieldSpec(key: "libre_patient_id", type: "secret", maxLength: 63),
         FieldSpec(key: "ambient_style", type: "int", min: 0, max: 2),
         FieldSpec(key: "ambient_use_glucose_colors", type: "bool"),
         FieldSpec(key: "glucose_only_when_low", type: "bool"),
@@ -134,6 +136,8 @@ public enum CompanionSpec {
         FieldSpec(key: "device_name", type: "text", maxLength: 47),
     ]
 
+    // Patient selection requires the web picker. Keep it out of local editing and previews.
+    public static let fields = bleFields.filter { $0.key != "libre_patient_id" }
     public static let wifiMetadata: [FieldSpec] = [
         FieldSpec(key: "wifi_ssid", type: "text", maxLength: 32),
         FieldSpec(key: "wifi_password", type: "secret", maxLength: 63),

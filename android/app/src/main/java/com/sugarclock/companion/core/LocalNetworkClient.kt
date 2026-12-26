@@ -177,15 +177,17 @@ object LocalClockSchema {
         config.containsKey(field.key) || config.containsKey("has_${field.key}")
 
     fun fieldsSupportedBy(config: Map<String, Any?>): List<Map<String, Any?>> =
-        all.filter { supported(it, config) }.map { field ->
-            val entry = LinkedHashMap<String, Any?>()
-            entry["key"] = field.key
-            entry["type"] = field.type
-            field.min?.let { entry["min"] = it }
-            field.max?.let { entry["max"] = it }
-            field.maxLength?.let { entry["max_length"] = it }
-            entry
-        }
+        all.filter { supported(it, config) }.map(::descriptor)
+
+    internal fun descriptor(field: CompanionSpec.FieldSpec): Map<String, Any?> {
+        val entry = LinkedHashMap<String, Any?>()
+        entry["key"] = field.key
+        entry["type"] = field.type
+        field.min?.let { entry["min"] = it }
+        field.max?.let { entry["max"] = it }
+        field.maxLength?.let { entry["max_length"] = it }
+        return entry
+    }
 
     fun settingsFromHttp(config: Map<String, Any?>): Map<String, Any?> {
         val settings = LinkedHashMap<String, Any?>()

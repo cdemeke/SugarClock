@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
+import java.security.MessageDigest
 
 sealed class ClockError(override val message: String) : Exception(message) {
     data class Unavailable(val detail: String) : ClockError(detail)
@@ -157,11 +158,41 @@ class ClockClient(
     private var nextId: Int = 1
     private var busy: Boolean = false
 
-    override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> {
+    // Recompute over the actual descriptors so a stale or damaged bundle fails back to pages.
+    private fun verifiedSchema(bundledFields: List<CompanionSpec.FieldSpec>): List<Map<String, Any?>>? {
+        val fields = bundledFields.map(LocalClockSchema::descriptor)
+        val bytes = JsonCodec.encodeSortedList(fields).toByteArray(Charsets.UTF_8)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).take(12).joinToString("") { "%02x".format(it) }
+        return fields.takeIf { digest == CompanionSpec.BLE_FINGERPRINT }
+    }
+
+    override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> =
+        schema(progress, CompanionSpec.bleFields)
+
+    internal suspend fun schema(
+        progress: SchemaProgress?,
+        bundledFields: List<CompanionSpec.FieldSpec>,
+    ): List<Map<String, Any?>> {
         val state = progress ?: SchemaProgress()
         if (state.complete) return state.fields
         while (state.page < 11) {
-            val response = request("schema.get", mapOf("page" to state.page))
+            val args = mutableMapOf<String, Any>("page" to state.page)
+            if (state.page == 0) args["known"] = CompanionSpec.BLE_FINGERPRINT
+            var response = request("schema.get", args)
+            // Ordinary pages (including future extensions) always take precedence.
+            if (state.page == 0 && "fields" !in response && "profile" in response) {
+                if (response["state"] != "applied") throw ClockError.Malformed
+                if (response.size == 4 && response["profile"] == CompanionSpec.BLE_FINGERPRINT) {
+                    verifiedSchema(bundledFields)?.let { fields ->
+                        coroutineContext.ensureActive()
+                        state.fields = fields
+                        state.complete = true
+                        return fields
+                    }
+                }
+                // Unrecognized compact response. Retry this read once without the opt-in.
+                response = request("schema.get", mapOf("page" to 0))
+            }
             val items = response["fields"].asMapListOrNull() ?: throw ClockError.Malformed
             val more = response["more"].asBoolOrNull() ?: throw ClockError.Malformed
             if (items.size > 16 || (more && items.isEmpty())) throw ClockError.Malformed
