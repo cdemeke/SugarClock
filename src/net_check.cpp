@@ -23,8 +23,14 @@
 // Longest time the TLS probe can hold the network lease, plus a margin. Its own
 // lookup is normally cached, since the DNS stage has just resolved the same host.
 #define TLS_PROBE_MAX_MS   (TLS_TIMEOUT_MS + TLS_HANDSHAKE_SEC * 1000UL + 1000)
-// A run waits this long for a gap between glucose requests before it probes anyway.
+// A run waits this long for a gap between glucose requests that fits the whole probe,
+// then as long again for one that fits a probe that gives up sooner. After that the
+// shorter probe goes first: a request can stay due without starting, as when Libre
+// waits for network time.
 #define GLUCOSE_FIRST_MS   60000
+#define HURRIED_TIMEOUT_MS     3000
+#define HURRIED_HANDSHAKE_SEC  5
+#define HURRIED_PROBE_MAX_MS   (HURRIED_TIMEOUT_MS + HURRIED_HANDSHAKE_SEC * 1000UL + 1000)
 #define PROBE_RETRY_MS     60000
 #define TLS_TASK_STACK     12288
 // Usable bytes needed, checked with Bluetooth already paused. The largest handshake
@@ -89,6 +95,7 @@ static struct {
     uint32_t run;
     char host[sizeof(data_host)];
     uint32_t address;
+    bool hurried;
     NetCheckResult result;  // NC_UNKNOWN: ran out of memory, which says nothing about the network
 } probe;
 static uint32_t current_run = 0;
@@ -182,12 +189,13 @@ static void begin_lookup(void*) {
 static std::atomic<uint32_t> failed_allocations{0};
 static void IRAM_ATTR allocation_failed(size_t, uint32_t, const char*) { ++failed_allocations; }
 
-static bool probe_data(const char* host) {
+static bool probe_data(const char* host, bool hurried) {
+    const int timeout_ms = hurried ? HURRIED_TIMEOUT_MS : TLS_TIMEOUT_MS;
     WiFiClientSecure client;
     client.setInsecure();          // reachability only, not a trust decision
-    client.setTimeout(TLS_TIMEOUT_MS / 1000);
-    client.setHandshakeTimeout(TLS_HANDSHAKE_SEC);  // the default is 120 s
-    bool ok = client.connect(host, 443, TLS_TIMEOUT_MS);
+    client.setTimeout(timeout_ms / 1000);
+    client.setHandshakeTimeout(hurried ? HURRIED_HANDSHAKE_SEC : TLS_HANDSHAKE_SEC);  // the default is 120 s
+    bool ok = client.connect(host, 443, timeout_ms);
     client.stop();
     return ok;
 }
@@ -197,7 +205,7 @@ static unsigned usable_heap() { return heap_caps_get_free_size(MALLOC_CAP_8BIT);
 
 static void tls_worker(void*) {
     const uint32_t failures = failed_allocations;
-    probe.result = probe_data(probe.host) ? NC_OK : failed_allocations == failures ? NC_FAIL : NC_UNKNOWN;
+    probe.result = probe_data(probe.host, probe.hurried) ? NC_OK : failed_allocations == failures ? NC_FAIL : NC_UNKNOWN;
     Serial.printf("[NETCHK MEM] end usable=%u min=%u stack_unused=%u\n", usable_heap(),
                   unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
@@ -242,10 +250,14 @@ static NetCheckResult run_probe(Step wanted, const char* host) {
 
     if (data) {
         // The clock cannot hold two TLS sessions, so a glucose request due soon goes first.
-        if (uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS && http_fetch_due_within(TLS_PROBE_MAX_MS)) {
+        const uint32_t waited = millis() - step_ready_ms;
+        const bool due = http_fetch_due_within(TLS_PROBE_MAX_MS);
+        if (due && waited < 2 * GLUCOSE_FIRST_MS &&
+            (waited < GLUCOSE_FIRST_MS || http_fetch_due_within(HURRIED_PROBE_MAX_MS))) {
             return NC_UNKNOWN;
         }
         if (!ble_acquire_network()) return NC_UNKNOWN;
+        probe.hurried = due;
     }
     probe.step = wanted;
     probe.run = current_run;

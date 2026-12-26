@@ -2,6 +2,7 @@
 #include "http_client.h"
 #include "config_manager.h"
 #include <atomic>
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -43,7 +44,8 @@ bool ble_acquire_network() {
  ++leases;return true;
 }
 void ble_release_network() {assert(leases==releases+1);++releases;}
-bool http_fetch_due_within(uint32_t ms) {dueWindow=ms;return glucoseDue;}
+uint32_t glucoseDueIn=0;
+bool http_fetch_due_within(uint32_t ms) {dueWindow=std::max(dueWindow,ms);return glucoseDue && glucoseDueIn<=ms;}
 constexpr int pdPASS=1;
 int xTaskCreate(void (*task)(void*),const char*,uint32_t stack,void*,int,void*) {
  assert(!worker && !inWorker);
@@ -81,6 +83,7 @@ struct {
 // WiFi.hostByName() and getaddrinfo() are deliberately missing: both block their caller.
 struct IPAddress { uint32_t value; explicit IPAddress(uint32_t address): value(address) {} };
 std::string lookedUp, connectedTo;
+unsigned long probeLimitMs = 0;
 using err_t = int;
 enum : err_t { ERR_OK = 0, ERR_MEM = -1, ERR_INPROGRESS = -5 };
 constexpr int LWIP_DNS_ADDRTYPE_IPV4 = 0;
@@ -128,6 +131,7 @@ struct WiFiClientSecure {
         assert(inWorker && leases == releases + 1);
         assert(port == 443 && timeout + handshake * 1000 < 30000);
         connectedTo = host;
+        probeLimitMs = timeout + handshake * 1000;
         ++probes;
         if (memoryRunsOut) allocationFailed(16717, MALLOC_CAP_8BIT, "calloc");
         return dataOk;
@@ -798,17 +802,37 @@ void test_glucose_goes_first() {
     start_lookup();
     finish_worker();
     netcheck_loop();
+    // Due but unable to start, as when Libre waits for network time. The diagnosis
+    // is not put off forever, and the network comes back within 8 s, not 21 s.
     glucoseDue = true;
+    dueWindow = 0;
     unsigned before = leases;
     const uint32_t began = step_ready_ms;
-    for (; now - began < 60000; now += 100) netcheck_loop();
+    for (; now - began < 120000; now += 100) netcheck_loop();
     assert(!worker && leases == before && netcheck_running());
     // The window covers the longest time the probe can hold the lease.
     assert(dueWindow >= 6000 + 15000);
-    // Very short polling never leaves a gap, so the diagnosis is not put off forever.
     netcheck_loop();
     assert(worker && leases == before + 1);
     finish_worker();
+    assert(probeLimitMs == 8000);
+
+    // Frequent polling leaves gaps too short for a full probe. After a minute the
+    // short one uses such a gap, but never starts just before a scheduled request.
+    start_lookup();
+    finish_worker();
+    netcheck_loop();
+    glucoseDue = true;
+    glucoseDueIn = 8000;
+    before = leases;
+    for (; now - step_ready_ms < 90000; now += 100) netcheck_loop();
+    assert(!worker && leases == before);
+    glucoseDueIn = 10000;
+    netcheck_loop();
+    assert(worker && leases == before + 1);
+    finish_worker();
+    assert(probeLimitMs == 8000);
+    glucoseDueIn = 0;
 
     start_lookup();
     finish_worker();
@@ -819,6 +843,7 @@ void test_glucose_goes_first() {
     netcheck_loop();
     assert(worker);
     finish_worker();
+    assert(probeLimitMs == 21000); // Nothing is waiting: allow for a slow provider.
     netcheck_loop();
     assert(netcheck_data() == NC_OK && leases == releases);
 }
