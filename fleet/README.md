@@ -153,6 +153,10 @@ Use `fleet_list_rollouts(limit=1, include_targets=true, target_status="failed")`
 
 `GET /admin/api/rollouts` still returns the full latest 100 with targets by default. The optional query parameters are `view_limit` (1–100), `kind` (`stable` or `candidate`), `include_targets` (0 or 1), and `target_status` (exact match on returned rows). A filtered response includes `total_matching` before the limit. Older servers may send the full list for local filtering. Responses over the client's 4 MiB limit fail explicitly.
 
+Rollout creation, updates, retry, finish-candidate and single-rollout reads also accept `?include_targets=0`. The default HTTP and Python client replies still include target rows. MCP uses the compact view for writes and the expansion health check. It keeps all outcome counts, the number retried on retry, and the assigned `rollout.target_installation_ids` on candidate creation.
+
+Older servers can ignore this option. MCP removes their extra rows locally when the reply fits. If a reply is oversized, dropped or times out, the write may already have committed. Check rollout state before trying again. The client never repeats a write automatically.
+
 1. **Enable API tokens on the Fleet server:** Set `FLEET_ADMIN_TOKENS_ENABLED=1` in `fleet/.env` and restart the service. Token authentication is disabled by default.
 2. **Mint a scoped token in the dashboard:** Sign into `/admin/tokens` with GitHub OAuth (token management is strictly browser-session-only and never accessible via bearer tokens). Pick a label per machine (for example `macbook-mcp`), select only the scopes you need (`read`, `releases:sync`, `rollouts:candidate`, and optionally `rollouts:stable`), and choose your allowlisted test clock UUID(s) if granting `rollouts:candidate`. Only the SHA-256 hash is stored in SQLite.
 3. **Store the token locally on each computer:**
