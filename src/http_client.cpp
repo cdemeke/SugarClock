@@ -214,10 +214,10 @@ static bool dexcom_fetch_glucose() {
         (millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS)) {
         if (!dexcom_login()) {
             // The hourly login is a precaution: the session we have may still work.
-            // After a settings change it belongs to the previous account. Without a
-            // connection, reads fail too: they use the same host.
+            // After a settings change it belongs to the previous account. If the login
+            // got no reply, do not wait on the same host twice.
             old_session = dexcom_session_id[0] != '\0' && !configuration_changed &&
-                          last_response_code != HTTPC_ERROR_CONNECTION_REFUSED;
+                          last_response_code > 0;
             if (!old_session) {
                 failure_count++;
                 return false;
@@ -258,6 +258,7 @@ static bool dexcom_fetch_glucose() {
 
         if (err) {
             Serial.printf("[DEXCOM] JSON parse error: %s\n", err.c_str());
+            if (old_session) dexcom_session_id[0] = '\0';
             failure_count++;
             http.end();
             return false;
@@ -266,6 +267,7 @@ static bool dexcom_fetch_glucose() {
         // Response is an array, get first element
         JsonArray arr = doc.as<JsonArray>();
         if (arr.size() == 0) {
+            // Dexcom accepted the session: keep it for when the sensor reports again.
             Serial.println("[DEXCOM] Empty glucose array");
             failure_count++;
             http.end();
@@ -311,6 +313,7 @@ static bool dexcom_fetch_glucose() {
                           current_reading.glucose,
                           TREND_NAMES[current_reading.trend]);
         } else {
+            if (old_session) dexcom_session_id[0] = '\0';
             failure_count++;
         }
 
@@ -318,8 +321,8 @@ static bool dexcom_fetch_glucose() {
         return current_reading.valid;
     }
 
-    // Session expired? Try re-login. An old session gets no second chance, so a
-    // full outage costs one extra request, not one per poll.
+    // Session expired? Try re-login. An old session that fails gets no second
+    // chance, so a full outage costs one extra request, not one per poll.
     if (httpCode == 500 || old_session) {
         Serial.println("[DEXCOM] Session expired, re-authenticating");
         dexcom_session_id[0] = '\0';

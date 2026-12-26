@@ -44,7 +44,8 @@ enum Step {AUTH,LOGIN,READ,OTHER};
 struct Request {unsigned long at;Step step;std::string session,url;};
 static std::vector<Request> requests;
 static int auth_code,login_code,read_code; // 200 or the failure to return
-static bool null_session,no_readings;
+static bool null_session;
+static const char* odd_reply;              // a 200 reply without a usable reading
 static std::string valid_session;          // the only one Dexcom accepts
 static int sessions;
 static std::function<void(Step)> during;   // runs while a request is in flight
@@ -71,7 +72,7 @@ int fake_server(const char* url_text,const char*,String& response) {
         const unsigned long sample=(now_ms-20000)/300000*300; // every 5 minutes, published 20 s later
         char text[96];
         snprintf(text,sizeof(text),"[{\"WT\":\"Date(%lu000)\",\"Value\":120,\"Trend\":\"Flat\"}]",BOOT+sample);
-        response=no_readings ? "[]" : text;
+        response=odd_reply ? odd_reply : text;
     }
     return 200;
 }
@@ -88,7 +89,7 @@ static void before_hourly_login() {
     cfg.glucose_enabled=true;cfg.data_source=1;cfg.poll_interval_sec=60;cfg.dexcom_us=true;
     strcpy(cfg.dexcom_username,"first");strcpy(cfg.dexcom_password,"password");
     strcpy(cfg.server_url,"https://custom.example");
-    auth_code=login_code=read_code=200;null_session=no_readings=false;during=nullptr;
+    auth_code=login_code=read_code=200;null_session=false;odd_reply=nullptr;during=nullptr;
     now_ms=HOUR;sessions=0;requests.clear();http_init();run_for(2*MINUTE);
     assert(count(AUTH)==1 && reading_current());
     while(now_ms-requests[0].at<=HOUR-2*MINUTE) run_for(1000);
@@ -99,13 +100,12 @@ static void until_login() {while(!count(AUTH)) run_for(200);http_loop();}
 
 static void failed_login_keeps_a_working_session() {
     // Either login step can fail, and Dexcom can answer 200 without a session.
-    for(int how=0;how<4;++how) {
+    for(int how=0;how<3;++how) {
         before_hourly_login();
         const std::string old=valid_session;
         if(how==0) auth_code=503;
         if(how==1) login_code=503;
         if(how==2) null_session=true;
-        if(how==3) auth_code=HTTPC_ERROR_READ_TIMEOUT;
         until_login();
         assert(requests.back().step==READ && requests.back().session==old);
         assert(reading_current() && http_get_reading().glucose==120);
@@ -134,24 +134,42 @@ static void refused_session_is_dropped() {
     assert(requests[1].at-requests[0].at>=120000 && requests[2].at-requests[1].at>=300000);
     auth_code=200;run_for(6*MINUTE);assert(reading_current());
 }
-static void outage_costs_one_request() {
-    before_hourly_login();
-    auth_code=read_code=HTTPC_ERROR_READ_TIMEOUT;
-    run_for(2*HOUR);
-    assert(count(READ)==1+int(requests[0].step==READ) && lock_longest<=41000);
-    // No connection for the login means none for the reading: do not wait twice.
-    before_hourly_login();
-    auth_code=read_code=HTTPC_ERROR_CONNECTION_REFUSED;
-    until_login();
-    assert(requests.back().step==AUTH && http_get_failure_count()>=1);
-    auth_code=read_code=200;run_for(6*MINUTE);assert(reading_current());
+static void unanswered_login_does_not_wait_twice() {
+    for(int code:{HTTPC_ERROR_READ_TIMEOUT,HTTPC_ERROR_CONNECTION_REFUSED}) for(int step:{AUTH,LOGIN}) {
+        before_hourly_login();
+        (step==AUTH ? auth_code : login_code)=code;
+        until_login();
+        assert(requests.back().step==step && http_get_failure_count()==1);
+        requests.clear();run_for(HOUR);
+        assert(count(READ)==0 && (step!=AUTH || lock_longest<=21000));
+        auth_code=login_code=200;run_for(6*MINUTE);assert(reading_current());
+    }
 }
-static void only_a_reading_postpones_the_login() {
+static void useless_reply_is_not_asked_for_twice() {
+    for(const char* reply:{"[{\"WT\":\"Date(19000","<html>Maintenance</html>","[{\"WT\":\"Date(1900000000000)\",\"Value\":0}]"}) {
+        before_hourly_login();
+        auth_code=503;odd_reply=reply;
+        until_login();
+        assert(requests.back().step==READ && http_get_failure_count()==1);
+        requests.clear();run_for(HOUR);assert(count(READ)==0);
+    }
     before_hourly_login();
-    auth_code=503;no_readings=true;
+    auth_code=503;read_code=HTTPC_ERROR_READ_TIMEOUT;
     until_login();
     assert(requests.back().step==READ && http_get_failure_count()==1);
-    requests.clear();run_for(62000);assert(count(AUTH)==1);
+    requests.clear();run_for(HOUR);assert(count(READ)==0);
+}
+static void sensor_gap_keeps_the_session() {
+    // An empty list means Dexcom accepted the session, so readings can resume
+    // while login is still down. Until then the login is retried as before.
+    before_hourly_login();
+    auth_code=503;odd_reply="[]";
+    until_login();
+    assert(requests.back().step==READ && http_get_failure_count()==1);
+    requests.clear();run_for(HOUR);
+    assert(count(AUTH)<=13 && count(READ)==count(AUTH) && http_get_failure_count()==1+count(READ));
+    odd_reply=nullptr;run_for(6*MINUTE);
+    assert(reading_current() && !count(LOGIN));
 }
 static void login_attempts_with_a_wrong_password() {
     before_hourly_login();
@@ -203,8 +221,9 @@ static void previous_account_is_never_read() {
 int main() {
     failed_login_keeps_a_working_session();
     refused_session_is_dropped();
-    outage_costs_one_request();
-    only_a_reading_postpones_the_login();
+    unanswered_login_does_not_wait_twice();
+    useless_reply_is_not_asked_for_twice();
+    sensor_gap_keeps_the_session();
     login_attempts_with_a_wrong_password();
     previous_account_is_never_read();
 }
