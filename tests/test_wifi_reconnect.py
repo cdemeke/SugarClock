@@ -227,6 +227,12 @@ class WifiReconnectTests(unittest.TestCase):
                     self.assertEqual([entry[1:] for entry in log if entry[1].startswith(("scan", "networks"))],
                                      [("scan", ""), ("networks", "1")])
                     self.assertTimes(self.times(log, "attempt")[:len(tried)], tried)
+                # So does a look during which the attempt before reported late, while a
+                # normal attempt still carries on.
+                for at, ended in ((15100, [16100]), (30100, [])):
+                    log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:%d" % at, "late",
+                                        "run:1000", user + ":1", "run:5000")
+                    self.assertTimes(self.times(log, "join_stopped"), ended)
                 # Looks carry on 15 s after the phone leaves, also after one was ended.
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:60500", user + ":1",
                                     "run:1500", user + ":0", "run:25000")

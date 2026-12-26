@@ -685,7 +685,8 @@ void wifi_loop() {
     // running and has not joined, but never a normal attempt.
     bool radio_needed = portal_up || scan_running || phone_recent;
     bool no_result = !router_missing && !assoc_done &&
-        (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE);
+        (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE ||
+         last_disconnect_reason == WIFI_REASON_NO_AP_FOUND);    // late, from the attempt before
     if (radio_needed && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
         WiFi.disconnect(false);
         router_missing = true;
