@@ -209,10 +209,10 @@ class WifiReconnectTests(unittest.TestCase):
             with self.subTest(user=user):
                 log = self.simulate(*BOOT_AND_FIRST_DROP, user + ":1", "mark", "router:0", "run:300000")
                 self.assertTimes(self.times(log, "attempt"), NORMAL[:-1])
-                # They stop when it starts and carry on once it ends.
+                # They stop when it starts and carry on 15 s after it ends.
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:42000", user + ":1",
                                     "run:21000", user + ":0", "run:17000")
-                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 63000, 78000])
+                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 78000])
 
     def test_only_a_look_gives_way_to_a_phone(self):
         for user in ("bluetooth", "pairing"):
@@ -227,17 +227,17 @@ class WifiReconnectTests(unittest.TestCase):
                     self.assertEqual([entry[1:] for entry in log if entry[1].startswith(("scan", "networks"))],
                                      [("scan", ""), ("networks", "1")])
                     self.assertTimes(self.times(log, "attempt")[:len(tried)], tried)
-                # Looks carry on once the phone leaves, also after one was ended.
+                # Looks carry on 15 s after the phone leaves, also after one was ended.
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:60500", user + ":1",
-                                    "run:19500", user + ":0", "run:7000")
-                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 45000, 60000, 80000, 85000])
+                                    "run:1500", user + ":0", "run:25000")
+                self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 45000, 60000, 77000, 85000])
                 # A look that has joined and waits for an address is left alone.
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:14000", "router:1",
                                     "fault:-1", "run:4000", user + ":1", "run:7000")
                 self.assertEqual(self.times(log, "join_stopped"), [])
                 # So is one the router refused: it is on the air, so no more looks.
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "mark", "router:0", "run:14000", "router:1",
-                                    "fault:202", "run:4000", user + ":1", "run:3000", user + ":0", "run:15000")
+                                    "fault:202", "run:4000", user + ":1", "run:3000", user + ":0", "run:17500")
                 self.assertEqual(self.times(log, "join_stopped"), [])
                 self.assertTimes(self.times(log, "attempt"), [0, 15000])
                 # So are a normal attempt, the immediate one after a drop, and the core's own.
@@ -248,6 +248,16 @@ class WifiReconnectTests(unittest.TestCase):
                 self.assertTimes(self.times(log, "connected"), [2500])
                 log = self.simulate("router:0", "mark", "boot", "run:4500", user + ":1", "run:9000")
                 self.assertEqual(self.times(log, "join_stopped"), [])
+
+    def test_phone_can_reconnect_after_its_bluetooth_link_drops(self):
+        # Phones reconnect by themselves, so a look must not start the moment one
+        # goes away, also when that happens again and again.
+        for away in (1000, 5000, 12000):
+            with self.subTest(away=away):
+                blink = ["bluetooth:0", "run:%d" % away, "bluetooth:1", "run:2000"]
+                log = self.simulate(*BOOT_AND_FIRST_DROP, "bluetooth:1", "mark", "router:0", "run:33000",
+                                    *blink * 3, "run:60000")
+                self.assertTimes([ms for ms in self.times(log, "attempt") if ms < 100000], [0, 30000, 85000])
 
     def test_scans_during_an_outage_finish_with_a_list(self):
         for at in range(38000, 45000, 500):                 # up to the look at 45 s

@@ -64,6 +64,8 @@ static unsigned long retry_wait_start_ms = 0;
 static unsigned long connected_since_ms = 0;
 static bool attempt_is_extra = false;
 static bool attempt_is_look = false;   // an extra attempt because the router was missing
+static bool phone_recent = false;      // a phone is, or just was, on Bluetooth or being paired
+static unsigned long phone_seen_ms = 0;
 static unsigned long first_failure_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
@@ -669,10 +671,19 @@ void wifi_loop() {
         return;
     }
 
+    // A phone whose link has just dropped gets time to reconnect before a look
+    bool phone_near = ble_is_connected() || ble_pairing_open();
+    if (phone_near) {
+        phone_recent = true;
+        phone_seen_ms = millis();
+    } else if (phone_recent && millis() - phone_seen_ms > WIFI_LOOK_AGAIN_MS) {
+        phone_recent = false;
+    }
+
     // Looks share the radio with the portal, scans, and a phone using Bluetooth
     // or being paired. All of those come first: they end a look that is still
     // running and has not joined, but never a normal attempt.
-    bool radio_needed = portal_up || scan_running || ble_is_connected() || ble_pairing_open();
+    bool radio_needed = portal_up || scan_running || phone_recent;
     bool no_result = !router_missing && !assoc_done &&
         (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE);
     if (radio_needed && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
