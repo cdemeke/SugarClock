@@ -1924,6 +1924,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             try {
                 const r = await fetch('/api/display/' + direction, { method: 'POST' });
                 const d = await r.json();
+                // A pending status read can predate this change or lock response.
+                if (modeRequest) modeRequest.displayChanged = true;
                 updateDisplayControls(d.mode, d.locked);
                 if (!r.ok) throw new Error(d.error || 'Unable to change display');
             } catch (e) { showToast(e.message || 'Unable to change display', 'error'); }
@@ -1934,14 +1936,25 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         // Periodically update current mode display
         async function updateCurrentMode(force) {
             if (!force && typeof activeTab !== 'undefined' && (document.hidden || (activeTab !== 'display' && activeTab !== 'weather'))) return;
+            if (modeRequest) return;
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timeout = controller && setTimeout(() => controller.abort(), 5000);
+            modeRequest = { displayChanged: false };
             try {
-                const r = await fetch('/api/status');
+                const r = await fetch('/api/status', controller ? { signal: controller.signal } : {});
                 const d = await r.json();
-                updateDisplayControls(d.state, d.glucose_display_locked);
+                if (!r.ok || (controller && controller.signal.aborted) || typeof d.state !== 'string') return;
+                if (!modeRequest.displayChanged) updateDisplayControls(d.state, d.glucose_display_locked);
                 weatherHasData = d.weather_temp !== undefined;
                 updateWeatherKeyState();
-            } catch (e) {}
+            } catch (e) {
+                // Keep the last good state until the next visible poll.
+            } finally {
+                if (controller) clearTimeout(timeout);
+                modeRequest = null;
+            }
         }
+        let modeRequest = null;
         setInterval(updateCurrentMode, 3000);
         updateCurrentMode(true);
 
