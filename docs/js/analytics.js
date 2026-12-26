@@ -72,7 +72,7 @@
   var page = pages[location.pathname] || "other";
 
   // Entry source is a fixed label. The referring address itself is never kept.
-  var searchHosts = [
+  var sourceHosts = [
     [/^(?:www\.)?google\.(?:com|[a-z]{2}|com?\.[a-z]{2})$|^com\.google\.android\.googlequicksearchbox$/, "google"],
     [/^(?:www\.|cn\.)?bing\.com$/, "bing"],
     [/^(?:www\.|html\.|lite\.)?duckduckgo\.com$/, "duckduckgo"],
@@ -91,7 +91,17 @@
     [/^news\.ycombinator\.com$/, "hacker_news"],
     [/^(?:www\.)?github\.com$/, "github"],
   ];
-  var entrySources = searchHosts.map(function (pair) { return pair[1]; }).concat("other", "direct", "unknown");
+  // PostHog's built-in traffic reports use domains. Normalize variants (e.g.
+  // old.reddit.com) to fixed public names, never the actual referring URL.
+  var sourceDomains = {
+    google: "google.com", bing: "bing.com", duckduckgo: "duckduckgo.com",
+    yahoo: "yahoo.com", ecosia: "ecosia.org", brave: "search.brave.com",
+    baidu: "baidu.com", yandex: "yandex.com", reddit: "reddit.com",
+    facebook: "facebook.com", instagram: "instagram.com", x: "x.com",
+    youtube: "youtube.com", linkedin: "linkedin.com", tiktok: "tiktok.com",
+    hacker_news: "news.ycombinator.com", github: "github.com", direct: "$direct",
+  };
+  var entrySources = sourceHosts.map(function (pair) { return pair[1]; }).concat("other", "direct", "unknown");
   function isSiteHost(host) {
     return host === window.location.hostname || config.enabledHosts.indexOf(host) !== -1;
   }
@@ -102,7 +112,7 @@
       if (document.referrer) {
         var host = new URL(document.referrer).hostname.toLowerCase();
         internal = isSiteHost(host);
-        var known = searchHosts.filter(function (pair) { return pair[0].test(host); })[0];
+        var known = sourceHosts.filter(function (pair) { return pair[0].test(host); })[0];
         source = known ? known[1] : "other";
       }
     } catch (_) { source = "unknown"; }
@@ -141,6 +151,12 @@
       web_serial_supported: "serial" in navigator,
       secure_context: window.isSecureContext,
     }, properties);
+    // A queued visit may be delivered on the next page. Keep its own public
+    // path, never arbitrary paths, query parameters or fragments.
+    if (page !== "other") {
+      props.$pathname = location.pathname;
+      props.$current_url = "https://" + window.location.hostname + location.pathname;
+    }
     if (client) send(event, props);
     else if (!failed && queue.length < 100) {
       queue.push([event, props, Date.now()]);
@@ -148,7 +164,7 @@
     }
   }
 
-  var privateKeys = /(?:utm_[a-z]+|gad_source|mc_cid|gclid|gclsrc|dclid|gbraid|wbraid|fbclid|msclkid|twclid|li_fat_id|igshid|ttclid|rdt_cid|epik|qclid|sccid|oppref|bfcid|irclid|_kx|ph_keyword|referring_domain)$/;
+  var privateKeys = /(?:utm_[a-z0-9_]+|gad_source|mc_cid|gclid|gclsrc|dclid|gbraid|wbraid|fbclid|msclkid|twclid|li_fat_id|igshid|ttclid|rdt_cid|epik|qclid|sccid|oppref|bfcid|irclid|_kx|ph_keyword|referring_domain)$/i;
   var script = document.createElement("script");
   script.async = true;
   script.src = config.assetHost + "/static/array.js";
@@ -194,6 +210,10 @@
           if (event.properties) {
             sanitize(event.properties.$set);
             sanitize(event.properties.$set_once);
+          }
+          var props = event.properties;
+          if (props && Object.prototype.hasOwnProperty.call(sourceDomains, props.entry_source)) {
+            props.$referring_domain = props.$session_entry_referring_domain = sourceDomains[props.entry_source];
           }
           return event;
         },

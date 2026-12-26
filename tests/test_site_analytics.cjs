@@ -378,6 +378,8 @@ test('events queued before the SDK loads keep their own time and entry source', 
     ['$pageview', 'home', 'google'], ['$pageview', 'faq', 'google'],
   ]);
   assert.deepEqual(faq.sent.map(o => o.timestamp.getTime()), [5000, 9000]);
+  assert.deepEqual(faq.events.map(e => e[1].$pathname), ['/', '/faq.html']);
+  assert.equal(faq.events[0][1].$current_url, 'https://sugarclock.com/');
   faq.handoff({ method: 'copy', outcome: 'success', route: 'mobile' });
   assert.equal(faq.sent[2], undefined);
 });
@@ -450,8 +452,21 @@ test('removes campaign, search and referrer data from payloads and SDK storage',
     utm_source: 'sentinel', $session_entry_utm_campaign: 'sentinel', $initial_gclid: 'sentinel', fbclid: 'sentinel',
     ph_keyword: 'sentinel', $referring_domain: 'sentinel.example', $session_entry_referring_domain: 'sentinel.example',
     $referrer: 'https://sentinel.example/private', $session_entry_referrer: 'https://sentinel.example/',
-    entry_source: 'google', section: 'install',
+    entry_source: 'other', section: 'install', utm_source_platform: 'sentinel',
   } };
   page.options().before_send(event);
   assert.deepEqual(Object.keys(event.properties), ['entry_source', 'section']);
+});
+
+test('keeps only normalized sources for PostHog traffic reports, including delayed events', () => {
+  const page = visit();
+  for (const [source, domain] of [['google', 'google.com'], ['reddit', 'reddit.com'],
+    ['direct', '$direct'], ['unknown', undefined], ['other', undefined], ['__proto__', undefined]]) {
+    const properties = { entry_source: source, $referring_domain: 'private.example',
+      $session_entry_referring_domain: 'private.example', $set_once: { $initial_referring_domain: 'private.example' } };
+    page.options().before_send({ properties });
+    assert.equal(properties.$referring_domain, domain);
+    assert.equal(properties.$session_entry_referring_domain, domain);
+    assert.doesNotMatch(JSON.stringify(properties), /private/);
+  }
 });

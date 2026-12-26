@@ -14,7 +14,7 @@ Before sending, `analytics.js` sanitizes `properties`, `$set`, and `$set_once` (
 
 - URL properties lose their query string and fragment.
 - Referrer URLs from other sites are removed entirely.
-- Referring domains, search keywords, `utm_*` tags and ad click IDs are removed.
+- Raw referring domains, search keywords, `utm_*` tags and ad click IDs are removed. Only fixed source labels and normalized domains are sent.
 
 The SDK still stores the full referrer, landing URL and search keyword in browser storage despite those settings, so the script removes them after SDK load and after each capture (`unregister` / `unregister_for_session`). This depends on SDK internal key names; recheck it if attribution values reappear in storage.
 
@@ -28,6 +28,7 @@ Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure
 | `/<locale>/` or `/<locale>/index.html` (`de`, `es`, `fr`, `ar`, `pt`, `ru`, `zh`) | `home_<locale>` |
 | `/faq.html` | `faq` |
 | `/app.html` | `app` |
+| `/ios-beta.html` | `ios_beta` |
 | `/guides.html` | `guides` |
 | `/sugarpixel-alternative.html` | `compare` |
 | `/dexcom-blood-sugar-clock.html` | `guide_dexcom` |
@@ -39,7 +40,7 @@ Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure
 | --- | --- |
 | `$pageview` | Once per page load; replaces Mixpanel `page_viewed`. Optional `handoff_source=setup_share` (below) |
 | `section_viewed` | First intersection of 15% of features/why/process/install per page load; `section` (plus bounded `install_route` on `install`) |
-| `install_cta_clicked` | Link to install section; `location` |
+| `install_cta_clicked` | Setup link by `location`. Filter by page to exclude iOS beta links. The homepage hero opens the instructions |
 | `firmware_install_clicked` | Browser install button click; `method=web` |
 | `setup_link_copied` | Legacy: click on the copy button, whatever the result; `location`. Kept until that markup is removed |
 | `setup_handoff` | Result of copying or sharing the setup link; `method`, `outcome`, `route` |
@@ -67,7 +68,7 @@ Limits:
 - `direct` means no referrer: typed URLs, bookmarks, and also many apps, email clients, and sites that suppress referrers.
 - `unknown` is an unreadable referrer, or internal navigation with no stored label (for example a `noopener` new tab or blocked storage).
 - Only the listed hosts are recognised; everything else is `other`. A host label does not distinguish ads from organic results.
-- PostHog's built-in Referrer, Channel and UTM reports are not meaningful here; use `entry_source`.
+- For PostHog’s domain reports, `$referring_domain` and `$session_entry_referring_domain` receive normalized names for recognized sources (e.g. google.com for regional Google hosts) or `$direct` for no referrer. Other and unknown sources omit those fields. Use `entry_source` for the complete breakdown. No UTM values are collected.
 
 ### Shared setup link
 
@@ -97,7 +98,6 @@ Add `data-track-event` to clickable markup and optional `data-track-location`, `
 ## Suggested PostHog insights
 
 - Funnel: `$pageview` → `section_viewed` filtered to install → `firmware_install_clicked`; break down by Web Serial support.
-- Separate funnel for `installer_download_clicked`, since it measures a different installation route.
 - CTA clicks by location; purchase clicks by vendor; popular FAQ answers by question_id.
 - Browser install intent / unique homepage visitors. Do not label this an installation success rate.
 - Short visits: unique sessions with `page_engaged` (10s) / sessions with `$pageview`, broken down by `entry_source`, `page` and device type.
@@ -120,4 +120,4 @@ The project token and US region have been configured. Live browser ingestion sti
 
 SDK source review confirms that `capture` can attach top-level `$set_once` before `before_send`. In the reviewed SDK, automatic initial/session person properties are skipped when person processing is disabled; sanitization nevertheless covers these maps defensively. Regression tests include `$session_entry_url`, `$initial_current_url`, and session referrers in all supported maps. This source review and synthetic payload coverage do not replace a live ingestion check.
 
-Before merging, use a synthetic landing URL such as `?privacy_probe=test-only&utm_source=probe-only#test-only` in the browser test above. Inspect the actual event in PostHog's event debugger, including `$set_once` and initial/session URL fields, and confirm that no query or fragment sentinel reaches any URL property. Also confirm that no property map contains a `utm` key, `ph_keyword`, or a referring domain. Do not put real sensitive data in the test URL.
+Before merging, use a synthetic landing URL such as `?privacy_probe=test-only&utm_source=probe-only#test-only` in the browser test above. Inspect the actual event in PostHog's event debugger, including `$set_once` and initial/session URL fields, and confirm that no query or fragment sentinel reaches any URL property. Also confirm that no property map contains a `utm` key, `ph_keyword`, or an unapproved referring domain. Do not put real sensitive data in the test URL.
