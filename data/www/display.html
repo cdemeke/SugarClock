@@ -189,7 +189,11 @@
 
         async function loadCapabilities(){
             try{
-                const response=await fetch('/api/config');
+                // Older clocks ignore the header and return the same fields in full config.
+                const response=await fetch('/api/config',{
+                    headers:{'X-SugarClock-Config':'capabilities-v1'},
+                    cache:'no-store',mode:'same-origin',redirect:'error'
+                });
                 if(!response.ok)throw new Error('Config unavailable');
                 const config=await response.json();
                 let visible=0;
