@@ -161,6 +161,22 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         poller.stop()
     }
 
+    /// Older firmware: the connection is lost, and the address changes hands before it returns.
+    static func replacedAfterLoss(_ host: String) async {
+        var before = mine, after = other
+        before.identityHeader = false; after.identityHeader = false
+        ClockFixture.place(before, at: host)
+        let poller = LiveDisplayPoller()
+        poller.start(host: host, expectedIdentity: mine.identity)
+        await until("first picture") { poller.live }
+        ClockFixture.place(nil, at: host)
+        await until("lost connection") { !poller.live }
+        ClockFixture.place(after, at: host); ClockFixture.replace(at: host, with: before)
+        await until("picture after the loss") { poller.live }
+        expect(poller.rgb[0] == 7 && poller.modeName == "Blood Sugar", "The other clock's picture was shown after a loss")
+        poller.stop()
+    }
+
     /// The address changes hands while the picture is stopped, for example in the background.
     static func replacedWhileStopped(_ host: String) async {
         var before = mine, after = other
@@ -250,6 +266,35 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         poller.stop()
     }
 
+    /// The press's own picture request, which switching does not cancel, is
+    /// answered before the second clock's first reply.
+    static func switchedDuringStepRequest(_ tag: String, header: Bool) async {
+        let first = "press-first-\(tag)", second = "press-second-\(tag)"
+        var clock = mine, next = other
+        clock.identityHeader = header; next.delay = 1.5
+        ClockFixture.place(clock, at: first); ClockFixture.place(next, at: second)
+        let poller = LiveDisplayPoller()
+        let model = ClockModel(enableBluetooth: false, loadSaved: false)
+        poller.start(host: first, expectedIdentity: mine.identity)
+        await until("first clock") { poller.live }
+        clock.tag = "\"newer\""; clock.delay = 0.6
+        ClockFixture.place(clock, at: first)
+        let asked = ClockFixture.count(first)
+        let press = Task { await poller.step("next", using: model) }
+        await until("the poll and the press are both waiting") { ClockFixture.count(first) >= asked + 2 }
+        poller.start(host: second, expectedIdentity: other.identity, sessionReady: false)
+        var pressed = false
+        Task { await press.value; pressed = true }
+        while !pressed {
+            expect(!poller.hasFrame || poller.rgb[0] == 9, "A press showed the first clock as the second")
+            await pause(2)
+        }
+        expect(!poller.hasFrame || poller.rgb[0] == 9, "A press showed the first clock as the second")
+        await until("second clock") { poller.live }
+        expect(poller.rgb[0] == 9 && poller.modeName == "Weather", "The second clock is shown")
+        poller.stop()
+    }
+
     static func neverReady() async {
         var clock = mine
         clock.status = 204
@@ -319,6 +364,9 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         await until("picture after resuming") { poller.live }
         await until("session after resuming") { model.sessionReady && !model.busy }
 
+        // The poller has to have seen the session ready. Otherwise the picture
+        // still counts as early, and goes with its own next failed request.
+        poller.sync(with: model, sceneActive: true)
         ClockFixture.place(nil, at: host)
         await model.checkConnection()
         poller.sync(with: model, sceneActive: true)
@@ -383,6 +431,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
             }
             for header in [true, false] {
                 group.addTask { await replacedAfterPicture("handover-late-\(header)", header: header) }
+                group.addTask { await switchedDuringStepRequest("\(header)", header: header) }
                 group.addTask { await clockReplaced("replaced-\(header)", header: header) }
                 group.addTask { await switchedMidRequest("\(header)", header: header) }
             }
@@ -391,6 +440,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
             }
             group.addTask { await lateReply("late-reply", drops: false) }
             group.addTask { await lateReply("late-loss", drops: true) }
+            group.addTask { await replacedAfterLoss("handover-loss") }
             group.addTask { await replacedWhileStopped("handover-stopped") }
             group.addTask { await unreadableIdentity("unreadable") }
             group.addTask { await switchedDuringStep() }
