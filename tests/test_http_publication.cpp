@@ -23,6 +23,8 @@ AppConfig config_snapshot() {return cfg;}
 bool wifi_is_connected() {return false;}
 bool config_has_server() {return true;}
 bool ble_acquire_network() {return false;}
+bool ble_is_connected() {return false;}
+bool dexcom_extra_try=false;
 void ble_release_network() {}
 uint32_t wifi_connection_generation() {return 1;}
 void fetch_worker(void*) {}

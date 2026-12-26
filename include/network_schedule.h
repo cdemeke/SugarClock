@@ -31,15 +31,36 @@ struct DexcomSchedule {
  uint32_t deadline=0, lastTimestamp=0;
  unsigned late=0, failures=0;
  bool scheduled=false;
- bool ready(uint32_t now) const {return !scheduled || due(now,deadline);}
+ // While every failure since the last success was a lost connection, also try
+ // once a minute between the scheduled attempts. An extra try that fails must
+ // leave no trace: not on this schedule, nor on the caller's failure count,
+ // which marks glucose stale and silences its alarms.
+ uint32_t extraAt=0;
+ bool extraPlanned=false, onlyLost=true;
+ // Leave room for the try to finish before the next scheduled attempt.
+ bool extra_ready(uint32_t now) const {
+  return extraPlanned && due(now,extraAt) && int32_t(deadline-now)>=30000;
+ }
+ bool ready(uint32_t now) const {return !scheduled || due(now,deadline) || extra_ready(now);}
  uint32_t complete(uint32_t now, uint32_t epoch, uint32_t timestamp,
-                   bool success, uint32_t fallbackSeconds) {
+                   bool success, uint32_t fallbackSeconds,
+                   bool extra=false, bool lostConnection=false, uint32_t heldMs=0) {
   uint32_t seconds;
+  extraPlanned=false;
   if(!success) {
-   if(failures<3) ++failures;
-   seconds=failures==1 ? 60 : failures==2 ? 120 : 300;
+   // A server that connects but never answers can hold the network, with
+   // Bluetooth paused, for two minutes. Do not repeat that every minute.
+   onlyLost=onlyLost && lostConnection && heldMs<=30000;
+   if(!extra) {
+    if(failures<3) ++failures;
+    seconds=failures==1 ? 60 : failures==2 ? 120 : 300;
+    deadline=now+seconds*1000;scheduled=true;
+   }
+   const int32_t remaining=int32_t(deadline-now);
+   if(onlyLost && remaining>=90000) {extraPlanned=true;extraAt=now+60000;return 60;}
+   return remaining>0 ? uint32_t(remaining)/1000 : 0;
   } else {
-   failures=0;
+   failures=0;onlyLost=true;
    if(epoch<1577836800UL || epoch>=4102444800UL ||
       timestamp<1577836800UL || timestamp>epoch || epoch-timestamp>3600) {
     seconds=fallbackSeconds<15 ? 15 : fallbackSeconds>300 ? 300 : fallbackSeconds;

@@ -48,6 +48,10 @@ class ReviewRegressionTests(unittest.TestCase):
             (pathlib.Path(tmp)/'http_evidence.inc').write_text(config+'\n'+ota)
             self.compile_run(tmp,'test_http_evidence')
 
+    def test_dexcom_failure_reason_sets_the_retry_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.compile_run(tmp,'test_dexcom_retry',['src/trend_mapping.cpp','-Itests/http_client_stubs'])
+
     def test_web_ui_polling_endpoints_are_registered_with_matching_methods(self):
         routes=(ROOT/'src/web_server.cpp').read_text()
         for page in ['data/www/index.html','onboarding/TC001Setup/TC001Setup/Resources/WebUI/www/index.html']:
