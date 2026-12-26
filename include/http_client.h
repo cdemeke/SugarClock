@@ -74,6 +74,10 @@ int http_get_history(GlucoseHistoryEntry* out, int max_count);
 // Queue an immediate glucose fetch; true means queued, read status for its result
 bool http_force_fetch();
 
+// True if any source's next regular request is due within this time, or within
+// half its polling interval if that is shorter. Main loop only.
+bool http_request_due_within(uint32_t milliseconds);
+
 // Pause background glucose/Dexcom/custom HTTP traffic during OTA download.
 void http_set_paused(bool paused);
 bool http_is_paused();

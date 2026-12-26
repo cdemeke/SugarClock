@@ -1,9 +1,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include "weather_client.h"
+bool ble_is_connected() {return false;}
+bool ble_network_is_busy() {return false;}
+void ble_cancel_network_wait() {}
+bool http_request_due_within(uint32_t) {return false;}
 using std::max;
 using portMUX_TYPE=int;
 constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1;

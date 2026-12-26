@@ -87,7 +87,8 @@ static void draw_weather_content(uint32_t now) {
     }
 
     const WeatherReading& wx = weather_get_reading();
-    weather_render(wx.temp, cfg.weather_use_f, wx.condition_id,
+    const bool use_f = cfg.weather_use_f;
+    weather_render(weather_temperature(wx, use_f), use_f, wx.condition_id,
                    weather_animation_elapsed(weather_animation, wx.condition_id, now), color);
 }
 

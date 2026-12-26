@@ -11,3 +11,4 @@ void config_public(JsonObject output, const AppConfig& config);
 void config_schema(JsonArray output);
 
 bool config_source_changed(const AppConfig& before, const AppConfig& after);
+bool config_weather_changed(const AppConfig& before, const AppConfig& after);

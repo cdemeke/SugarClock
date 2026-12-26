@@ -128,11 +128,13 @@ static WaterWeather choose_water_weather() {
     if (id >= 200 && id < 600) return WATER_RAIN;
     if (id >= 600 && id < 700) return WATER_COLD;
 
-    float cold_threshold = cfg.weather_use_f ? 45.0f : 7.0f;
-    float hot_threshold = cfg.weather_use_f ? 80.0f : 27.0f;
-    if (weather_reading.temp <= cold_threshold) return WATER_COLD;
+    const bool use_f = cfg.weather_use_f;
+    const float temp = weather_temperature(weather_reading, use_f);
+    float cold_threshold = use_f ? 45.0f : 7.0f;
+    float hot_threshold = use_f ? 80.0f : 27.0f;
+    if (temp <= cold_threshold) return WATER_COLD;
     if (id == 771) return WATER_CURRENT; // squall
-    if (id == 800 || weather_reading.temp >= hot_threshold) return WATER_SUN;
+    if (id == 800 || temp >= hot_threshold) return WATER_SUN;
     return WATER_QUIET;
 }
 

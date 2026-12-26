@@ -596,3 +596,24 @@ void http_set_paused(bool paused) {
 bool http_is_paused() {
     return http_paused;
 }
+
+bool http_request_due_within(uint32_t milliseconds) {
+    // Without a usable timestamp Dexcom schedules by the fallback interval.
+    // Leave room for weather even when that interval is shorter than the lookahead.
+    if(fetch_running) return false;
+    const uint32_t window=dexcom_schedule.lastTimestamp ? milliseconds :
+        min(milliseconds,dexcom_fallback_seconds*500U);
+    if(http_dexcom_due_within(window)) return true;
+    uint32_t interval_ms;
+    {
+        ConfigGuard guard;
+        const AppConfig& cfg=config_get();
+        // Dexcom was checked above, and demo readings need no request.
+        // Libre sends nothing before network time arrives.
+        if(http_paused || !cfg.glucose_enabled || cfg.data_source==1 || cfg.data_source==2 ||
+           !config_has_server() || (cfg.data_source==3 && !time_is_network_synced())) return false;
+        interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
+    }
+    const uint32_t elapsed=millis()-last_poll_ms;
+    return !last_poll_ms || elapsed>=interval_ms || interval_ms-elapsed<=min(milliseconds,interval_ms/2);
+}
