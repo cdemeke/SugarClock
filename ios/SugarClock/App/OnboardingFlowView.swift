@@ -613,9 +613,9 @@ struct OnboardingFlowView: View {
                 }
             } else {
                 VStack(spacing: 10) {
+                    let savedNickname = LocalClockCandidate.savedNicknameLookup(for: localCandidates, in: model.clocks)
                     ForEach(localCandidates) { candidate in
-                        let saved = model.clocks.first(where: { $0.id == candidate.identity })
-                        let row = candidate.displayRow(savedNickname: saved?.nickname)
+                        let row = candidate.displayRow(savedNickname: savedNickname(candidate.identity))
                         OnboardingOptionRow(
                             title: row.title,
                             subtitle: row.subtitle,

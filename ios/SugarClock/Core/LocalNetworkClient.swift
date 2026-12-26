@@ -104,6 +104,24 @@ public struct LocalClockCandidate: Identifiable, Equatable, Sendable {
     public var name: String { LocalClockIdentity.name(for: identity) }
     public var displayName: String { deviceName ?? name }
     public var peripheralID: UUID? { LocalClockIdentity.peripheralID(for: identity) }
+
+    /// Resolve nicknames for one set of discovery rows, keeping display formatting per row.
+    static func savedNicknameLookup(for candidates: [LocalClockCandidate], in clocks: [SavedClock]) -> (String) -> String? {
+        // For small lists, direct searches are cheaper than building a hash table.
+        guard candidates.count > 4, clocks.count > 16 else {
+            return { identity in clocks.first { $0.id == identity }?.nickname }
+        }
+
+        var pending = Set(candidates.map(\.identity))
+        var nicknames = [String: String](minimumCapacity: pending.count)
+        // Removing a match preserves the first saved nickname, even if it is empty.
+        for clock in clocks where pending.remove(clock.id) != nil {
+            nicknames[clock.id] = clock.nickname
+            if pending.isEmpty { break }
+        }
+        return { [nicknames] identity in nicknames[identity] }
+    }
+
     public func displayRow(savedNickname: String? = nil) -> (title: String, subtitle: String) {
         let localName = LocalClockIdentity.normalizedDeviceName(savedNickname)
         let title = deviceName ?? localName ?? name

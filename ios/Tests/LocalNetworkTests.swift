@@ -453,6 +453,45 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertEqual((result["networks"] as? [[String: Any]])?.first?["ssid"] as? String, "Home")
     }
 
+    func testDiscoveryNicknameLookupPreservesFirstMatchAndRowDetails() {
+        let candidates = [
+            LocalClockCandidate(host: "a", identity: "ABCDEF000001", firmware: "1"),
+            LocalClockCandidate(host: "b", identity: "abcdef000001", firmware: "2"),
+            LocalClockCandidate(host: "c", identity: "ABCDEF000001", firmware: "3", deviceName: "Kitchen"),
+            LocalClockCandidate(host: "d", identity: "ABCDEF000002", firmware: "4"),
+            LocalClockCandidate(host: "e", identity: "ABCDEF000003", firmware: "5")
+        ]
+        let saved = [
+            SavedClock(id: candidates[3].id, peripheral: UUID(), nickname: ""),
+            SavedClock(id: candidates[0].id, peripheral: UUID(), nickname: " Bedroom "),
+            SavedClock(id: candidates[0].id, peripheral: UUID(), nickname: "Duplicate"),
+            SavedClock(id: candidates[3].id, peripheral: UUID(), nickname: "Later")
+        ]
+        let unrelated = (0..<50).map { SavedClock(id: String($0), peripheral: UUID(), nickname: "Other") }
+        for clocks in [[], saved, unrelated + saved, saved + unrelated] {
+            let nickname = LocalClockCandidate.savedNicknameLookup(for: candidates, in: clocks)
+            for candidate in candidates {
+                let expected = clocks.first { $0.id == candidate.identity }?.nickname
+                XCTAssertEqual(nickname(candidate.identity), expected)
+                let row = candidate.displayRow(savedNickname: nickname(candidate.identity))
+                let original = candidate.displayRow(savedNickname: expected)
+                XCTAssertEqual(row.title, original.title)
+                XCTAssertEqual(row.subtitle, original.subtitle)
+            }
+        }
+    }
+
+    func testDiscoveryNicknameLookupUsesCurrentSavedClocksAcrossUpdates() {
+        var clocks = (0..<100).map { SavedClock(id: String($0), peripheral: UUID(), nickname: "Room \($0)") }
+        let candidates = clocks.prefix(20).map { LocalClockCandidate(host: "host", identity: $0.id, firmware: "1") }
+        for count in [1, 2, 20] {
+            clocks[0].nickname = "Updated \(count)"
+            let rows = Array(candidates.prefix(count))
+            let nickname = LocalClockCandidate.savedNicknameLookup(for: rows, in: clocks)
+            XCTAssertEqual(rows.map { nickname($0.identity) }, clocks.prefix(count).map { Optional($0.nickname) })
+        }
+    }
+
     func testDiscoveryShowsDeviceNameAndSyncsAcrossPhones() async throws {
         XCTAssertNil(LocalClockIdentity.normalizedDeviceName("   \n"))
         XCTAssertEqual(LocalClockIdentity.normalizedDeviceName("  Kitchen Clock  "), "Kitchen Clock")
