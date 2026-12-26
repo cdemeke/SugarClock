@@ -659,18 +659,20 @@ static void handle_test_glucose(AsyncWebServerRequest* request) {
     if(cfg.data_source!=2 && (!wifi_is_connected() || !config_has_server())) {
         request->send(400,"application/json","{\"ok\":false,\"error\":\"Configure WiFi and a data source first\"}");return;
     }
-    unsigned long generation=http_fetch_generation();
-    if(!http_force_fetch()) {request->send(409,"application/json","{\"ok\":false,\"error\":\"Network busy\"}");return;}
+    unsigned long generation;
+    if(!http_force_fetch(&generation)) {request->send(409,"application/json","{\"ok\":false,\"error\":\"Network busy\"}");return;}
     JsonDocument doc;doc["queued"]=true;doc["after_generation"]=generation;
     String output;serializeJson(doc,output);request->send(202,"application/json",output);
 }
 static void handle_test_glucose_result(AsyncWebServerRequest* request) {
-    auto reading=http_get_reading();JsonDocument doc;
-    doc["generation"]=http_fetch_generation();doc["pending"]=http_is_fetching();
-    doc["ok"]=reading.valid && http_get_failure_count()==0;
-    doc["glucose"]=reading.valid ? reading.glucose : 0;doc["trend"]=reading.valid ? TREND_NAMES[reading.trend] : "Unknown";
-    doc["http_code"]=http_get_last_response_code();
-    if(!reading.valid || http_get_failure_count()) doc["error"]="No new valid reading; check provider credentials and network access";
+    const auto result=http_get_test_result();
+    JsonDocument doc;
+    doc["generation"]=result.generation;doc["pending"]=result.pending;
+    doc["ok"]=result.ok;
+    doc["glucose"]=result.glucose;doc["trend"]=TREND_NAMES[result.trend];
+    doc["http_code"]=result.http_code;
+    if(result.start_failed) doc["error"]="Could not start glucose request";
+    else if(!result.ok) doc["error"]="No new valid reading; check provider credentials and network access";
     String output;serializeJson(doc,output);request->send(200,"application/json",output);
 }
 

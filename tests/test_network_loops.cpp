@@ -2,6 +2,7 @@
 #include <cassert>
 #include <algorithm>
 #include "network_schedule.h"
+#include "http_client.h"
 #include "fleet_policy.h"
 using std::max;
 uint32_t now=100000;
@@ -28,6 +29,7 @@ bool http_is_fetching() {return fetch_running;}
 void http_set_paused(bool value) {http_paused=value;}
 bool weatherPaused=false;
 void weather_set_paused(bool value) {weatherPaused=value;}
+HttpTestResult test_result;
 unsigned fetch_generation=0,publications=0;
 void publish_result() {++publications;}
 unsigned long last_poll_ms=0,demo_last_update_ms=0;
@@ -44,7 +46,7 @@ bool ble_network_batch_window() {return pausedWindow && !lease;}
 void fetch_worker(void*) {}
 void fleet_worker(void*) {}
 FleetManualIntent manual_intent;
-int manual_intent_mux=0;
+int manual_intent_mux=0,published_mux=0;
 void portENTER_CRITICAL(int*) {}
 void portEXIT_CRITICAL(int*) {}
 std::atomic<bool> local_request_pending{false},local_request_failed{false};

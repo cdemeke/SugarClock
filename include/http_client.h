@@ -71,8 +71,17 @@ int http_get_delta();
 // Get history buffer (returns count, fills array)
 int http_get_history(GlucoseHistoryEntry* out, int max_count);
 
-// Queue an immediate glucose fetch; true means queued, read status for its result
-bool http_force_fetch();
+// Test Connection has its own completion counter. A local task launch failure
+// completes the test without supplying network evidence to netcheck.
+struct HttpTestResult {
+    unsigned long generation = 0;
+    bool pending = false, ok = false, start_failed = false;
+    int glucose = 0;
+    TrendType trend = TREND_UNKNOWN;
+    int http_code = 0;
+};
+bool http_force_fetch(unsigned long* after_generation = nullptr);
+HttpTestResult http_get_test_result();
 
 // Pause background glucose/Dexcom/custom HTTP traffic during OTA download.
 void http_set_paused(bool paused);

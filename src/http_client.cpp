@@ -47,6 +47,7 @@ struct PublishedHTTP {
  uint32_t wifi_generation=0;
 };
 static PublishedHTTP published;
+static HttpTestResult test_result; // Protected by published_mux, like published.
 static std::atomic<bool> configuration_changed{false};
 static std::atomic<unsigned long> fetch_generation{0};
 unsigned long http_fetch_generation() {return fetch_generation;}
@@ -476,6 +477,16 @@ static void publish_result() {
  published.history_count=history_count;published.history_write=history_write_idx;
  published.ever=ever_received;published.last_success=last_success_ms;
  published.wifi_generation=fetch_wifi_generation;
+ // A test queued behind an earlier worker still has force_requested set.
+ // Only the dispatched test may finish it, including a failed xTaskCreate.
+ if(test_result.pending && !force_requested) {
+     ++test_result.generation;
+     test_result.pending=false;
+     test_result.start_failed=last_response_code==-1000;
+     test_result.ok=current_reading.valid && failure_count==0 && last_response_code==200;
+     test_result.glucose=test_result.ok ? current_reading.glucose : 0;
+     test_result.trend=test_result.ok ? current_reading.trend : TREND_UNKNOWN;
+ }
  portEXIT_CRITICAL(&published_mux);
 }
 static void fetch_worker(void* parameter) {
@@ -530,19 +541,31 @@ void http_configuration_changed() {
  portENTER_CRITICAL(&published_mux);
  configuration_changed=true;
  published={};published.reading.force_mode=-1;
+ force_requested=false;
+ const unsigned long generation=test_result.generation + (test_result.pending ? 1 : 0);
+ test_result={};
+ test_result.generation=generation;
  portEXIT_CRITICAL(&published_mux);
 }
 void http_loop() {
     if(fetch_running) return;
     const bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
-    if(configuration_changed.exchange(false)) {http_init();}
+    if(configuration_changed.exchange(false)) {
+        // The previous loop may have consumed or requeued a request during
+        // the change. Retain only tests accepted for the new configuration.
+        portENTER_CRITICAL(&published_mux);
+        force_requested=test_result.pending;
+        portEXIT_CRITICAL(&published_mux);
+        http_init();
+    }
     else if(complete && config_snapshot().glucose_enabled) {publish_result();++fetch_generation;}
     if(http_paused) return;
     AppConfig cfg=config_snapshot();
     polling_source=cfg.data_source;
     if(!cfg.glucose_enabled) {force_requested=false;return;}
     bool force=force_requested.exchange(false);
+    if(configuration_changed) return;
     if(cfg.data_source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
     if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
@@ -576,9 +599,29 @@ unsigned long http_time_since_last_reading() {
  return !ever ? ULONG_MAX:millis()-last;
 }
 int http_get_delta() {portENTER_CRITICAL(&published_mux);int n=published.delta;portEXIT_CRITICAL(&published_mux);return n;}
-bool http_force_fetch() {
- if(http_paused || !config_snapshot().glucose_enabled) return false;
- force_requested=true;return true;
+bool http_force_fetch(unsigned long* after_generation) {
+ ConfigGuard guard;
+ if(http_paused || !config_get().glucose_enabled) return false;
+ portENTER_CRITICAL(&published_mux);
+ if(after_generation) *after_generation=test_result.generation;
+ if(!test_result.pending) {
+     test_result.ok=test_result.start_failed=false;
+     test_result.glucose=0;
+     test_result.trend=TREND_UNKNOWN;
+     test_result.pending=true;
+     force_requested=true;
+ }
+ portEXIT_CRITICAL(&published_mux);
+ return true;
+}
+HttpTestResult http_get_test_result() {
+ portENTER_CRITICAL(&published_mux);
+ auto result=test_result;
+ // The mobile diagnostics also use these two fields for background traffic.
+ result.pending=result.pending || fetch_running;
+ result.http_code=published.code;
+ portEXIT_CRITICAL(&published_mux);
+ return result;
 }
 int http_get_history(GlucoseHistoryEntry* out,int max_count) {
  if(!out || max_count<=0) return 0;
