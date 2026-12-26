@@ -34,6 +34,7 @@ static scnet::DexcomSchedule dexcom_schedule;
 static uint32_t dexcom_fallback_seconds=60;
 // Set where a fetch fails: last_response_code can be left over from an earlier step.
 static bool dexcom_connection_lost=false;
+static bool dexcom_empty_list=false;
 static bool dexcom_extra_try=false;
 static int polling_source=0;
 static unsigned long last_success_ms = 0;
@@ -211,10 +212,14 @@ static bool dexcom_login() {
 static bool dexcom_fetch_glucose() {
     AppConfig cfg = config_snapshot();
     dexcom_connection_lost = false;
+    // An extra try after an empty list only uses the session that list came
+    // through. Replacing it is left to the scheduled attempts, as before.
+    const bool keep_session = dexcom_extra_try && dexcom_empty_list;
+    dexcom_empty_list = false;
 
     // Check if session needs refresh
     if (strlen(dexcom_session_id) == 0 ||
-        (millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS)) {
+        (!keep_session && millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS)) {
         if (!dexcom_login()) {
             failure_count++;
             return false;
@@ -262,6 +267,8 @@ static bool dexcom_fetch_glucose() {
         JsonArray arr = doc.as<JsonArray>();
         if (arr.size() == 0) {
             Serial.println("[DEXCOM] Empty glucose array");
+            // An error object also has no elements, but does not mean "no recent sample".
+            dexcom_empty_list = doc.is<JsonArray>();
             failure_count++;
             http.end();
             return false;
@@ -311,7 +318,7 @@ static bool dexcom_fetch_glucose() {
     }
 
     // Session expired? Try re-login
-    if (httpCode == 500) {
+    if (httpCode == 500 && !keep_session) {
         Serial.println("[DEXCOM] Session expired, re-authenticating");
         dexcom_session_id[0] = '\0';
     }
@@ -495,7 +502,7 @@ static void fetch_worker(void* parameter) {
   const uint32_t now=millis();
   uint32_t seconds=dexcom_schedule.complete(now,uint32_t(time(nullptr)),
       current_reading.timestamp,ok,dexcom_fallback_seconds,
-      dexcom_extra_try,dexcom_connection_lost,now-started);
+      dexcom_extra_try,dexcom_connection_lost,now-started,dexcom_empty_list);
   if(dexcom_extra_try && !ok) {failure_count=previous_failures;current_reading=previous_reading;}
   Serial.printf("[NET SCHEDULE] Dexcom next=%us result=%s\n",unsigned(seconds),ok ? "reading":"retry");
  } else if(source==3) libre_fetch_glucose();

@@ -130,11 +130,92 @@ int main() {
  fresh(false);
  keeps_backoff([] {expect_auth();expect(LOGIN,200,"\"" DEXCOM_NULL_SESSION "\"");});
 
- // Neither an empty list nor a reply that makes no sense changes the schedule.
- for(const char* body:{"[]","{\"Code\":\"SessionIdNotFound\"}","null","<html>","","[{}]"}) {
+ // Replies that are not a list of readings keep it too, even with no elements.
+ for(const char* body:{"{}","{\"Code\":\"SessionIdNotFound\"}","null","<html>","","[{}]"}) {
   fresh();expect(READ,200,reading(epoch-20));poll();
   keeps_backoff([body] {expect(READ,200,body);});
  }
+ // So does an empty list if no reading, or no network time, came before it.
+ fresh();keeps_backoff([] {expect(READ,200,"[]");});
+ fresh();const uint32_t set=epoch;epoch=0;expect(READ,200,reading(set-20));poll();
+ keeps_backoff([] {expect(READ,200,"[]");});epoch=set;
+
+ // Sensor gap: the reading list is empty. Look again two minutes after each
+ // attempt, so a new reading is found long before the next scheduled one.
+ fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);
+ uint64_t gap=clock_ms;unsigned tries=0;
+ expect(READ,200,"[]",0);poll();
+ while(clock_ms-gap<3600000) {
+  const uint64_t before=clock_ms;const int counted=failure_count;
+  dexcom_session_time_ms=millis();
+  expect(READ,200,"[]",0);next();++tries;
+  assert(clock_ms-before<=120000 && clock_ms-before>=60000);
+  // The schedule's own attempts count when they always did; the extra ones never.
+  const uint64_t since=clock_ms-gap;
+  const bool scheduled=since==60000 || (since>=180000 && (since-180000)%300000==0);
+  assert(dexcom_extra_try==!scheduled && failure_count==counted+scheduled);
+  assert(http_get_failure_count()==failure_count && http_get_reading().glucose==60);
+ }
+ assert(tries==36); // At most one request every 100 s.
+ // The new reading ends the gap at once.
+ while(!dexcom_schedule.extraPlanned) {expect(READ,200,"[]",0);next();}
+ expect(READ,200,reading(epoch+120-5),0);
+ assert(next()==310 && dexcom_extra_try && http_get_failure_count()==0 && http_time_since_last_reading()==5000);
+
+ // A connected phone is not interrupted by them, and they resume when it leaves.
+ for(bool connected:{false,true}) {
+  fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);phone=connected;
+  gap=clock_ms;tries=0;
+  while(clock_ms-gap<3600000) {
+   if(replies.empty()) expect(READ,200,"[]",0);
+   dexcom_session_time_ms=millis();
+   http_loop();if(replies.empty()) {finish();++tries;}
+   advance(1);
+  }
+  replies.clear();
+  assert(tries==(connected ? 14:36));
+ }
+ phone=false;advance(130);expect(READ,200,"[]",0);http_loop();finish();
+
+ // They never log in. Once an hour has passed they keep using the session, and
+ // the next scheduled attempt logs in as it always has.
+ fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);
+ expect(READ,200,"[]",0);poll();for(int i=0;i<2;++i) {expect(READ,200,"[]",0);next();}
+ assert(dexcom_schedule.extraPlanned);dexcom_session_time_ms=millis()-3500000;
+ expect(READ,200,"[]",0);next();assert(dexcom_extra_try && dexcom_schedule.extraPlanned);
+ expect(READ,200,"[]",0);next();assert(dexcom_extra_try);
+ expect_login();expect(READ,200,"[]",0);next();assert(!dexcom_extra_try && dexcom_schedule.extraPlanned);
+ // If that session has ended, finding that out is left to the schedule as well.
+ expect(READ,500,"{}",0);next();assert(dexcom_extra_try && dexcom_session_id[0] && !dexcom_schedule.extraPlanned);
+ expect(READ,500,"{}",0);next();assert(!dexcom_extra_try && !dexcom_session_id[0]);
+ expect_login();expect(READ,200,"[]",0);next();assert(!dexcom_extra_try && !dexcom_schedule.extraPlanned);
+
+ // Extra tries for a lost connection still log in when that is due.
+ fresh();for(int i=0;i<2;++i) {expect(READ,-1,"",0);i ? next():poll();}
+ dexcom_session_time_ms=millis()-3600000;expect(AUTH,-1,"",0);next();assert(dexcom_extra_try);
+
+ // Any error during the gap leaves the reading, the count and the schedule alone.
+ // It also ends these tries until the next success, except a lost connection,
+ // which only pauses them until Dexcom answers again.
+ for(const char* body:{"<html>","[{\"Value\":0}]","{}","[{\"WT\":"}) for(int code:{200,429,500,503,-11,-1}) {
+  fresh();const uint32_t good=epoch-20;expect(READ,200,reading(good),0);poll();
+  advance(600);gap=clock_ms;expect(READ,200,"[]",0);poll();
+  for(int i=0;i<2;++i) {expect(READ,200,"[]",0);next();}
+  expect(READ,code,body,0);next();
+  assert(clock_ms-gap==300000 && dexcom_extra_try && !dexcom_schedule.extraPlanned);
+  const GlucoseReading kept=http_get_reading();
+  assert(kept.valid && kept.glucose==60 && kept.timestamp==good && http_get_failure_count()==3);
+  expect(READ,200,"[]",0);next();
+  assert(clock_ms-gap==480000 && !dexcom_extra_try && http_get_failure_count()==4);
+  assert(dexcom_schedule.extraPlanned==(code==-1));
+ }
+ // A new account, or a fetch that was asked for, starts from a clean state.
+ fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);
+ for(int i=0;i<3;++i) {expect(READ,200,"[]",0);i ? next():poll();}
+ assert(dexcom_schedule.extraPlanned);const int asked=failure_count;advance(120);
+ expect(READ,200,"[]",0);poll();assert(!dexcom_extra_try && failure_count==asked+1);
+ http_configuration_changed();expect_login();expect(READ,200,"[]",0);http_loop();finish();
+ assert(!dexcom_extra_try && !dexcom_schedule.extraPlanned && failure_count==1);
 
  // A failure before the request must not reuse the previous attempt's code.
  fresh();expect(READ,-1);assert(next()==60 && last_response_code==-1);

@@ -6,7 +6,7 @@
 struct Window {uint32_t from=0,to=0;bool has(uint32_t t) const {return t>=from && t<to;}};
 struct World {
  uint32_t start=0;            // millis() at the first failure
- std::vector<bool> lost;      // by half minute: no connection, or any other failure
+ std::vector<char> why;       // by half minute: Lost connection, Empty list or Other failure
  uint32_t hold=0;             // seconds each attempt takes
  std::vector<uint32_t> forced;// seconds at which the owner asks for a fetch
  Window offline,phone;        // seconds without Wi-Fi, and with a phone connected
@@ -16,16 +16,16 @@ static std::vector<uint32_t> counted_at(const World& w,scnet::DexcomSchedule s,b
  std::vector<uint32_t> times;uint32_t t=0,answered=0;bool extra=false;
  while(times.size()<10) {
   // The cause of a failure depends on when it happens, not on earlier tries.
-  const bool lost=w.lost[t/30%w.lost.size()];
+  const char why=w.why[t/30%w.why.size()];
   if(!times.empty()) t+=w.hold;
-  s.complete(w.start+t*1000,0,0,false,60,extra,lost,w.hold*1000);
+  s.complete(w.start+t*1000,2000000600+t,0,false,60,extra,why=='L',w.hold*1000,why=='E');
   if(!extra) times.push_back(t);
-  else if(!lost) assert(++answered==1); // Dexcom sees at most one more request.
-  if(!lost) assert(!s.extraPlanned);
+  else if(why=='O') assert(++answered==1); // At most one more request that ends in an error.
+  if(why=='O') assert(!s.extraPlanned);
   const uint32_t now=w.start+t*1000;
   uint32_t next=scnet::due(now,s.deadline) ? t:t+(s.deadline-now)/1000;extra=false;
   if(extras && s.extraPlanned) {
-   uint32_t at=t+60;
+   uint32_t at=t+(s.extraAt-now)/1000;
    for(int j=0;j<2;++j) for(const Window& window:{w.offline,w.phone}) if(window.has(at)) at=window.to;
    if(at<next && s.extra_ready(w.start+at*1000)) {next=at;extra=true;}
   }
@@ -103,6 +103,45 @@ int main() {
   assert(s.complete(2100000,epoch,0,false,60,false,true)==60);
   s.complete(2160000,epoch,0,false,60,false,true);assert(s.extraPlanned);
  }
+ // Sensor gap: an empty list is followed by an extra try two minutes later, twice
+ // per five minutes at most, until four hours after the last sample.
+ for(uint32_t start:{0U,UINT32_MAX-1000000}) {
+  s={};s.complete(start,epoch,epoch-20,true,60);
+  uint32_t t=600,last=0;unsigned extras=0;bool extra=false;
+  std::vector<uint32_t> scheduled;
+  while(t<20000) {
+   s.complete(start+t*1000,epoch+t,0,false,60,extra,false,0,true);
+   if(extra) {++extras;last=t;} else scheduled.push_back(t);
+   assert(!s.extraPlanned || s.extraAt==start+(t+120)*1000);
+   extra=s.extraPlanned;t+=((extra ? s.extraAt:s.deadline)-(start+t*1000))/1000;
+   assert(s.ready(start+t*1000) && s.extra_ready(start+t*1000)==extra);
+  }
+  // Scheduled attempts stay where they were: 60, 120, then every 300 s.
+  assert(scheduled[1]==660 && scheduled[2]==780);
+  for(size_t i=3;i<scheduled.size();++i) assert(scheduled[i]-scheduled[i-1]==300);
+  assert(last+20<=14400 && last+20>14400-300 && extras<=2*(last-780)/300+2 && extras>=2*(last-780)/300);
+ }
+ // It needs a last sample, and a clock that agrees with it.
+ for(uint32_t now:{0U,1000U,epoch-20,epoch-21,epoch+14261,UINT32_MAX}) {
+  s={};s.complete(0,epoch,epoch-20,true,60);
+  for(int i=0;i<4;++i) {s.complete(600000,now,0,false,60,false,false,0,true);assert(!s.extraPlanned);}
+ }
+ for(uint32_t now:{1000U,epoch}) {
+  s={};for(int i=0;i<4;++i) {s.complete(600000,now,0,false,60,false,false,0,true);assert(!s.extraPlanned);}
+ }
+ // A lost connection pauses these tries until the next empty list. Any other
+ // error, or an attempt that stalls, ends them until the next success.
+ for(int kind=0;kind<3;++kind) {
+  s={};s.complete(0,epoch,epoch-20,true,60);
+  for(int i=0;i<3;++i) s.complete(600000,epoch+600,0,false,60,false,false,0,true);
+  assert(s.extraPlanned && s.extraAt==720000 && s.deadline==900000);
+  s.complete(720000,epoch+720,0,false,60,true,kind==0,kind==2 ? 30001:0,kind==2);
+  assert(!s.extraPlanned && s.deadline==900000 && s.failures==3);
+  s.complete(900000,epoch+900,0,false,60,false,false,0,true);assert(s.extraPlanned==(kind==0));
+  s.complete(1200000,epoch+1200,epoch+1190,true,60);
+  for(int i=0;i<3;++i) s.complete(1800000,epoch+1800,0,false,60,false,false,0,true);
+  assert(s.extraPlanned);
+ }
  // An extra try planned before weeks without Wi-Fi is no longer due.
  assert(!s.extra_ready(s.deadline) && !s.extra_ready(s.deadline+3000000000U));
  // The rule that protects alarms: whatever the mix of failures, forced fetches,
@@ -113,7 +152,8 @@ int main() {
   World w;w.start=run%3 ? uint32_t(random()):UINT32_MAX-random()%3000000;
   w.hold=random()%(run%2 ? 31:151);
   const unsigned mostly=random()%12;
-  for(int i=0;i<400;++i) w.lost.push_back(random()%12>=mostly);
+  const char* usual=run%3 ? "LLLO":run%2 ? "EEEL":"EEEO";
+  for(int i=0;i<400;++i) w.why.push_back(random()%12>=mostly ? usual[0]:usual[random()%4]);
   // With no hold: a fetch forced during an extra try would have to wait for it.
   if(random()%4==0) {w.hold=0;for(int i=1+random()%4;i>0;--i) w.forced.push_back(random()%2400);}
   const bool offline=random()%2;
@@ -125,6 +165,7 @@ int main() {
    for(int i=random()%6;i>0;--i,t+=60000) s.complete(t,0,0,false,60,false,random()%2);
    s.complete(w.start-1000,epoch,epoch-20,true,60);
   }
+  if(random()%4) s.lastTimestamp=epoch;
   const auto with=counted_at(w,s,true),without=counted_at(w,s,false);
   if(w.hold<=30) assert(with==without);
   else for(size_t n=0;n<10;++n) assert(with[n]>=without[n] && (offline || with[n]-without[n]<=w.hold-30));
