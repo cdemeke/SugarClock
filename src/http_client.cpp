@@ -10,6 +10,7 @@
 #include <time.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <StreamString.h>
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <atomic>
@@ -17,11 +18,12 @@
 
 // Dexcom Share constants
 #define DEXCOM_APP_ID "d89443d2-327c-4a6f-89e5-496bbb0317db"
-#define DEXCOM_US_BASE "https://share2.dexcom.com/ShareWebServices/Services"
-#define DEXCOM_OUS_BASE "https://shareous1.dexcom.com/ShareWebServices/Services"
-#define DEXCOM_AUTH_PATH "/General/AuthenticatePublisherAccount"
-#define DEXCOM_LOGIN_PATH "/General/LoginPublisherAccountById"
-#define DEXCOM_GLUCOSE_PATH "/Publisher/ReadPublisherLatestGlucoseValues"
+#define DEXCOM_US_HOST "share2.dexcom.com"
+#define DEXCOM_OUS_HOST "shareous1.dexcom.com"
+#define DEXCOM_BASE_PATH "/ShareWebServices/Services"
+#define DEXCOM_AUTH_PATH DEXCOM_BASE_PATH "/General/AuthenticatePublisherAccount"
+#define DEXCOM_LOGIN_PATH DEXCOM_BASE_PATH "/General/LoginPublisherAccountById"
+#define DEXCOM_GLUCOSE_PATH DEXCOM_BASE_PATH "/Publisher/ReadPublisherLatestGlucoseValues"
 #define DEXCOM_NULL_SESSION "00000000-0000-0000-0000-000000000000"
 #define DEXCOM_SESSION_LIFETIME_MS (3600000UL) // re-auth every hour
 
@@ -108,34 +110,65 @@ static void record_reading(int glucose, unsigned long reading_timestamp) {
     Serial.printf("[HTTP] Delta: %+d (prev: %d, now: %d)\n", current_delta, prev_glucose - current_delta, glucose);
 }
 
-// Helper: POST JSON to Dexcom endpoint, return response string
-static String dexcom_post(const char* url, const String& body, int& httpCode) {
-    if(!config_snapshot().glucose_enabled) {httpCode=0;return "";}
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setTimeout(15);
+// Drain HTTP 500 bodies for keep-alive without storing error pages on the heap.
+class DexcomResponse : public StreamString {
+public:
+    bool discard = false;
+    size_t write(uint8_t byte) override {
+        return discard ? 1 : StreamString::write(byte);
+    }
+    size_t write(const uint8_t* bytes, size_t size) override {
+        return discard ? size : StreamString::write(bytes, size);
+    }
+};
 
+// One host and one socket per fetch. HTTPClient must be destroyed before
+// the secure client it references, including on early returns.
+class DexcomConnection {
+    WiFiClientSecure client;
     HTTPClient http;
-    if (!http.begin(client, url)) {
-        httpCode = -1;
-        return "";
+    const char* host;
+
+public:
+    explicit DexcomConnection(bool us) : host(us ? DEXCOM_US_HOST : DEXCOM_OUS_HOST) {
+        client.setInsecure();
+        http.setReuse(true);
     }
 
-    http.setTimeout(15000);
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("Accept", "application/json");
+    int post(const char* path, const String& body, DexcomResponse& response) {
+        const bool login = body.length() != 0;
+        for (int attempt = 0; ; ++attempt) {
+            if (!config_snapshot().glucose_enabled) return 0;
+            response.clear();
+            client.setTimeout(login ? 15 : 10);
+            if (!http.begin(client, host, 443, path, true)) return -1;
 
-    httpCode = http.POST(body);
-    String response = http.getString();
-    http.end();
-    return response;
-}
+            http.setTimeout(15000);
+            http.addHeader("Accept", "application/json");
+            if (login) http.addHeader("Content-Type", "application/json");
+
+            const bool reused = http.connected();
+            int code = http.POST(body);
+            // Drain even an expired-session response before reusing the socket.
+            // Unlike getString(), writeToStream reports truncated responses.
+            if ((code == HTTP_CODE_OK || (!login && code == 500)) && http.getSize() != 0) {
+                response.discard = code != HTTP_CODE_OK;
+                const int result = http.writeToStream(&response);
+                if (result < 0) {
+                    if (code == HTTP_CODE_OK) code = result;
+                    else client.stop(); // Preserve the 500 and re-login on a fresh socket.
+                }
+            }
+            // ESP32 end() clears request headers but keeps an eligible socket.
+            http.end();
+            if (code > 0 || !reused || attempt != 0) return code;
+            client.stop(); // Retry only a failed keep-alive, once, on fresh TLS.
+        }
+    }
+};
 
 // Dexcom Share: two-step authenticate and get session ID
-static bool dexcom_login() {
-    AppConfig cfg = config_snapshot();
-    const char* base = cfg.dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
-
+static bool dexcom_login(DexcomConnection& connection, const AppConfig& cfg) {
     // Step 1: AuthenticatePublisherAccount (get account ID)
     JsonDocument authDoc;
     authDoc["accountName"] = cfg.dexcom_username;
@@ -146,11 +179,8 @@ static bool dexcom_login() {
 
     Serial.printf("[DEXCOM] Authenticating (%s)...\n", cfg.dexcom_us ? "US" : "OUS");
 
-    char auth_url[256];
-    snprintf(auth_url, sizeof(auth_url), "%s%s", base, DEXCOM_AUTH_PATH);
-
-    int authCode;
-    String authResp = dexcom_post(auth_url, authBody, authCode);
+    DexcomResponse authResp;
+    int authCode = connection.post(DEXCOM_AUTH_PATH, authBody, authResp);
     last_response_code = authCode;
 
     Serial.printf("[DEXCOM] Auth step 1: HTTP %d\n", authCode);
@@ -173,11 +203,8 @@ static bool dexcom_login() {
     String loginBody;
     serializeJson(loginDoc, loginBody);
 
-    char login_url[256];
-    snprintf(login_url, sizeof(login_url), "%s%s", base, DEXCOM_LOGIN_PATH);
-
-    int loginCode;
-    String loginResp = dexcom_post(login_url, loginBody, loginCode);
+    DexcomResponse loginResp;
+    int loginCode = connection.post(DEXCOM_LOGIN_PATH, loginBody, loginResp);
     last_response_code = loginCode;
 
     Serial.printf("[DEXCOM] Auth step 2: HTTP %d\n", loginCode);
@@ -203,53 +230,45 @@ static bool dexcom_login() {
     return false;
 }
 
+static bool dexcom_request_readings(DexcomResponse& payload) {
+    const AppConfig cfg = config_snapshot();
+    if (!cfg.glucose_enabled) return false;
+    DexcomConnection connection(cfg.dexcom_us);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!dexcom_session_id[0] ||
+            millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS) {
+            if (!dexcom_login(connection, cfg)) return false;
+        }
+
+        char path[256];
+        snprintf(path, sizeof(path), DEXCOM_GLUCOSE_PATH "?sessionId=%s&minutes=10&maxCount=1",
+                 dexcom_session_id);
+        // Dexcom requires an empty POST even for reads.
+        last_response_code = connection.post(path, "", payload);
+        if (last_response_code == HTTP_CODE_OK) return true;
+        if (last_response_code != 500) break;
+
+        // Allow one immediate re-login. A second 500 also invalidates the ID
+        // so the next scheduled fetch starts cleanly.
+        dexcom_session_id[0] = '\0';
+        Serial.println("[DEXCOM] Session expired");
+    }
+    Serial.printf("[DEXCOM] Fetch failed: HTTP %d\n", last_response_code);
+    return false;
+}
+
 // Dexcom Share: fetch latest glucose reading
 static bool dexcom_fetch_glucose() {
-    AppConfig cfg = config_snapshot();
-
-    // Check if session needs refresh
-    if (strlen(dexcom_session_id) == 0 ||
-        (millis() - dexcom_session_time_ms > DEXCOM_SESSION_LIFETIME_MS)) {
-        if (!dexcom_login()) {
-            failure_count++;
-            return false;
-        }
-    }
-
-    const char* base = cfg.dexcom_us ? DEXCOM_US_BASE : DEXCOM_OUS_BASE;
-    char url[384];
-    snprintf(url, sizeof(url), "%s%s?sessionId=%s&minutes=10&maxCount=1",
-             base, DEXCOM_GLUCOSE_PATH, dexcom_session_id);
-
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setTimeout(10);
-
-    HTTPClient http;
-    if (!http.begin(client, url)) {
-        Serial.println("[DEXCOM] Fetch: failed to begin");
-        failure_count++;
-        return false;
-    }
-
-    http.setTimeout(15000);
-    http.addHeader("Accept", "application/json");
-
-    if(!config_snapshot().glucose_enabled) {http.end();return false;}
-    int httpCode = http.POST(""); // Dexcom requires POST even for reads
-    last_response_code = httpCode;
-
-    if (httpCode == HTTP_CODE_OK) {
-        String payload = http.getString();
-
+    DexcomResponse payload;
+    if (dexcom_request_readings(payload)) {
         // Parse JSON array response
         JsonDocument doc;
-        DeserializationError err = deserializeJson(doc, payload);
+        DeserializationError err = deserializeJson(doc, payload.c_str(), payload.length());
 
         if (err) {
             Serial.printf("[DEXCOM] JSON parse error: %s\n", err.c_str());
             failure_count++;
-            http.end();
             return false;
         }
 
@@ -258,7 +277,6 @@ static bool dexcom_fetch_glucose() {
         if (arr.size() == 0) {
             Serial.println("[DEXCOM] Empty glucose array");
             failure_count++;
-            http.end();
             return false;
         }
 
@@ -301,19 +319,10 @@ static bool dexcom_fetch_glucose() {
             failure_count++;
         }
 
-        http.end();
         return current_reading.valid;
     }
 
-    // Session expired? Try re-login
-    if (httpCode == 500) {
-        Serial.println("[DEXCOM] Session expired, re-authenticating");
-        dexcom_session_id[0] = '\0';
-    }
-
-    Serial.printf("[DEXCOM] Fetch failed: HTTP %d\n", httpCode);
     failure_count++;
-    http.end();
     return false;
 }
 
