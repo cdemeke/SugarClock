@@ -127,9 +127,12 @@
             el.style.color = val === 0 ? 'var(--red)' : val === 1 ? 'var(--green)' : '';
         }
 
+        let refreshing=false;
         async function refresh(){
-            if(document.hidden)return;
-            try{const r=await fetch('/api/debug');const d=await r.json();
+            if(document.hidden||refreshing)return;
+            refreshing=true;
+            const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4500);
+            try{const r=await fetch('/api/debug',{signal:controller.signal});const d=await r.json();
             I18n.text(document.getElementById('http-code'), d.last_http_code ?? '--', false);I18n.text(document.getElementById('fail-count'), d.failure_count ?? 0, false);
             I18n.text(document.getElementById('ever-received'), d.ever_received ? 'Yes' : 'No');
             const age=d.data_age_ms;I18n.text(document.getElementById('data-age'), !Number.isFinite(age)||age<0 ? 'Never' : (age/1000).toFixed(1)+'s', !Number.isFinite(age)||age<0);
@@ -148,6 +151,7 @@
             updateBtn('btn-right', d.btn_right_raw);
             I18n.text(document.getElementById('user-mode'), d.user_mode || '--', false);
             }catch(e){}
+            finally{clearTimeout(timeout);refreshing=false;}
         }
 
         refresh(); setInterval(refresh, 1500);
