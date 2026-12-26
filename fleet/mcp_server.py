@@ -455,12 +455,14 @@ def _handle_list_releases(client: FleetClient, args: dict[str, Any]) -> dict[str
     if channel is not None and channel not in {"preview", "stable"}:
         raise FleetClientError("'channel' must be 'preview' or 'stable'")
     limit = _optional_int(args, "limit", default=30, minimum=1, maximum=100)
-    releases = client.list_releases().get("releases", [])
+    data = client.list_releases(view_limit=limit, channel=channel)
+    # Older servers ignore both parameters and return the full history.
+    releases = data.get("releases", [])
     if channel:
         releases = [item for item in releases if item.get("channel") == channel]
     return {
         "observed_at": _utc_now_iso(),
-        "total_matching": len(releases),
+        "total_matching": data.get("total_matching", len(releases)),
         "releases": releases[:limit],
     }
 

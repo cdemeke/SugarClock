@@ -341,12 +341,36 @@ def queue_command(device_id):
 @admin_required
 @scope_required("read")
 def api_releases():
-    rows = (
-        get_db()
-        .execute("SELECT * FROM releases ORDER BY published_at DESC, channel")
-        .fetchall()
-    )
+    args = request.args
+    channel = args.get("channel")
+    if channel not in (None, "preview", "stable") or len(args.getlist("channel")) > 1:
+        raise ApiError("invalid_channel", "channel must be preview or stable")
+    where = " WHERE channel = :channel" if channel else ""
+    order = " ORDER BY published_at DESC, channel, id"
+    connection = get_db()
+    metadata = {}
+    if "view_limit" in args:
+        limit = args.get("view_limit", type=int)
+        if (
+            limit is None or not 1 <= limit <= 100
+            or not args["view_limit"].isdecimal() or len(args.getlist("view_limit")) > 1
+        ):
+            raise ApiError("invalid_limit", "view_limit must be between 1 and 100")
+        # A scalar count keeps the page and total on the same SQLite snapshot.
+        rows = connection.execute(
+            f"SELECT *, (SELECT COUNT(*) FROM releases{where}) AS total_matching "
+            f"FROM releases{where}{order} LIMIT :limit",
+            {"channel": channel, "limit": limit},
+        ).fetchall()
+        metadata["total_matching"] = rows[0]["total_matching"] if rows else 0
+    else:
+        rows = connection.execute(
+            f"SELECT * FROM releases{where}{order}", {"channel": channel}
+        ).fetchall()
+        if channel:
+            metadata["total_matching"] = len(rows)
     return {
+        **metadata,
         "releases": [
             {
                 "id": row["id"],
