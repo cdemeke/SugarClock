@@ -14,6 +14,7 @@
 #define NTP_PROBE_HOST     "pool.ntp.org"
 #define NTP_PORT           123
 #define NTP_TIMEOUT_MS     3000
+#define NTP_POLL_MS        20
 #define TLS_TIMEOUT_MS     6000
 // Delay after a fresh connection before probing, so DHCP and the DNS server
 // handed out by the network have settled.
@@ -46,6 +47,17 @@ static char data_host[96] = "";
 static std::atomic<bool> configuration_changed{false};
 static unsigned long observed_fetch_generation = 0;
 static bool provider_response_ok = false;
+
+// Only the main loop owns the probe. A non-null closer means a reply is
+// pending; Wi-Fi and settings callbacks only signal configuration_changed.
+static void (*close_ntp)() = nullptr;
+
+static void cancel_ntp() {
+    if (close_ntp) {
+        close_ntp();
+        close_ntp = nullptr;
+    }
+}
 
 // Pull the bare hostname out of the configured data source.
 static void resolve_data_host() {
@@ -122,39 +134,60 @@ static bool probe_data() {
     return ok;
 }
 
-static bool probe_ntp() {
+static bool send_ntp(WiFiUDP& udp) {
     IPAddress addr;
     if (!WiFi.hostByName(NTP_PROBE_HOST, addr)) {
         Serial.println("[NETCHK] NTP host did not resolve");
         return false;
     }
 
-    WiFiUDP udp;
-    if (!udp.begin(0)) return false;
-
-    uint8_t packet[48];
-    memset(packet, 0, sizeof(packet));
+    uint8_t packet[48] = {};
     packet[0] = 0b00100011; // LI = 0, VN = 4, Mode = 3 (client)
 
-    udp.beginPacket(addr, NTP_PORT);
-    udp.write(packet, sizeof(packet));
-    udp.endPacket();
-
-    unsigned long start = millis();
-    while (millis() - start < NTP_TIMEOUT_MS) {
-        if (udp.parsePacket() >= 48) {
-            udp.stop();
-            Serial.println("[NETCHK] NTP ok");
-            return true;
-        }
-        delay(20);
+    if (!udp.begin(0) || !udp.beginPacket(addr, NTP_PORT) ||
+        udp.write(packet, sizeof(packet)) != sizeof(packet) || !udp.endPacket()) {
+        udp.stop();
+        Serial.println("[NETCHK] NTP send failed");
+        return false;
     }
-    udp.stop();
-    Serial.println("[NETCHK] NTP FAILED (UDP 123 likely blocked)");
-    return false;
+    return true;
+}
+
+// A miss is provisional while the socket is open. Check the original deadline
+// first even if HTTP, BLE or OTA gated the main loop for the entire interval.
+static bool probe_ntp() {
+    static WiFiUDP udp;
+    static uint32_t started_ms, last_poll_ms;
+    if (!close_ntp) {
+        if (!send_ntp(udp)) return false;
+        close_ntp = [] { udp.stop(); };
+        started_ms = last_poll_ms = millis();
+    } else {
+        const uint32_t now = millis();
+        if (now - started_ms >= NTP_TIMEOUT_MS) {
+            cancel_ntp();
+            Serial.println("[NETCHK] NTP FAILED (UDP 123 likely blocked)");
+            return false;
+        }
+        if (now - last_poll_ms < NTP_POLL_MS) return false;
+        last_poll_ms = now;
+    }
+
+    const int size = udp.parsePacket();
+    if (size < 48) {
+#ifdef ARDUINO_ARCH_ESP32
+        // ESP32 WiFiUDP retains unread datagrams and won't parse the next one.
+        if (size > 0) udp.flush();
+#endif
+        return false;
+    }
+    cancel_ntp();
+    Serial.println("[NETCHK] NTP ok");
+    return true;
 }
 
 void netcheck_init() {
+    cancel_ntp();
     step = STEP_IDLE;
     res_dns = res_data = res_ntp = NC_UNKNOWN;
     run_dns = run_data = NC_UNKNOWN;
@@ -169,6 +202,7 @@ void netcheck_init() {
 void netcheck_configuration_changed() { configuration_changed = true; }
 
 void netcheck_request() {
+    cancel_ntp();
     if (!wifi_is_connected()) return;
     resolve_data_host();
     res_dns = res_data = res_ntp = NC_UNKNOWN;
@@ -186,6 +220,7 @@ void netcheck_loop() {
     // while network workers gate this loop. A response from the previous source
     // or connection cannot establish reachability for the replacement.
     if (configuration_changed.exchange(false)) {
+        cancel_ntp();
         observed_fetch_generation = http_fetch_generation();
         provider_response_ok = false;
         res_dns = res_data = res_ntp = NC_UNKNOWN;
@@ -204,6 +239,7 @@ void netcheck_loop() {
         return;
     }
     if (!connected) {
+        cancel_ntp();
         was_connected = false;
         if (step != STEP_IDLE) step = STEP_IDLE;
         return;
@@ -238,12 +274,13 @@ void netcheck_loop() {
             if (active && (step == STEP_DATA || step == STEP_NTP)) {
                 if (res_dns == NC_UNKNOWN) step = STEP_DNS;
                 else if (res_data == NC_UNKNOWN) step = STEP_DATA;
+                if (step != STEP_NTP) cancel_ntp();
             }
             summary[0] = '\0';
         }
     }
     if (step == STEP_DONE || step == STEP_IDLE) {
-        if (last_run_ms != 0 && millis() - last_run_ms > RERUN_INTERVAL_MS) {
+        if (step == STEP_DONE && millis() - last_run_ms > RERUN_INTERVAL_MS) {
             netcheck_request();
         }
         return;
@@ -255,8 +292,8 @@ void netcheck_loop() {
         return;
     }
 
-    // One probe per pass: each blocks for a few seconds and the watchdog is 30s,
-    // so they must not be chained inside a single loop iteration.
+    // DNS (including NTP host lookup) and TLS can still block. Run at most
+    // one stage per pass and yield between UDP receive attempts.
     switch (step) {
         case STEP_DNS:
             res_dns = run_dns = probe_dns() ? NC_OK : NC_FAIL;
@@ -273,10 +310,13 @@ void netcheck_loop() {
             }
             step = STEP_NTP;
             break;
-        case STEP_NTP:
-            res_ntp = probe_ntp() ? NC_OK : NC_FAIL;
+        case STEP_NTP: {
+            const bool ok = probe_ntp();
+            if (close_ntp) return;
+            res_ntp = ok ? NC_OK : NC_FAIL;
             step = STEP_DONE;
             break;
+        }
         default:
             break;
     }
