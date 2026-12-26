@@ -132,6 +132,71 @@ class RolloutTests(unittest.TestCase):
         self.assertIsNotNone(self.check(dormant).json["update_offer"])
         self.assertIsNone(self.check(legacy, capable=False).json["update_offer"])
 
+    def test_stable_prefilter_preserves_activity_boundary_rank_and_targets(self):
+        now = now_epoch()
+        cutoff = now - 30 * 86400
+        release = self.release()
+        eligible = [self.clock() for _ in range(3)]
+        filtered_by_sql = {
+            self.clock(): ("last_checkin_at", cutoff - 1),
+            self.clock(): ("last_checkin_at", None),
+            self.clock(): ("blocked_at", 0),
+            self.clock(): ("retired_at", 0),
+            self.clock(): ("hardware", "other"),
+        }
+        filtered_by_python = {
+            self.clock(): ("capabilities_json", '["fleet_rollout_v10"]'),
+            self.clock(): ("firmware_version", "0.9.9"),
+            self.clock(): ("firmware_version", "1.1.0"),
+            self.clock(): ("firmware_version", "1.2.0"),
+        }
+        with self.app.app_context():
+            db = get_db()
+            db.execute("UPDATE releases SET minimum_ota_version='1.0.0'")
+            db.execute(
+                "UPDATE devices SET last_checkin_at=? WHERE installation_id=?",
+                (cutoff, eligible[0]),
+            )
+            excluded = {**filtered_by_sql, **filtered_by_python}
+            for installation, (column, value) in excluded.items():
+                db.execute(
+                    f"UPDATE devices SET {column}=? WHERE installation_id=?",
+                    (value, installation),
+                )
+            db.commit()
+            with patch.object(rollouts, "now_epoch", return_value=now), patch.object(
+                rollouts, "compatible", wraps=rollouts.compatible
+            ) as checked:
+                created = self.create(release, percentage=50).json["rollout"]
+            self.assertCountEqual(
+                [call.args[0]["installation_id"] for call in checked.call_args_list],
+                eligible + list(filtered_by_python),
+            )
+            ranked = db.execute(
+                "SELECT installation_id FROM rollout_cohort WHERE rollout_id=? ORDER BY rank",
+                (created["id"],),
+            )
+            expected = sorted(
+                eligible, key=lambda i: hashlib.sha256(f"{created['id']}:{i}".encode()).digest()
+            )
+            self.assertEqual([row[0] for row in ranked], expected)
+            self.assertCountEqual(
+                [t["installation_id"] for t in created["targets"]], expected[:2]
+            )
+
+    def test_stable_invalid_active_version_still_rolls_back(self):
+        release = self.release()
+        self.clock()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("UPDATE devices SET firmware_version='invalid'")
+            db.commit()
+            with self.assertRaises(ValueError):
+                rollouts.create(db, {"release_id": release, "kind": "stable"}, "admin")
+            self.assertFalse(db.in_transaction)
+            for table in ("rollouts", "rollout_cohort", "rollout_targets", "audit_events"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
     def test_candidate_only_checks_requested_clocks_without_stable_age_filter(self):
         recent = self.clock()
         dormant = self.clock(age=31 * 86400)

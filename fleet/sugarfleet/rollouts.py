@@ -223,7 +223,14 @@ def create(connection, value, administrator):
             ids = value.get("installation_ids")
             devices = _candidate_devices(connection, ids)
         else:
-            devices = connection.execute("SELECT * FROM devices")
+            # Use devices_activity to narrow the scan before Python checks eligibility.
+            devices = connection.execute(
+                "SELECT installation_id, retired_at, blocked_at, capabilities_json, "
+                "hardware, firmware_version, last_checkin_at FROM devices "
+                "WHERE last_checkin_at >= ? AND blocked_at IS NULL "
+                "AND retired_at IS NULL AND hardware = ?",
+                (now - 30 * 86400, release["hardware"]),
+            )
         eligible = [
             d
             for d in devices
