@@ -256,8 +256,8 @@
   // counted when it is opened on a computer.
   function pageviewProperties() {
     var ua = navigator.userAgent || "";
-    var mobile = !("serial" in navigator) && (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
-      (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1));
+    var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
+      (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
     if (mobile || page.indexOf("home") !== 0 || window.location.hash !== "#install" ||
         !/[?&]from=setup-share(?:&|$)/.test(window.location.search)) return {};
     return { handoff_source: "setup_share" };

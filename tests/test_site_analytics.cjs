@@ -432,6 +432,7 @@ test('marks only a shared setup link opened on a computer', () => {
   const marker = options => visit({ ...link, ...options }).events[0][1].handoff_source;
   assert.equal(marker({}), 'setup_share');
   assert.equal(marker({ pathname: '/de/' }), 'setup_share');
+  assert.equal(marker({ serial: true, userAgent: 'Android Mobile' }), undefined);
   assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (Macintosh) Safari' }), 'setup_share');
   assert.equal(marker({ search: '?x=sentinel&from=setup-share' }), 'setup_share');
   assert.equal(marker({ serial: false, userAgent: 'Mozilla/5.0 (iPhone)' }), undefined);
