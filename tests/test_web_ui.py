@@ -60,13 +60,13 @@ class ConfigurationUITests(unittest.TestCase):
         for event, target in (('change', 'weather_enabled'), ('input', 'weather_api_key')):
             self.assertIn(f"getElementById('{target}').addEventListener('{event}', updateWeatherKeyState)", source)
 
-    @unittest.skipUnless(shutil.which('node'), 'Node required for notification page tests')
-    def test_notification_sends(self):
-        subprocess.run(['node', '--test', 'tests/test_notify.cjs'], cwd=ROOT, check=True)
-
     def test_installer_web_assets_match_device(self):
         bundled = ROOT / 'onboarding/TC001Setup/TC001Setup/Resources/WebUI/www'
         for asset in WEB.iterdir():
             if asset.is_file() and not asset.name.startswith('.'):
                 with self.subTest(asset=asset.name):
                     self.assertEqual(asset.read_bytes(), (bundled / asset.name).read_bytes())
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required for notification page tests')
+    def test_notification_sends(self):
+        subprocess.run(['node', '--test', 'tests/test_notify.cjs'], cwd=ROOT, check=True)
