@@ -78,6 +78,7 @@ static int llu_request(const char* path, const char* body, String& response, boo
     WiFiClientSecure client;
     client.setCACert(LIBRE_TRUSTED_ROOTS_PEM);
     client.setTimeout(15);
+    client.setHandshakeTimeout(15);
 
     HTTPClient http;
     if (!http.begin(client, url)) {

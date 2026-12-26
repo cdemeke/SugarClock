@@ -126,6 +126,7 @@ static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(10);
+    client.setHandshakeTimeout(15);
 
     HTTPClient http;
     if (!http.begin(client, url)) {
