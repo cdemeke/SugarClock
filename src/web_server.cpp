@@ -66,7 +66,13 @@ static void add_ota_evidence(JsonObject doc, const OtaStatusSnapshot& snapshot, 
     doc["request_failed"] = !pending && fleet_request_failed();
 }
 
-static void add_clock_reading(JsonDocument& doc, const GlucoseReading& r) {
+static String reading_token(uint32_t revision) {
+    char token[9];
+    snprintf(token, sizeof(token), "%08x", unsigned(revision));
+    return String(token);
+}
+
+static void add_clock_reading(JsonDocument& doc, const GlucoseReading& r, int delta, int failures) {
     doc["glucose"] = r.valid ? r.glucose : 0;
     doc["trend"] = r.valid ? TREND_NAMES[r.trend] : "Unknown";
     doc["valid"] = r.valid;
@@ -75,19 +81,20 @@ static void add_clock_reading(JsonDocument& doc, const GlucoseReading& r) {
     doc["wifi_connected"] = wifi_is_connected();
     doc["wifi_ip"] = wifi_get_ip();
     doc["wifi_rssi"] = wifi_get_rssi();
-    doc["failure_count"] = http_get_failure_count();
+    doc["failure_count"] = failures;
     doc["firmware_version"] = SUGARCLOCK_VERSION;
-    doc["delta"] = http_get_delta();
+    doc["delta"] = delta;
 }
 
 // An explicit projection for status.get. Never include the debug response,
 // configuration, saved SSID or provider body in this representation.
 static void handle_companion_status(AsyncWebServerRequest* request) {
     JsonDocument doc;
-    const auto reading = http_get_reading();
-    add_clock_reading(doc, reading);
+    const auto reading = http_dashboard_reading();
+    add_clock_reading(doc, reading.reading, reading.delta, reading.failures);
     JsonObject companion = doc["companion"].to<JsonObject>();
     companion["v"] = 1;
+    companion["reading_revision"] = reading_token(reading.revision);
     companion["mac"] = WiFi.macAddress();
     {
         ConfigGuard guard;
@@ -108,7 +115,7 @@ static void handle_companion_status(AsyncWebServerRequest* request) {
     add_ota_evidence(companion["ota"].to<JsonObject>(), snapshot, pending);
     JsonObject result = companion["glucose_result"].to<JsonObject>();
     result["pending"] = http_is_fetching();
-    result["http_code"] = http_get_last_response_code();
+    result["http_code"] = reading.code;
 
     String output;
     serializeJson(doc, output);
@@ -125,8 +132,8 @@ static void handle_companion_status(AsyncWebServerRequest* request) {
 static void handle_public_status(AsyncWebServerRequest* request) {
     JsonDocument doc;
 
-    const GlucoseReading& r = http_get_reading();
-    add_clock_reading(doc, r);
+    const auto r = http_get_reading();
+    add_clock_reading(doc, r, http_get_delta(), http_get_failure_count());
     doc["glucose_display_locked"] = engine_low_glucose_lock_active();
     doc["uptime_sec"] = time_get_uptime_sec();
     doc["brightness"] = display_get_brightness();
@@ -436,6 +443,11 @@ static void handle_display_frame(AsyncWebServerRequest* request) {
     char device_id[13];
     snprintf(device_id, sizeof(device_id), "%012llX", ESP.getEfuseMac());
     response->addHeader("X-Device-Id", device_id);
+    // Independent of pixel ETags. A correction or invalidation can arrive
+    // while a different screen is displayed, including on 304 responses.
+    if (request->header("X-R") == "1") {
+        response->addHeader("X-R", reading_token(http_reading_revision()));
+    }
     request->send(response);
 }
 

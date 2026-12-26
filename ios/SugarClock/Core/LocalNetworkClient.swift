@@ -189,6 +189,35 @@ public enum LocalClockSchema {
     public var requestTimeout: TimeInterval = 6
     private let http: LocalHTTP
     private var nextID = 1
+    private var requestsInFlight = 0
+    private var lastHint: ContinuousClock.Instant?
+    private var latestRevision: String?
+    private(set) var readingTask: Task<Void, Never>?
+
+    // A hint is never evidence. Use a separate, pinned reader with a short
+    // timeout so a failed speculative read cannot affect the control client.
+    func readChangedStatus(_ hint: String, publish: @escaping ([String: Any]) -> Void) -> Task<Void, Never>? {
+        // A second frame may supersede the reply while the GET is in flight.
+        latestRevision = hint
+        guard requestsInFlight == 0, readingTask == nil, let expectedIdentity,
+              lastHint.map({ $0.duration(to: .now) >= .seconds(10) }) ?? true else { return nil }
+        let start = ContinuousClock.now
+        lastHint = start
+        let reader = LocalNetworkClockClient(host: host, http: http, expecting: expectedIdentity)
+        reader.requestTimeout = 1.5
+        let task = Task {
+            defer { self.readingTask = nil }
+            guard !Task.isCancelled,
+                  let status = try? await reader.status(companionOnly: true),
+                  !Task.isCancelled, start.duration(to: .now) < .seconds(3),
+                  status["reading_revision"] as? String == self.latestRevision,
+                  let glucose = status["glucose"] as? Int, glucose >= 0,
+                  status["data_received"] as? Bool == (glucose > 0) else { return }
+            publish(status)
+        }
+        readingTask = task
+        return task
+    }
     private var lastConfig: [String: Any]?
     private var expectedIdentity: String?
     static let capabilities = ["settings.patch", "schema", "wifi.trial", "ota.signed_wifi", "identify", "alarm.test"]
@@ -317,12 +346,13 @@ public enum LocalClockSchema {
         return number.boolValue
     }
     /// The Bluetooth status shape the diagnostics and firmware screens read.
-    private func status() async throws -> [String: Any] {
+    private func status(companionOnly: Bool = false) async throws -> [String: Any] {
         let (code, clock) = try await send("GET", "/api/status", companionStatus: true)
         guard code == 200 else { throw ClockError.disconnected }
         if let snapshot = clock["companion"] {
             return try companionStatus(snapshot, clock: clock)
         }
+        guard !companionOnly else { throw ClockError.malformed }
         // Old firmware ignored the header. Finish the ordinary verified GET
         // without repeating it, then retain every legacy readback check.
         _ = try await verifyIdentity()
@@ -371,7 +401,11 @@ public enum LocalClockSchema {
               Self.reportedBool(result["pending"]) != nil, integer(result["http_code"]) != nil
         else { throw ClockError.malformed }
         _ = try verifyIdentity(mac: snapshot["mac"] as? String)
-        return statusFields(clock, wifi, snapshot, ota, result, networkSaved: saved)
+        var status = statusFields(clock, wifi, snapshot, ota, result, networkSaved: saved)
+        if let token = snapshot["reading_revision"] as? String, token.utf8.count == 8, token.allSatisfy(\.isHexDigit) {
+            status["reading_revision"] = token
+        }
+        return status
     }
 
     private func statusFields(_ clock: [String: Any], _ wifi: [String: Any], _ config: [String: Any],
@@ -453,6 +487,10 @@ public enum LocalClockSchema {
     }
     private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
                       companionStatus: Bool = false) async throws -> (Int, [String: Any]) {
+        // Controls and the regular heartbeat always take precedence.
+        readingTask?.cancel()
+        requestsInFlight += 1
+        defer { requestsInFlight -= 1 }
         // Every mutating route, including direct save(), checks the pinned
         // identity immediately before transmitting settings, secrets or commands.
         if method != "GET" { _ = try await verifyIdentity() }

@@ -177,7 +177,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         return receipt
     }
 
-    @Published var busy=false
+    @Published var busy=false {
+        didSet { if busy { (client as? LocalNetworkClockClient)?.readingTask?.cancel() } }
+    }
     @Published var checkingConnection=false
     @Published var reconnecting=false
     @Published var connectionState = "Not connected"
@@ -807,6 +809,24 @@ private struct EstablishedRoute:@unchecked Sendable {
         pendingLocalClocks[id]=candidate
         await connect(id)
     }
+    // Only the active dashboard can supply hints. In particular a saved-host
+    // preview before connection, Bluetooth, and legacy status have no session.
+    func dashboardSession(host: String, identity: String) -> LocalNetworkClockClient? {
+        guard foreground, canSend, activeLink?.host == host, selected?.id == identity,
+              status["reading_revision"] is String else { return nil }
+        return client as? LocalNetworkClockClient
+    }
+
+    func refreshReading(_ hint: String, session: LocalNetworkClockClient, identity: String) -> Task<Void, Never>? {
+        guard hint != status["reading_revision"] as? String, hint.utf8.count == 8, hint.allSatisfy(\.isHexDigit),
+              dashboardSession(host: session.host, identity: identity) === session else { return nil }
+        return session.readChangedStatus(hint) { [weak self] loaded in
+            guard let self, self.dashboardSession(host: session.host, identity: identity) === session else { return }
+            self.status = loaded
+            self.lastStatusRefresh = Date()
+        }
+    }
+
     func checkConnection() async {
         guard foreground,!busy,settingsUpdateTask==nil,reconnectTask==nil,updateMonitor==nil,sessionReady,client != nil else {return}
         busy=true;checkingConnection=true
@@ -933,6 +953,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         stopReconnecting()
     }
     func stopReconnecting() {
+        (client as? LocalNetworkClockClient)?.readingTask?.cancel()
         cancelSettingsUpdate()
         selectionRequest=UUID()
         automaticReconnect=false;reconnectTask?.cancel();updateMonitor?.cancel()

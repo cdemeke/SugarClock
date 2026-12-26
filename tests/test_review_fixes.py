@@ -34,4 +34,4 @@ class ReviewFixTests(unittest.TestCase):
         self.run_cpp('test_http_publication', {'http_publication.inc':
             source[source.index('struct PublishedHTTP {'):source.index('unsigned long http_fetch_generation()')] +
             source[source.index('static void publish_result()'):source.index('static void fetch_worker(')] +
-            source[source.index('void http_configuration_changed()'):source.index('GlucoseReading http_get_reading()')]})
+            source[source.index('void http_configuration_changed()'):source.index('int http_get_failure_count()')]})

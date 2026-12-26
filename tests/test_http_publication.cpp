@@ -6,8 +6,9 @@
 #include "network_schedule.h"
 using std::max;
 int published_mux=0;
-void portENTER_CRITICAL(int*) {}
-void portEXIT_CRITICAL(int*) {}
+long random(long, long) {return 1234;}
+void portENTER_CRITICAL(int* lock) {assert((*lock)++==0);}
+void portEXIT_CRITICAL(int* lock) {assert(--(*lock)==0);}
 GlucoseReading current_reading{};
 GlucoseHistoryEntry history_buf[GLUCOSE_HISTORY_SIZE]{};
 int failure_count=0,last_response_code=200,current_delta=5,history_count=1,history_write_idx=1;
@@ -38,10 +39,22 @@ void http_init() {
     publish_result();
 }
 int main() {
+    assert(http_reading_revision()==1234);
+    reading_revision=0xfffffffeu;
     current_reading.glucose=45;current_reading.valid=true;current_reading.force_mode=-1;
     history_buf[0].glucose=45;publish_result();
     assert(published.reading.valid && published.history_count==1);
+    assert(http_reading_revision()==0xffffffffu);
+    auto first=http_dashboard_reading();
+    assert(first.revision==http_reading_revision() && first.reading.glucose==45 && first.delta==5);
+    current_reading.received_at_ms+=3000;failure_count++;publish_result();
+    assert(http_reading_revision()==first.revision);
+    current_reading.glucose=46;publish_result();assert(http_reading_revision()==0); // wrap
+    current_reading.trend=TREND_FLAT;publish_result();assert(http_reading_revision()==1);
+    current_reading.timestamp=20;publish_result();assert(http_reading_revision()==2);
+    current_delta++;publish_result();assert(http_reading_revision()==3);
     http_configuration_changed();
+    assert(http_reading_revision()==4);
     assert(fetch_running && configuration_changed);
     assert(!published.reading.valid && !published.ever && published.history_count==0);
     assert(published.reading.force_mode==-1 && published.history[0].glucose==0);
@@ -52,6 +65,8 @@ int main() {
     current_reading.glucose=50;publish_result();assert(!published.reading.valid);
     fetch_running=false;fetch_complete=true;http_loop();
     assert(!configuration_changed && !published.reading.valid && fetch_generation==0);
+    assert(http_reading_revision()==4);
     current_reading.glucose=110;current_reading.valid=true;ever_received=true;
     fetch_complete=true;http_loop();assert(published.reading.glucose==110 && fetch_generation==1);
+    assert(http_reading_revision()==5 && !published_mux);
 }

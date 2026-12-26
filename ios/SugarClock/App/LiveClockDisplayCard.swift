@@ -14,6 +14,8 @@ import SwiftUI
     @Published private(set) var switching = false
 
     private let session: URLSession
+    weak var dashboard: ClockModel?
+    private var readingTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var activeHost: String?
     private var activeIdentity: String?
@@ -56,6 +58,8 @@ import SwiftUI
     }
 
     func stop(clearFrame: Bool = false) {
+        readingTask?.cancel()
+        readingTask = nil
         pollTask?.cancel()
         pollTask = nil
         activeHost = nil
@@ -145,6 +149,8 @@ import SwiftUI
         guard let url = URL(string: "http://\(host)/api/display/frame") else { return 1500 }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
+        let owner = dashboard?.dashboardSession(host: host, identity: expectedIdentity)
+        if owner != nil { req.setValue("1", forHTTPHeaderField: "X-R") }
         if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         do {
             let (data, response) = try await session.data(for: req)
@@ -152,13 +158,23 @@ import SwiftUI
             let validStatus = http.statusCode == 204 || http.statusCode == 304 ||
                 (http.statusCode == 200 && data.count == Self.byteCount)
             guard validStatus else {
+                readingTask?.cancel()
                 recordFailure()
                 return 1500
+            }
+            // Only a named frame can wake a read. A legacy /debug check
+            // can qualify a picture, but cannot establish this capability.
+            if !switching, activeHost == host, activeIdentity == expectedIdentity,
+               let owner, let hint = http.value(forHTTPHeaderField: "X-R"),
+               http.value(forHTTPHeaderField: "X-Device-Id")?.uppercased() == expectedIdentity,
+               let task = dashboard?.refreshReading(hint, session: owner, identity: expectedIdentity) {
+                readingTask = task
             }
             guard await verifyFrameIdentity(host: host, expectedIdentity: expectedIdentity, response: http) else {
                 live = false
                 hasFrame = false
                 etag = nil
+                readingTask?.cancel()
                 consecutiveFailures = 0
                 return 2000
             }
@@ -226,7 +242,10 @@ struct LiveClockDisplayCard: View {
                 }
             }
         }
-        .onAppear { syncPolling() }
+        .onAppear {
+            poller.dashboard = model
+            syncPolling()
+        }
         .onDisappear { poller.stop(clearFrame: false) }
         .onChange(of: clockHost) { _, _ in syncPolling() }
         .onChange(of: model.selected?.id) { _, _ in syncPolling() }

@@ -2,6 +2,10 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -236,6 +240,8 @@ object LocalClockSchema {
     }
 }
 
+internal fun String.isReadingRevision() = length == 8 && all { it in "0123456789abcdefABCDEF" }
+
 class LocalNetworkClockClient(
     val host: String,
     private val http: LocalHTTP,
@@ -243,6 +249,39 @@ class LocalNetworkClockClient(
 ) : ClockRequesting {
     override var requestTimeoutMs: Long = 6_000L
     private var nextId = 1
+    private var requestsInFlight = 0
+    private var lastHintMs: Long? = null
+    private var latestRevision: String? = null
+    internal var readingJob: Job? = null
+        private set
+
+    // Never make the session busy for a hint. A separate pinned reader
+    // isolates the timeout and any identity failure from the control client.
+    internal fun readChangedStatus(
+        scope: CoroutineScope, hint: String, nowMs: Long, publish: (Map<String, Any?>) -> Unit,
+    ): Job? {
+        val identity = expectedIdentity ?: return null
+        // A second frame may supersede the reply while the GET is in flight.
+        latestRevision = hint
+        if (requestsInFlight != 0 || readingJob?.isCompleted == false ||
+            lastHintMs?.let { nowMs - it < 10_000L } == true) return null
+        lastHintMs = nowMs
+        val reader = LocalNetworkClockClient(host, http, identity)
+        reader.requestTimeoutMs = 1_500L
+        return scope.launch {
+            val status = try {
+                withTimeoutOrNull(3_000L) { reader.status(companionOnly = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // Keep the current session and heartbeat on an advisory failure.
+            }
+            coroutineContext.ensureActive()
+            val glucose = status?.get("glucose") as? Int ?: return@launch
+            if (status["reading_revision"] == latestRevision && glucose >= 0 &&
+                status["data_received"] == (glucose > 0)) publish(status)
+        }.also { readingJob = it }
+    }
     private var lastConfig: Map<String, Any?>? = null
     private var expectedIdentity: String? = expecting
 
@@ -403,11 +442,12 @@ class LocalNetworkClockClient(
         )
     }
 
-    private suspend fun status(): Map<String, Any?> {
+    private suspend fun status(companionOnly: Boolean = false): Map<String, Any?> {
         val (code, clock) = send("GET", "/api/status", companionStatus = true)
         if (code != 200) throw ClockError.Disconnected
         if ("companion" in clock) return companionStatus(clock)
 
+        if (companionOnly) throw ClockError.Malformed
         // Old firmware ignored the header. Finish the verified GET without
         // repeating it, and keep the final check after all optional reads.
         verifyIdentity()
@@ -449,7 +489,9 @@ class LocalNetworkClockClient(
             ota["request_failed"] !is Boolean || result["pending"] !is Boolean || result["http_code"] !is Int
         ) throw ClockError.Malformed
         verifyIdentity(snapshot["mac"] as? String)
-        return statusFields(clock, wifi, snapshot, ota, result, saved)
+        val status = statusFields(clock, wifi, snapshot, ota, result, saved)
+        val token = snapshot["reading_revision"] as? String
+        return if (token != null && token.isReadingRevision()) status + ("reading_revision" to token) else status
     }
 
     private fun statusFields(
@@ -561,6 +603,9 @@ class LocalNetworkClockClient(
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
         val bodyBytes = body?.let { JsonCodec.encodeSorted(it).toByteArray(Charsets.UTF_8) }
+        // Controls and the regular heartbeat always take precedence.
+        readingJob?.cancel()
+        requestsInFlight++
         val response = try {
             http.send(
                 LocalHttpRequest(
@@ -579,6 +624,8 @@ class LocalNetworkClockClient(
             throw ClockError.Timeout
         } catch (_: Exception) {
             throw ClockError.Disconnected
+        } finally {
+            requestsInFlight--
         }
         coroutineContext.ensureActive()
         if (response.body.isEmpty() && !companionStatus) return response.statusCode to emptyMap()

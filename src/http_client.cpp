@@ -47,6 +47,9 @@ struct PublishedHTTP {
  uint32_t wifi_generation=0;
 };
 static PublishedHTTP published;
+// Separate from published so a source reset cannot reuse an earlier revision.
+// A fresh random starting point also distinguishes a reboot at the same IP.
+static uint32_t reading_revision = random(0, INT32_MAX);
 static std::atomic<bool> configuration_changed{false};
 static std::atomic<unsigned long> fetch_generation{0};
 unsigned long http_fetch_generation() {return fetch_generation;}
@@ -471,6 +474,13 @@ static void demo_generate() {
 static void publish_result() {
  portENTER_CRITICAL(&published_mux);
  if(configuration_changed) {portEXIT_CRITICAL(&published_mux);return;}
+ const auto& old = published.reading;
+ // Receipt time can move on a duplicate provider poll. Only signal a new
+ // sample, a correction to the same sample, or loss of a valid reading.
+ if (old.valid != current_reading.valid ||
+     (current_reading.valid && (old.timestamp != current_reading.timestamp ||
+      old.glucose != current_reading.glucose || old.trend != current_reading.trend ||
+      published.delta != current_delta))) ++reading_revision;
  published.reading=current_reading;memcpy(published.history,history_buf,sizeof(history_buf));
  published.failure_count=failure_count;published.code=last_response_code;published.delta=current_delta;
  published.history_count=history_count;published.history_write=history_write_idx;
@@ -529,6 +539,7 @@ void http_configuration_changed() {
  // Worker-owned accumulators/session state are reset only after it finishes.
  portENTER_CRITICAL(&published_mux);
  configuration_changed=true;
+ if (published.reading.valid) ++reading_revision;
  published={};published.reading.force_mode=-1;
  portEXIT_CRITICAL(&published_mux);
 }
@@ -560,6 +571,18 @@ void http_loop() {
 
 GlucoseReading http_get_reading() {
  portENTER_CRITICAL(&published_mux);auto reading=published.reading;portEXIT_CRITICAL(&published_mux);return reading;
+}
+DashboardReading http_dashboard_reading() {
+ portENTER_CRITICAL(&published_mux);
+ DashboardReading result{published.reading, published.delta, published.failure_count, published.code, reading_revision};
+ portEXIT_CRITICAL(&published_mux);
+ return result;
+}
+uint32_t http_reading_revision() {
+ portENTER_CRITICAL(&published_mux);
+ const auto revision = reading_revision;
+ portEXIT_CRITICAL(&published_mux);
+ return revision;
 }
 int http_get_failure_count() {portENTER_CRITICAL(&published_mux);int n=published.failure_count;portEXIT_CRITICAL(&published_mux);return n;}
 int http_get_last_response_code() {portENTER_CRITICAL(&published_mux);int n=published.code;portEXIT_CRITICAL(&published_mux);return n;}

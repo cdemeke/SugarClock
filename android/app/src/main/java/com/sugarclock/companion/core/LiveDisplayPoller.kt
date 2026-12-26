@@ -3,12 +3,14 @@ package com.sugarclock.companion.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 data class LiveDisplayState(
     val rgb: ByteArray = ByteArray(LiveDisplayPoller.BYTE_COUNT),
@@ -43,11 +45,13 @@ data class LiveDisplayState(
 class LiveDisplayPoller(
     private val scope: CoroutineScope,
     private val http: LocalHTTP = HttpUrlLocalHTTP(defaultTimeoutMs = 3_000),
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val dashboard: ClockCoordinator? = null,
 ) {
     private val _state = MutableStateFlow(LiveDisplayState())
     val state: StateFlow<LiveDisplayState> = _state.asStateFlow()
 
+    private var readingJob: Job? = null
     private var pollJob: Job? = null
     private var activeHost: String? = null
     private var activeIdentity: String? = null
@@ -73,6 +77,8 @@ class LiveDisplayPoller(
     }
 
     fun stop(clearFrame: Boolean = false) {
+        readingJob?.cancel()
+        readingJob = null
         pollJob?.cancel()
         pollJob = null
         activeHost = null
@@ -116,14 +122,16 @@ class LiveDisplayPoller(
     suspend fun step(direction: String, coordinator: ClockCoordinator) {
         val host = activeHost ?: return
         val expected = activeIdentity ?: return
+        val polling = pollJob
         if (_state.value.switching) return
         _state.value = _state.value.copy(switching = true)
         try {
             coordinator.stepDisplay(direction)?.let { mode ->
+                if (pollJob !== polling) return
                 _state.value = _state.value.copy(modeName = friendlyMode(mode))
             }
             delay(160)
-            fetchOnce(host, expected)
+            if (pollJob === polling) fetchOnce(host, expected)
         } finally {
             _state.value = _state.value.copy(switching = false)
         }
@@ -157,10 +165,17 @@ class LiveDisplayPoller(
     }
 
     internal suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
-        val headers = etag?.let { mapOf("If-None-Match" to it) } ?: emptyMap()
+        val polling = pollJob
+        val owner = dashboard?.dashboardSession(host, expectedIdentity)
+        val headers = buildMap {
+            etag?.let { put("If-None-Match", it) }
+            if (owner != null) put("X-R", "1")
+        }
         val resp = runCatching {
             http.send(LocalHttpRequest("GET", "http://$host/api/display/frame", headers = headers, timeoutMs = 3_000))
         }.getOrNull()
+        coroutineContext.ensureActive()
+        if (pollJob !== polling) return 500L
         if (resp == null) {
             recordFailure()
             return 1_500L
@@ -168,14 +183,24 @@ class LiveDisplayPoller(
         val validStatus = resp.statusCode == 204 || resp.statusCode == 304 ||
             (resp.statusCode == 200 && resp.body.size == BYTE_COUNT)
         if (!validStatus) {
+            readingJob?.cancel()
             recordFailure()
             return 1_500L
         }
-        if (!verifyFrameIdentity(host, expectedIdentity, resp)) {
+        val verified = verifyFrameIdentity(host, expectedIdentity, resp)
+        coroutineContext.ensureActive()
+        if (pollJob !== polling) return 500L
+        if (!verified) {
+            readingJob?.cancel()
             etag = null
             consecutiveFailures = 0
             _state.value = _state.value.copy(live = false, hasFrame = false)
             return 2_000L
+        }
+        val hint = resp.headers["x-r"]
+        if (owner != null && hint != null && !_state.value.switching && activeHost == host &&
+            activeIdentity == expectedIdentity && resp.headers["x-device-id"]?.uppercase(Locale.US) == expectedIdentity) {
+            dashboard.refreshReading(hint, owner, expectedIdentity, nowMs())?.let { readingJob = it }
         }
         val modeHeader = resp.headers["x-display-mode"]
         val nextMode = if (!modeHeader.isNullOrEmpty()) friendlyMode(modeHeader) else _state.value.modeName
