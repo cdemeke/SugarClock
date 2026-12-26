@@ -195,7 +195,7 @@ void improv_init() {
     Serial.println("[IMPROV] Improv Wi-Fi serial handler ready");
 }
 
-void improv_loop() {
+bool improv_loop() {
     if(active) {
         WifiTrialState state=wifi_trial_get_state();
         if(state==WIFI_TRIAL_CONNECTED) {
@@ -210,7 +210,7 @@ void improv_loop() {
     // after boot. The boot window allows the web installer to send WiFi
     // credentials even on reinstalls (where the erase prompt is skipped
     // and old config may persist).
-    if (config_has_wifi() && !active && millis() > 120000) return;
+    if (config_has_wifi() && !active && millis() > 120000) return false;
 
     // Periodically announce ready state so ESP Web Tools detects us
     static unsigned long last_announce = 0;
@@ -256,6 +256,7 @@ void improv_loop() {
             rx_pos = 0;
         }
     }
+    return true;
 }
 
 bool improv_is_active() {

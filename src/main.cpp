@@ -132,7 +132,7 @@ void loop() {
     ble_loop();
 
     // 1b. Improv Wi-Fi serial (for ESP Web Tools credential input)
-    improv_loop();
+    const bool listening_for_improv = improv_loop();
 
     // 1c. Reachability probes (DNS / data source / NTP) once online
     if(!http_is_fetching() && !ble_network_is_busy() && !ota_is_busy()) netcheck_loop();
@@ -260,5 +260,12 @@ void loop() {
         loop_time_max = 0;
     }
 
-    // No delay() - all subsystems use millis()-based timing
+    // Leave boot/USB setup, connected BLE, updates and sound at full cadence.
+    // Check after diagnostics too. A pass that crossed a millisecond boundary
+    // (including wrap) should service the next pass immediately.
+    static_assert(configTICK_RATE_HZ == 1000, "Loop pacing requires a 1 ms tick");
+    if (!listening_for_improv && !ble_is_connected() && !ota_is_busy() &&
+        !buzzer_is_active() && millis() == loop_start) {
+        vTaskDelay(1);
+    }
 }
