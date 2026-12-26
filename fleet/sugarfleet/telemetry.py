@@ -6,6 +6,8 @@ from flask import current_app
 from .util import ApiError, json_text, now_epoch
 from .geolocation import location_summary
 
+ONLINE_WINDOW_SECONDS = 600
+
 BOOLEAN_FEATURES = {
     "companion_enabled",
     "weather_enabled",
@@ -87,7 +89,7 @@ def _summary_counts(rows, now):
     active = [r for r in rows if r["retired_at"] is None and r["blocked_at"] is None]
     recent_cutoff = now - 30 * 86400
     week_cutoff = now - 7 * 86400
-    online_cutoff = now - 600
+    online_cutoff = now - ONLINE_WINDOW_SECONDS
     counts = {
         "total": len(rows),
         "active_30d": 0,
@@ -210,6 +212,19 @@ def overview(connection, now=None):
             )
         ],
     }
+
+
+def connection_counts(connection, now=None):
+    """Return just the overview counts used to verify CLI credentials."""
+    now = now if now is not None else now_epoch()
+    row = connection.execute(
+        "SELECT COUNT(*) AS total, COUNT(*) FILTER ("
+        "WHERE blocked_at IS NULL AND retired_at IS NULL "
+        "AND last_checkin_at <> 0 AND last_checkin_at >= ?) AS online "
+        "FROM devices",
+        (now - ONLINE_WINDOW_SECONDS,),
+    ).fetchone()
+    return dict(row)
 
 
 def maintenance(connection, now):

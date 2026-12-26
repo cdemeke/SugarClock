@@ -1,5 +1,7 @@
 """Unit and end-to-end tests for the local SugarClock Fleet MCP server."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import http.client
 import io
 import json
 import os
@@ -7,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from werkzeug.serving import make_server
 
@@ -67,6 +70,62 @@ class FleetClientSecurityTests(unittest.TestCase):
         with self.assertRaises(FleetClientError) as ctx:
             client.request("GET", "/not-an-api")
         self.assertNotIn(valid, str(ctx.exception))
+
+
+class FleetConnectionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.token = "scfleet_0123456789ab_" + "A" * 43
+        self.path = Path(directory.name) / "demo.token"
+        self.url = "http://127.0.0.1:8081"
+        self.args = ["--url", self.url, "--token-file", str(self.path), "--profile", "demo"]
+
+    def test_login_and_check_accept_full_overview_from_older_servers(self):
+        legacy = {"counts": {"total": 12, "online": 3, "blocked": 1}, "breakdowns": {}}
+        for command in ("login", "check"):
+            output = io.StringIO()
+            with (
+                self.subTest(command=command),
+                patch("getpass.getpass", return_value=self.token),
+                redirect_stdout(output),
+                patch("urllib.request.build_opener") as build,
+            ):
+                opener = build.return_value
+                opener.open.return_value = io.BytesIO(json.dumps(legacy).encode())
+                self.assertEqual(mcp_main([command, *self.args]), 0)
+                opener.open.assert_called_once()
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.full_url, self.url + "/admin/api/overview?view=connection")
+                self.assertIn("(total=12, online=3).", output.getvalue())
+
+    def test_login_without_verification_skips_request(self):
+        with (
+            patch("getpass.getpass", return_value=self.token),
+            redirect_stdout(io.StringIO()),
+            patch("urllib.request.build_opener") as build,
+        ):
+            self.assertEqual(mcp_main(["login", *self.args, "--no-verify"]), 0)
+            build.assert_not_called()
+        self.assertEqual(load_token(token_file=self.path), self.token)
+
+    def test_check_fails_once_on_timeout_or_dropped_response(self):
+        save_token(self.token, token_file=self.path)
+        for error in (TimeoutError("timed out"), http.client.IncompleteRead(b'{"counts":')):
+            output, errors = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(error=error),
+                redirect_stdout(output),
+                redirect_stderr(errors),
+                patch("urllib.request.build_opener") as build,
+            ):
+                opener = build.return_value
+                opener.open.return_value.__enter__.return_value.read.side_effect = error
+                self.assertEqual(mcp_main(["check", *self.args]), 1)
+                opener.open.assert_called_once()
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn("Fleet API request failed", errors.getvalue())
+                self.assertNotIn(self.token, errors.getvalue())
 
 
 class FleetMCPServerEndToEndTests(unittest.TestCase):
@@ -173,6 +232,7 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         is_err, overview = self._call(mcp, "fleet_overview")
         self.assertFalse(is_err, overview)
         self.assertIn("overview", overview)
+        self.assertIn("breakdowns", overview["overview"])
         self.assertIn("observed_at", overview)
 
         is_err, devices = self._call(mcp, "fleet_list_devices", {"query": "My desk"})
@@ -512,7 +572,6 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
             token_path = Path(directory) / "demo.token"
             save_token(self.token, profile="demo", token_file=token_path)
             buf = io.StringIO()
-            from contextlib import redirect_stdout
             with redirect_stdout(buf):
                 rc = mcp_main(["check", "--url", self.base_url, "--token-file", str(token_path)])
             self.assertEqual(rc, 0)

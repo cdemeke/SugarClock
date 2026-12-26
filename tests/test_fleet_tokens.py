@@ -211,6 +211,60 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.get_json()["error"]["code"], "csrf_failed")
 
+    def test_connection_view_requires_read(self):
+        compact = "/admin/api/overview?view=connection"
+        _, writer = self._mint(["releases:sync"])
+        denied = self.client.get(compact, headers=self._bearer(writer))
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json["error"]["code"], "insufficient_scope")
+
+    def test_connection_view_matches_overview_counts(self):
+        path = "/admin/api/overview"
+        compact = path + "?view=connection"
+        _, reader = self._mint(["read"], label="reader")
+        headers = self._bearer(reader)
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("DELETE FROM devices")
+            conn.commit()
+        self.assertEqual(
+            self.client.get(compact, headers=headers).json, {"counts": {"total": 0, "online": 0}}
+        )
+
+        now = 1_800_000_000
+        rows = [
+            (None, None, None),
+            (0, None, None),
+            (now - 601, None, None),
+            (now - 600, None, None),
+            (now - 599, None, None),
+            (now, None, None),
+            (now + 1, None, None),
+            (now, 0, None),
+            (now, None, 0),
+            (now, now, now),
+        ]
+        with self.app.app_context():
+            conn = get_db()
+            conn.executemany(
+                "INSERT INTO devices(installation_id, credential_hash, hardware, management_protocol,"
+                "first_seen, last_seen, firmware_version, timezone, last_checkin_at, blocked_at, retired_at) "
+                "VALUES (?, 'test', 'test', 1, 1, 1, '1.0.0', 'UTC', ?, ?, ?)",
+                ((str(i), *row) for i, row in enumerate(rows * 1000)),
+            )
+            conn.commit()
+
+        # At epoch 600 the inclusive cutoff is zero, but zero still means no check-in.
+        for at, online in ((now, 4000), (now + 1, 3000), (600, 5000)):
+            with self.subTest(at=at), patch("fleet.sugarfleet.telemetry.now_epoch", return_value=at):
+                full = self.client.get(path, headers=headers).json
+                self.assertIn("breakdowns", full)
+                self.assertIn("daily", full)
+                expected = {key: full["counts"][key] for key in ("total", "online")}
+                self.assertEqual(expected, {"total": 10_000, "online": online})
+                with patch("fleet.sugarfleet.telemetry.overview", side_effect=AssertionError):
+                    self.assertEqual(self.client.get(compact, headers=headers).json, {"counts": expected})
+
     def test_read_scope_and_device_release_history(self):
         _rec, secret = self._mint(["read"], label="reader")
         headers = self._bearer(secret)

@@ -422,6 +422,8 @@ def overview_page():
 @admin_required
 @scope_required("read")
 def api_overview():
+    if request.args.get("view") == "connection":
+        return {"counts": telemetry.connection_counts(get_db())}
     return telemetry.overview(get_db())
 
 

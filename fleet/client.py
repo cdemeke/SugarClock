@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -284,13 +285,18 @@ class FleetClient:
             raise FleetClientError(
                 self._scrub(f"Failed to connect to Fleet API at {self.base_url}: {exc.reason}")
             ) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.IncompleteRead) as exc:
             raise FleetClientError(
                 self._scrub(f"Fleet API request failed: {exc}")
             ) from None
 
     def overview(self) -> dict:
         return self.request("GET", "/admin/api/overview")
+
+    def connection_counts(self) -> dict:
+        # Older servers ignore the view and include these counts in the full overview.
+        overview = self.request("GET", "/admin/api/overview", params={"view": "connection"})
+        return overview.get("counts", {})
 
     def list_devices(
         self, *, state: str | None = None, channel: str | None = None

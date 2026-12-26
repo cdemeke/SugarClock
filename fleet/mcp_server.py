@@ -900,8 +900,7 @@ def _cmd_login(args: argparse.Namespace) -> int:
     print(f"Saved token for profile '{profile}' to {location}.")
     if not args.no_verify:
         client = FleetClient(base_url, token)
-        overview = client.overview()
-        counts = overview.get("counts", {})
+        counts = client.connection_counts()
         print(
             f"Verified connection to {base_url} "
             f"(total={counts.get('total')}, online={counts.get('online')})."
@@ -914,8 +913,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     base_url = validate_base_url(args.url)
     token = load_token(profile=profile, token_file=args.token_file)
     client = FleetClient(base_url, token)
-    overview = client.overview()
-    counts = overview.get("counts", {})
+    counts = client.connection_counts()
     print(
         f"OK: connected to {base_url} using profile '{profile}' "
         f"(total={counts.get('total')}, online={counts.get('online')})."
