@@ -286,11 +286,13 @@ bool engine_alert_sounding() {
 // night mode. Runs every loop so the flash edges track the buzzer.
 static void update_alarm_flash() {
     const bool on = buzzer_active_alarm() == ALARM_URGENT && buzzer_alarm_output_on();
-    const uint8_t normal = effective_brightness();
-    if (on) display_set_brightness(normal < ALARM_FLASH_BRIGHTNESS ? ALARM_FLASH_BRIGHTNESS : normal);
+    if (on) {
+        const uint8_t normal = effective_brightness();
+        display_set_brightness(normal < ALARM_FLASH_BRIGHTNESS ? ALARM_FLASH_BRIGHTNESS : normal);
+    }
     if (on != alarm_flash_on) {
         alarm_flash_on = on;
-        if (!on) display_set_brightness(normal);
+        if (!on) display_set_brightness(effective_brightness());
         display_show();
     }
 }
