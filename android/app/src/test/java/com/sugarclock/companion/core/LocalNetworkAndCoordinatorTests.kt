@@ -302,6 +302,122 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals("Office Clock", coordinator.state.value.settingsDraft.text["device_name"])
     }
 
+    @Test fun dashboardReadingUsesOnlyVerifiedChangesAndKeepsHeartbeat() = runTest {
+        val fixture = generateSequence(java.io.File(".").absoluteFile) { it.parentFile }
+            .map { java.io.File(it, "protocol/fixtures/companion-status.json") }.first { it.isFile }.readText()
+        for (scenario in listOf("legacy", "changed", "304", "foreign", "wrong frame", "bad hint",
+                                "missing", "downgrade", "mismatch", "invalidate", "animation", "superseded",
+                                "drop", "timeout", "stop", "background", "control", "switch", "burst")) {
+            val host = "192.0.2.1"
+            val identity = "88572117790C"
+            var value = 112
+            var revision = "00000001"
+            var frames = 0
+            var reads = 0
+            var delayed = false
+            val http = StubLocalHTTP { req ->
+                val changed = value != 112
+                val body = when (java.net.URL(req.url).path) {
+                    "/api/display/frame" -> {
+                        frames++
+                        val headers = mutableMapOf("x-device-id" to identity, "etag" to frames.toString())
+                        if (scenario != "legacy") {
+                            assertEquals("1", req.headers["X-R"])
+                            headers["x-r"] = revision
+                        } else assertNull(req.headers["X-R"])
+                        if (changed && scenario == "missing") headers.remove("x-r")
+                        if (changed && scenario == "mismatch") headers["x-r"] = "bbbbbbbb"
+                        if (changed && scenario == "wrong frame") headers["x-device-id"] = "ABCDEF123456"
+                        if (changed && scenario == "bad hint") headers["x-r"] = "+0000012"
+                        if (changed && scenario == "304") return@StubLocalHTTP LocalHttpResponse(304, byteArrayOf(), headers)
+                        return@StubLocalHTTP LocalHttpResponse(200, ByteArray(768) {
+                            if (it == 1) frames.toByte() else value.toByte()
+                        }, headers)
+                    }
+                    "/api/debug" -> """{"mac":"0c:79:17:21:57:88"}"""
+                    "/api/config" -> """{"brightness":77,"configuration_saved":true}"""
+                    "/api/status" -> {
+                        reads++
+                        if (changed && scenario == "drop") throw java.io.IOException()
+                        if (changed && scenario == "downgrade") return@StubLocalHTTP LocalHttpResponse(200, "{}".toByteArray())
+                        if (changed && delayed) runCatching { kotlinx.coroutines.delay(5_000) }
+                        val mac = if (changed && scenario == "foreign") "00:00:00:00:00:01" else "0c:79:17:21:57:88"
+                        val token = if (scenario == "legacy") "" else ", \"reading_revision\": \"$revision\""
+                        if (changed && scenario == "superseded") kotlinx.coroutines.delay(850)
+                        fixture.replace("56:34:12:EF:CD:AB", mac).replace("112", value.toString())
+                            .replace("\"v\": 1", "\"v\": 1$token")
+                            .replace("\"valid\": true", "\"valid\": ${value > 0}")
+                    }
+                    else -> "{}"
+                }
+                LocalHttpResponse(200, body.toByteArray())
+            }
+            val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf(host) })
+            val model = ClockCoordinator(transport = StubConnectionTransport(), localNetwork = network,
+                scope = backgroundScope, nowMs = { testScheduler.currentTime })
+            model.addLocalClock(network.probe(host)!!)
+            val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime }, model)
+            fun glucose() = model.state.value.status["glucose"].asIntOrNull()
+            assertEquals(112, glucose())
+            reads = 0
+            model.resume()
+            poller.start(host, identity)
+            testScheduler.advanceTimeBy(400)
+            assertEquals(0, reads)
+            delayed = scenario in listOf("timeout", "stop", "background", "control", "switch")
+            if (scenario != "animation") {
+                revision = "0123abcd"
+                value = if (scenario == "invalidate") 0 else 133
+            }
+            testScheduler.advanceTimeBy(300)
+            assertEquals(112, glucose())
+            testScheduler.runCurrent()
+            assertFalse(model.state.value.busy)
+            if (delayed) assertEquals(1, reads)
+            when (scenario) {
+                "stop" -> poller.stop()
+                "background" -> { poller.stop(); model.suspend() }
+                "control" -> model.stepDisplay("next")
+                "superseded" -> revision = "0123abce"
+                "switch" -> poller.start("192.0.2.2", "ABCDEF123456")
+                "burst" -> repeat(50) {
+                    revision = "%08x".format(it)
+                    testScheduler.advanceTimeBy(350)
+                }
+            }
+            when (scenario) {
+                "legacy", "changed", "304" -> {
+                    if (scenario != "304") assertEquals(133.toByte(), poller.state.value.rgb[0])
+                    assertEquals(if (scenario == "legacy") 112 else 133, glucose())
+                    testScheduler.advanceTimeBy(19_300)
+                    assertEquals(if (scenario == "legacy") 112 else 133, glucose())
+                    testScheduler.advanceTimeBy(1_000)
+                    assertEquals(133, glucose())
+                    assertEquals(60, frames)
+                    assertEquals(if (scenario == "legacy") 1 else 2, reads)
+                }
+                "animation" -> {
+                    testScheduler.advanceTimeBy(299_300)
+                    assertEquals(858, frames)
+                    assertEquals(14, reads) // Only heartbeats before t=300s.
+                }
+                "invalidate" -> {
+                    assertEquals(0, glucose())
+                    assertEquals(false, model.state.value.status["data_received"])
+                }
+                "burst" -> assertEquals(2, reads)
+                else -> {
+                    testScheduler.advanceTimeBy(6_000)
+                    assertEquals(scenario, 112, glucose())
+                    assertEquals(scenario, if (scenario in listOf("bad hint", "wrong frame", "missing")) 0 else 1, reads)
+                    if (scenario != "background") assertTrue(model.state.value.sessionReady)
+                }
+            }
+            poller.stop()
+            model.suspend()
+        }
+    }
+
     @Test
     fun liveDisplayPollerVerifiesIdentityPerFrameAndRejectsAddressReassignment() = runTest {
         val expectedId = "88572117790C"

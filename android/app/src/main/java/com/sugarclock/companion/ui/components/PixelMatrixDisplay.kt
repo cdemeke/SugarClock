@@ -27,7 +27,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,9 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.sugarclock.companion.core.ClockCoordinator
 import com.sugarclock.companion.core.ClockState
 import com.sugarclock.companion.core.CompanionSpec
@@ -331,30 +328,18 @@ fun LiveClockDisplayCard(
 ) {
     val palette = SugarTheme.colors
     val scope = rememberCoroutineScope()
-    val poller = remember(coordinator) { LiveDisplayPoller(scope) }
+    val poller = remember(coordinator) { LiveDisplayPoller(scope, dashboard = coordinator) }
     val liveState by poller.state.collectAsState()
-    val lifecycleOwner = LocalLifecycleOwner.current
     val clockHost = if (state.sessionReady) state.activeLink?.host else null
+    val canPoll = state.sessionReady && !state.busy && state.settingsUpdatePhase == SettingsUpdatePhase.IDLE
 
-    LaunchedEffect(clockHost, state.selected?.id, state.sessionReady, state.busy, state.settingsUpdatePhase, previewMode) {
-        if (previewMode) {
-            poller.loadSamplePreviewFrame()
-        } else if (state.sessionReady && !state.busy && state.settingsUpdatePhase == SettingsUpdatePhase.IDLE) {
-            poller.start(clockHost, state.selected?.id)
-        } else {
-            poller.stop(clearFrame = !state.sessionReady)
+    LifecycleStartEffect(poller, clockHost, state.selected?.id, canPoll, previewMode) {
+        when {
+            previewMode -> poller.loadSamplePreviewFrame()
+            canPoll -> poller.start(clockHost, state.selected?.id)
+            else -> poller.stop(clearFrame = !state.sessionReady)
         }
-    }
-
-    DisposableEffect(lifecycleOwner, poller) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) poller.stop(clearFrame = false)
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            poller.stop(clearFrame = false)
-        }
+        onStopOrDispose { poller.stop() }
     }
 
     Column(

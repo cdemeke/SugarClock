@@ -16,7 +16,12 @@ using String=std::string;
 struct AsyncWebServerRequest {
     int code=0;String body, optIn;
     std::map<String,String> headers;
-    String header(const String& name) {assert(name=="X-SugarClock-Status");return optIn;}
+    String header(const String& name) {
+        if(name=="If-None-Match") return "same pixels";
+        assert(name=="X-SugarClock-Status" || name=="X-R");
+        return optIn;
+    }
+    AsyncWebServerRequest* beginResponse(int status) {code=status;return this;}
     AsyncWebServerRequest* beginResponse(int status,const char*,const String& output) {
         code=status;body=output;return this;
     }
@@ -47,7 +52,7 @@ void ota_get_status(OtaStatusSnapshot& snapshot) {
 const char* ota_state_name(OtaState) {return "idle";}
 struct { String macAddress() {return "56:34:12:EF:CD:AB";} } WiFi;
 unsigned long millis() {return 4700;}
-GlucoseReading http_get_reading() {return {112,TREND_FLAT,"private",-1,0,1200,true};}
+DashboardReading http_dashboard_reading() {return {{112,TREND_FLAT,"private",-1,0,1200,true},-4,2,503,0x123abc};}
 int http_get_failure_count() {return 2;}
 int http_get_delta() {return -4;}
 int http_get_last_response_code() {return 503;}
@@ -63,7 +68,33 @@ const char* wifi_trial_detail() {return "persistence_failed";}
 NetCheckResult netcheck_dns() {return NC_OK;}
 NetCheckResult netcheck_data() {return NC_FAIL;}
 void handle_public_status(AsyncWebServerRequest* request) {request->send(200,"application/json","public");}
+using AsyncWebServerResponse=AsyncWebServerRequest;
+struct DisplayFrameResponse : AsyncWebServerResponse {explicit DisplayFrameResponse(int) {assert(false);}};
+struct DisplayFrameStatus {bool ready;int epoch;String sequence;};
+DisplayFrameStatus display_request_frame() {return {true,1,"2"};}
+String frame_etag(int,const String&) {return "same pixels";}
+struct { unsigned long long getEfuseMac() {return 0xabcdef123456ULL;} } ESP;
+uint32_t revision=0x123abc;
+uint32_t http_reading_revision() {return revision;}
 #include "http_evidence.inc"
+
+static void test_frame_hint() {
+    for (auto optIn : {"","0","1"}) {
+        AsyncWebServerRequest request;
+        request.optIn=optIn;
+        handle_display_frame(&request);
+        assert(request.code==304 && request.headers["ETag"]=="same pixels");
+        assert(request.headers["X-Device-Id"]=="ABCDEF123456");
+        if(request.optIn!="1") {
+            assert(!request.headers.count("X-R"));
+            continue;
+        }
+        assert(request.headers["X-R"]=="00123abc");
+        ++revision;
+        handle_display_frame(&request);
+        assert(request.code==304 && request.headers["X-R"]=="00123abd");
+    }
+}
 
 static void test_companion_status() {
     for (auto optIn : {"", "2", "01"}) {
@@ -84,6 +115,8 @@ static void test_companion_status() {
     JsonDocument actual,fixture;
     std::ifstream input("protocol/fixtures/companion-status.json");
     assert(!deserializeJson(fixture,input) && !deserializeJson(actual,request.body));
+    assert(actual["companion"]["reading_revision"]=="00123abc");
+    actual["companion"].remove("reading_revision");
     assert(actual.as<JsonObjectConst>()==fixture.as<JsonObjectConst>());
     // Next poll must reflect both newly durable configuration and terminal OTA failure.
     durable=true;config.wifi_ssid[0]=0;order.clear();
@@ -121,4 +154,5 @@ int main() {
     JsonDocument doc;assert(!deserializeJson(doc,request.body));
     assert(doc["request_pending"].as<bool>() && !pending);
     test_companion_status();
+    test_frame_hint();
 }

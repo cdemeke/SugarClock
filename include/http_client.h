@@ -40,6 +40,14 @@ void http_configuration_changed();
 
 // Get the latest glucose reading
 GlucoseReading http_get_reading();
+// Keep the dashboard fields and their opaque revision in one publication.
+struct DashboardReading {
+    GlucoseReading reading;
+    int delta, failures, code;
+    uint32_t revision;
+};
+DashboardReading http_dashboard_reading();
+uint32_t http_reading_revision();
 bool http_is_fetching();
 unsigned long http_fetch_generation();
 // Main-loop batching hint; false for a paused, absent or custom-source schedule.

@@ -305,6 +305,10 @@ class ClockCoordinator(
     private var schemaProgressIdentity: SchemaIdentity? = null
     private var schemaProgress = SchemaProgress()
     private var client: ClockRequesting? = null
+        set(value) {
+            (field as? LocalNetworkClockClient)?.readingJob?.cancel()
+            field = value
+        }
     private var updateMonitor: Job? = null
     private var updateWatchId: String? = null
     private var reconnectJob: Job? = null
@@ -1231,6 +1235,25 @@ class ClockCoordinator(
         val pid = candidate.peripheralId ?: return
         pendingLocalClocks[pid] = candidate
         connect(pid)
+    }
+
+    internal fun dashboardSession(host: String, identity: String): LocalNetworkClockClient? {
+        val s = _state.value
+        if (!foreground || !s.canSend || s.activeLink?.host != host || s.selected?.id != identity ||
+            s.status["reading_revision"] !is String) return null
+        return client as? LocalNetworkClockClient
+    }
+
+    internal fun refreshReading(
+        hint: String, session: LocalNetworkClockClient, identity: String, elapsedMs: Long,
+    ): Job? {
+        if (hint == _state.value.status["reading_revision"] || !hint.isReadingRevision() ||
+            dashboardSession(session.host, identity) !== session) return null
+        return session.readChangedStatus(scope, hint, elapsedMs) { loaded ->
+            if (dashboardSession(session.host, identity) === session) {
+                _state.update { it.copy(status = loaded, lastStatusRefreshMs = nowMs()) }
+            }
+        }
     }
 
     suspend fun checkConnection() {
