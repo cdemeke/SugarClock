@@ -10,7 +10,8 @@ constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1;
 void portENTER_CRITICAL(int*) {}
 void portEXIT_CRITICAL(int*) {}
 struct AppConfig {bool weather_enabled=false;char weather_api_key[48]="test";char weather_city[64]="London,GB";int weather_poll_min=5;} cfg;
-AppConfig config_snapshot() {return cfg;}
+unsigned configReads=0;
+AppConfig config_snapshot() {++configReads;return cfg;}
 unsigned long now=1000;
 unsigned long millis() {return now;}
 bool online=true,lease=false,taskFails=false,fetchOK=true;
@@ -69,9 +70,12 @@ int main() {
     assert(fetch_running && !weather_force_pending() && lease);
     pendingWorker(nullptr);
     assert(weather_get_last_http_code()==503);
+    configReads=0;
     now+=299999;weather_loop();
+    assert(configReads==0);
     assert(weather_get_last_http_code()==200 && !fetch_running && !lease);
     ++now;weather_loop();
+    assert(configReads>0);
     assert(fetch_running && lease);
     pendingWorker(nullptr);weather_loop();
 
