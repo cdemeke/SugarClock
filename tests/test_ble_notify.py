@@ -63,6 +63,24 @@ class BLENotificationTests(unittest.TestCase):
                                 str(ROOT / "tests/test_ble_notify.c"), "-o", executable], check=True)
                 self.assertEqual(subprocess.run([executable]).returncode, expected)
 
+    def test_actual_nimble_saves_each_subscription_once_and_refuses_a_full_store(self):
+        host = LIBRARIES / "NimBLE-Arduino/src/nimble/nimble/host"
+        if not host.exists():
+            self.skipTest("Run pio pkg install -e esp32dev for the pinned NimBLE sources")
+        sources = (("src/ble_store.c", ("ble_store_write",)),
+                   ("store/config/src/ble_store_config.c", ("ble_store_config_find_cccd", "ble_store_config_read_cccd",
+                                                            "ble_store_config_write_cccd")),
+                   ("src/ble_gatts.c", ("ble_gatts_clt_cfg_access_locked", "ble_gatts_clt_cfg_access",
+                                        "ble_gatts_bonding_restored")))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "store.inc").write_text("\n".join(
+                function((host / path).read_text(), name) for path, names in sources for name in names))
+            executable = str(Path(tmp) / "store")
+            # NimBLE's own code has unused parameters, so -Wextra stays off.
+            subprocess.run(["cc", "-std=c99", "-Wall", "-Werror", "-I" + tmp,
+                            str(ROOT / "tests/test_ble_subscription_store.c"), "-o", executable], check=True)
+            subprocess.run([executable], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

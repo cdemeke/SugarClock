@@ -2,6 +2,10 @@
 // these checks cover its callbacks, main-loop sends and network pause together.
 #include <cassert>
 #include <functional>
+// Use the real flash guard, which host builds otherwise compile away.
+#define ARDUINO_ARCH_ESP32
+#include "../include/display.h"
+#undef ARDUINO_ARCH_ESP32
 #include "../src/ble_manager.cpp"
 
 Logger Serial;EspClass ESP;HostConfig ble_hs_cfg;
@@ -13,6 +17,17 @@ void xSemaphoreGive(SemaphoreHandle_t) {--mailboxLocks;assert(!mailboxLocks);}
 uint16_t ble_hs_hci_avail_pkts=10;
 int freeBuffers=12;
 int os_msys_num_free() {return freeBuffers;}
+bool driverReady=true;
+bool esp_vhci_host_check_send_available() {return driverReady;}
+int unpaired=0,flashWrites=0,flashGuards=0,guardDepth=0;
+void display_flash_lock() {++flashGuards;++guardDepth;}
+void display_flash_unlock() {--guardDepth;}
+int ble_gap_unpair(const ble_addr_t*) {++unpaired;return 0;}
+// Every init reinstalls NimBLE's store functions and resets its buffer count.
+bool NimBLEDevice::init(const char*) {
+ ble_hs_cfg.store_write_cb=[](int,const ble_store_value*) {assert(guardDepth==1);++flashWrites;return 7;};
+ ble_hs_hci_avail_pkts=10;return true;
+}
 
 NimBLEServer fakeServer;NimBLEService fakeService;NimBLEAdvertising fakeAdvertising;
 NimBLECharacteristic attributes[2];int created=0;
@@ -35,6 +50,7 @@ NimBLEConnInfo NimBLEServer::getPeerInfoByHandle(uint16_t handle) {
 }
 bool NimBLECharacteristic::notify(const uint8_t* p,size_t n,uint16_t handle) {
  assert(this==&attributes[1]);
+ assert(driverReady); // Otherwise the real send may hold the main loop.
  assert(!mailboxLocks); // A host-task callback may need the lock during a send.
  ++attempts;
  if(!linked || handle!=peer.handle || !roomFor) return false;
@@ -240,6 +256,9 @@ int main() {
  dial();startReply();attempts=0;loops(50);assert(attempts==50 && sent.size()==2);
  freeBuffers=NotifyReserve-1;attempts=0;roomFor=99;loops(50);assert(!attempts);
  freeBuffers=12;loops(20);assert(joined(1)==readRest(1));hangUp();
+ // A driver without room is never asked to send; the app reads as before.
+ dial();startReply();attempts=0;roomFor=99;driverReady=false;loops(200);assert(!attempts);
+ readRest(1);assert(!responsePending);driverReady=true;loops(5);assert(!attempts);hangUp();
  // A pass stops starting sends once its time is spent.
  dial(23);roomFor=0;ask(1,"\"op\":\"wifi.results\",\"stream\":true");loops();roomFor=1000;
  {size_t before=sent.size();duringSend=slowSend;now+=10;ble_loop();assert(sent.size()-before==NotifyBudgetMs);}
@@ -267,12 +286,53 @@ int main() {
  ble_hs_hci_avail_pkts=10;loops();assert(!responsePending && !canPause(1000));
  assert(canPause(600));assert(suspended && !streaming && !subscribed && !responseLen);
  linked=false;resume();
+ // If the count of acknowledged packets never recovers, a due glucose request
+ // still waits only briefly. A lost piece is read again well before that.
+ dial();ble_hs_hci_avail_pkts=4;ask(1,Settings);loops(5);
+ {assert(joined(1).size()==responseLen && responsePending);
+  connectedAt=now-20000;networkWaitingSince=0;const uint32_t last=lastActivity;
+  while(!ble_acquire_network()) loops();
+  printf("BLE notifications: longest wait after an unacknowledged reply %u ms\n",unsigned(now-last));
+  assert(now-last>1500 && now-last<=DeliveryWaitMs+10);networkLease=false;}
+ linked=false;resume();
+ // Falling back within that time protects the reply again until it is read.
+ dial();ble_hs_hci_avail_pkts=4;ask(1,Settings);loops(5);now+=1000;loops();assert(responsePending);
+ get();now+=1000;loops(100);assert(responsePending && !streaming);readRest(1,0);assert(!responsePending);hangUp();
  // A phone that stops acknowledging cannot postpone a reading past the old limit.
  dial();startReply();ble_hs_hci_avail_pkts=4;assert(!canPause(1500));
  networkWaitingSince=now-45000;assert(ble_acquire_network());networkLease=false;linked=false;resume();
  // Falling back after the last piece protects the remaining reads again.
  dial();ask(1,Settings);loops(20);assert(!responsePending);acknowledge(1,172,responseLen);
  assert(responsePending && !canPause(5000));readRest(1,172);assert(!responsePending);hangUp();
+
+ // Losing security or the link with a reply waiting, or a request not yet run,
+ // leaves nothing for the next session on the same handle.
+ for(int lost=0;lost<3;++lost) {
+  dial();saves=0;
+  if(lost==2) ask(1,"\"op\":\"settings.patch\",\"stream\":true,\"patch\":{\"brightness\":12}");
+  else startReply();
+  if(lost==1) {peer.encrypted=false;roomFor=99;loops();assert(sent.size()==2 && !fakeServer.disconnected.empty());}
+  hangUp();dial();assert(peer.handle==0);loops(50);
+  assert(!attempts && !saves && !responseLen && get().size()==scble::Header);hangUp();
+ }
+
+ // A full subscription store is refused without touching any bond, so the
+ // phone is told no and keeps reading. Pairing windows do not change that.
+ dial(185,true,false);
+ for(uint32_t window:{0u,now+60000}) {
+  windowUntil=window;ble_store_value value{};ble_store_status_event full{};
+  full.event_code=BLE_STORE_EVENT_OVERFLOW;full.overflow.obj_type=BLE_STORE_OBJ_TYPE_CCCD;full.overflow.value=&value;
+  assert(static_cast<NimBLEDeviceCallbacks&>(deviceCallbacks).onStoreStatus(&full,nullptr)==BLE_HS_ENOMEM);
+ }
+ windowUntil=0;ask(1,"\"op\":\"settings.get\"");loops(5);assert(!attempts && readRest(1).size()>200);
+ assert(!unpaired && fakeServer.disconnected.empty());hangUp();
+
+ // NimBLE's flash writes wait for the LEDs, once each, after any restart.
+ for(int restart=0;restart<2;++restart) {
+  flashWrites=flashGuards=0;ble_store_value value{};
+  assert(ble_hs_cfg.store_write_cb(BLE_STORE_OBJ_TYPE_CCCD,&value)==7 && flashWrites==1 && flashGuards==1);
+  now+=20000;assert(ble_acquire_network());networkLease=false;resume();
+ }
 
  // Suspending for an update, and a bond reset at the next start, both clear it.
  dial();startReply();uint32_t before=sessionEpoch;bondResetPending=true;

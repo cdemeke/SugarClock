@@ -23,6 +23,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <nimble/porting/nimble/include/os/os_mbuf.h>
+#include <esp_bt.h>
 
 #ifndef SUGARCLOCK_BLE_COEXIST_TEST
 #define SUGARCLOCK_BLE_COEXIST_TEST 0
@@ -57,9 +58,11 @@ uint32_t networkWaitingSince=0;
 // Reply notifications. Guarded by mutex except the lock-free idle check.
 constexpr int NotifyReserve=6; // NimBLE buffers left free for ATT and pairing traffic.
 constexpr uint32_t NotifyBudgetMs=2; // Longest one loop pass keeps starting sends.
+constexpr uint32_t DeliveryWaitMs=2000; // Longer than the phone waits before it reads instead.
 std::atomic<bool> streaming{false};
 bool subscribed=false,pulled=false;
 uint16_t streamOffset=0,sendBuffers=0;
+ble_store_write_fn* storeWrite=nullptr;
 uint16_t workID=0,workLen=0;
 std::atomic<uint32_t> sessionEpoch{0};
 uint32_t workEpoch=0;
@@ -231,16 +234,21 @@ void pushReply() {
  const uint32_t started=millis();
  do {
   const uint16_t handle=connection;
-  const size_t capacity=std::min<size_t>(scble::MaxPacket,std::max<int>(server->getPeerMTU(handle)-3,0));
+  // Ask the driver first: with no room, a send could hold this task for 2 seconds.
+  const int mtu=esp_vhci_host_check_send_available() ? server->getPeerMTU(handle) : 0;
+  const size_t capacity=std::min<size_t>(scble::MaxPacket,std::max(mtu-3,0));
   uint8_t packet[scble::MaxPacket];size_t len=0;uint32_t epoch;uint16_t id,offset;
-  { Guard g;if(!streaming || !subscribed || capacity<=scble::Header) return;
+  { Guard g;if(!streaming || !subscribed) return;
     epoch=sessionEpoch;id=responseID;offset=streamOffset;
     if(offset==responseLen) {
      // Handed to the stack is not delivered: keep the network from pausing
-     // Bluetooth until the phone has acknowledged every piece.
+     // Bluetooth until the phone has acknowledged every piece. Stop waiting if
+     // that count never recovers, or it would hold back glucose requests.
      if(ble_hs_hci_avail_pkts>=sendBuffers) {streaming=responsePending=false;lastActivity=millis();}
+     else if(millis()-lastActivity>=DeliveryWaitMs) streaming=responsePending=false;
      return;
     }
+    if(capacity<=scble::Header) return;
     len=std::min<size_t>(capacity-scble::Header,responseLen-offset);
     scble::header(packet,1,id,offset,responseLen);memcpy(packet+scble::Header,response+offset,len); }
   if(os_msys_num_free()<NotifyReserve) return; // Resume on a later pass.
@@ -364,6 +372,10 @@ void ble_init() {
  if(!NimBLEDevice::init(name)) { Serial.println("[BLE] Unavailable; normal clock operation continues");return; }
  sendBuffers=ble_hs_hci_avail_pkts; // Host is synchronized and no phone can be connected yet.
  NimBLEDevice::setDeviceCallbacks(&deviceCallbacks);
+ // init() reinstalls NimBLE's own writer each time. Keep its flash writes (bonds
+ // and subscriptions) out of LED transfers, like every other flash write.
+ storeWrite=ble_hs_cfg.store_write_cb;
+ ble_hs_cfg.store_write_cb=[](int type,const ble_store_value* value) {DisplayFlashGuard guard;return storeWrite(type,value);};
  if(config_bond_reset_pending() && NimBLEDevice::deleteAllBonds()) config_bond_reset_finished();
  NimBLEDevice::setSecurityAuth(true,true,true);ble_hs_cfg.sm_sc_only=1;
  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID);

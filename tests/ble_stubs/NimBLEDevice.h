@@ -38,11 +38,12 @@ constexpr int BLE_HS_ENOMEM=6;
 struct ble_addr_t {uint8_t type;uint8_t val[6];};
 struct ble_store_value {struct {ble_addr_t peer_addr;} sec;};
 enum {BLE_STORE_EVENT_OVERFLOW=1,BLE_STORE_EVENT_FULL=2};
-enum {BLE_STORE_OBJ_TYPE_OUR_SEC=1,BLE_STORE_OBJ_TYPE_PEER_SEC=2};
+enum {BLE_STORE_OBJ_TYPE_OUR_SEC=1,BLE_STORE_OBJ_TYPE_PEER_SEC=2,BLE_STORE_OBJ_TYPE_CCCD=3};
 struct ble_store_status_event {int event_code;struct {int obj_type;const ble_store_value* value;} overflow;};
-inline int ble_store_util_bonded_peers(ble_addr_t*,int* count,int) {*count=0;return 0;}
-inline int ble_gap_unpair(const ble_addr_t*) {return 0;}
-struct HostConfig {int sm_sc_only=0;};
+inline int ble_store_util_bonded_peers(ble_addr_t* peers,int* count,int) {*count=1;peers[0]={0,{9}};return 0;}
+int ble_gap_unpair(const ble_addr_t*);
+typedef int ble_store_write_fn(int,const ble_store_value*);
+struct HostConfig {int sm_sc_only=0;ble_store_write_fn* store_write_cb=nullptr;};
 extern HostConfig ble_hs_cfg;
 enum {BLE_SM_PAIR_KEY_DIST_ENC=1,BLE_SM_PAIR_KEY_DIST_ID=2,BLE_HS_IO_DISPLAY_ONLY=0};
 struct NimBLEAddress {ble_addr_t address{};const ble_addr_t* getBase() const {return &address;}};
@@ -120,7 +121,7 @@ struct NimBLEAdvertising {
  bool setName(const char*) {return true;}
 };
 struct NimBLEDevice {
- static bool init(const char*) {return true;}
+ static bool init(const char*);
  static bool deinit(bool) {return true;}
  static void setDeviceCallbacks(NimBLEDeviceCallbacks*) {}
  static bool deleteAllBonds() {return true;}
