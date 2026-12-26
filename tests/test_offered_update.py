@@ -41,7 +41,9 @@ class OfferedUpdateTests(unittest.TestCase):
             "static void ota_section(JsonObject o) {\n" + ble[ble.index('o["pairing_open"]=windowOpen();') + 30:])
         cls.exe = str(tmp / "offered-update")
         subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Iinclude", "-I" + str(tmp),
+                        "-Wno-unused-variable", "-Wno-unused-but-set-variable",
+                        # GCC cannot see that the check-in's existing "HH:MM" text always fits.
+                        "-Wno-format-truncation", "-Iinclude", "-I" + str(tmp),
                         "-I" + str(library), "tests/test_offered_update.cpp", "src/fleet_policy.cpp",
                         "src/semver.cpp", "-o", cls.exe], cwd=ROOT, check=True)
 
