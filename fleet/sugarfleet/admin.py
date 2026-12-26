@@ -151,6 +151,16 @@ def device_list_page():
     return render_template("devices.html", devices=devices)
 
 
+def _recent_commands(connection, device_id, limit):
+    # Read newest first, sorting only within each second. Preserve the previous
+    # commands_pending_device scan order for ties, including at the cutoff.
+    return connection.execute(
+        "SELECT * FROM commands INDEXED BY commands_device_history "
+        "WHERE device_id=? ORDER BY created_at DESC, status, expires_at, rowid LIMIT ?",
+        (device_id, limit),
+    ).fetchall()
+
+
 @bp.get("/devices/<int:device_id>")
 @admin_required
 def device_detail_page(device_id):
@@ -160,10 +170,7 @@ def device_detail_page(device_id):
     ).fetchone()
     if not device:
         return render_template("not_found.html"), 404
-    commands = connection.execute(
-        "SELECT * FROM commands WHERE device_id=? ORDER BY created_at DESC LIMIT 30",
-        (device_id,),
-    ).fetchall()
+    commands = _recent_commands(connection, device_id, 30)
     return render_template(
         "device_detail.html",
         device=_device_json(device, detail=True),
@@ -210,10 +217,7 @@ def api_device(device_id):
     ).fetchone()
     if not row:
         raise ApiError("device_not_found", "device not found", 404)
-    commands = connection.execute(
-        "SELECT * FROM commands WHERE device_id=? ORDER BY created_at DESC LIMIT 100",
-        (device_id,),
-    ).fetchall()
+    commands = _recent_commands(connection, device_id, 100)
     return {
         "device": _device_json(row, detail=True),
         "commands": [_command_json(item) for item in commands],

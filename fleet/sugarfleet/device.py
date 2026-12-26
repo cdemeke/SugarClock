@@ -246,8 +246,11 @@ def check_in():
         "AND expires_at<=?",
         (device["id"], now),
     )
+    # An ordered scan of the history index can walk every completed command
+    # on an idle check-in. Seek directly to the live statuses instead.
     pending = connection.execute(
-        "SELECT id, type, payload_json, created_at, expires_at FROM commands "
+        "SELECT id, type, payload_json, created_at, expires_at "
+        "FROM commands INDEXED BY commands_pending_device "
         "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "
         "ORDER BY created_at, id LIMIT 16",
         (device["id"], now),
