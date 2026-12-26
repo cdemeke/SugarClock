@@ -399,7 +399,12 @@ void ble_loop() {
  memset(work,0,sizeof(work));
 }
 void ble_render() {
- if((!enabled && !suspended) || ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
+ if(!enabled && !suspended) return;
+ auto live=[](uint32_t end) {return end && int32_t(end-millis())>0;};
+ // Skip locked priority reads only when there's no overlay. Re-read deadlines
+ // after those checks since a passkey can expire or be cleared in the meantime.
+ if(!windowOpen() && !live(identifyUntil) && !live(passkeyUntil)) return;
+ if(ota_is_busy() || buzzer_is_active() || notify_is_urgent()) return;
  // Urgent lows still preempt pairing, while urgent highs allow pairing and passkey display.
  // Match the engine's freshness rules so a stale urgent low cannot hide pairing.
  if(engine_urgent_low_active()) return;
@@ -412,13 +417,12 @@ void ble_render() {
     if(hexGlyphs[v] & (1 << (14-y*3-x))) display_draw_pixel(4+d*4+x,1+y,col);
   }
  };
- uint32_t until=passkeyUntil;
- if(enabled && until && int32_t(until-millis())>0) {
+ if(enabled && live(passkeyUntil)) {
   // Six 3x5 digits fit in 24 pixels; no scrolling or truncation of the pairing code.
   char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));display_clear();display_set_transition_level(255);
   drawHex6(code,display_color(0,220,220));
   display_show();
- } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
+ } else if(live(identifyUntil)) {
   display_clear();display_set_transition_level(255);
   display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();

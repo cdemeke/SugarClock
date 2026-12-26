@@ -12,11 +12,17 @@ static char identity[20]="DC20F8319D48";
 struct Reading {bool valid=true;int glucose=100;} reading;
 struct Config {bool glucose_enabled=true;int thresh_urgent_low=55,thresh_urgent_high=300;} cfg;
 bool windowOpen() {return admission;}
-bool ota_is_busy() {return updating;}
-bool buzzer_is_active() {return buzzing;}
-bool notify_is_urgent() {return urgent;}
+static unsigned priorityChecks=0;
+static void (*duringLowCheck)()=nullptr;
+bool ota_is_busy() {++priorityChecks;return updating;}
+bool buzzer_is_active() {++priorityChecks;return buzzing;}
+bool notify_is_urgent() {++priorityChecks;return urgent;}
 static bool stale=false;
-bool engine_urgent_low_active() {return cfg.glucose_enabled && reading.valid && !stale && reading.glucose<cfg.thresh_urgent_low;}
+bool engine_urgent_low_active() {
+ ++priorityChecks;
+ if(duringLowCheck) duringLowCheck();
+ return cfg.glucose_enabled && reading.valid && !stale && reading.glucose<cfg.thresh_urgent_low;
+}
 // The test runner supplies the actual renderer body from ble_manager.cpp.
 #include "ble_render.inc"
 static void frame(char expected) {
@@ -66,4 +72,34 @@ int main() {
  assert(FastLED.last[7].r=='H');
  reading.glucose=40;frame('G');reading.glucose=100;
  now=identifyUntil;frame('G');
+
+ // Idle passes leave the entire foreground frame alone, even with expired markers.
+ const auto foreground=FastLED;
+ priorityChecks=0;
+ passkeyUntil=now-1;
+ ble_render();
+ assert(passkeyUntil==now-1 && identifyUntil==now);
+ passkeyUntil=identifyUntil=0;
+ for(int i=0;i<60000;++i) ble_render();
+ assert(priorityChecks==0 && FastLED.shows==foreground.shows);
+
+ // A live deadline across rollover must reach every guard. It may expire or
+ // be canceled while checking glucose, before the renderer chooses an overlay.
+ auto checkCanceled=[&](void (*cancel)()) {
+  priorityChecks=0;
+  duringLowCheck=cancel;
+  ble_render();
+  duringLowCheck=nullptr;
+  assert(priorityChecks==4 && FastLED.shows==foreground.shows);
+  assert(FastLED.brightness==foreground.brightness);
+  assert(memcmp(FastLED.last,foreground.last,sizeof(FastLED.last))==0);
+ };
+ now=UINT32_MAX;passkeyUntil=1;
+ checkCanceled([] {passkeyUntil=0;});
+ passkeyUntil=1;
+ checkCanceled([] {now=1;});
+ identifyUntil=now+1;
+ checkCanceled([] {now=identifyUntil;});
+ admission=true;
+ checkCanceled([] {admission=false;});
 }
