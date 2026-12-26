@@ -249,6 +249,80 @@ test('country toggles keep the button, other open cities and following rows in p
   assert.equal(app.calls.length, 1);
 });
 
+test('equivalent ranges keep live cities and country controls while updating the selected window', async () => {
+  const counts = {'Toronto, CA': 2, CA: 1};
+  for (let i = 0; i < 1000; i++) counts[`City ${i}, US`] = 1;
+  const days = [7, 30, 90, 'all'];
+  const snapshot = () => payload({breakdowns: Object.fromEntries(days.map(day =>
+    [day, {feature_denominator: 1003, location_counts: {...counts}}]))});
+  const app = await boot(snapshot());
+  const root = app.node('location-counts');
+  const range = app.node('locations-range');
+  const [list] = root.children;
+  const [us, cities, canada] = list.children;
+  const original = [...cities.children];
+  assert.equal(original.length, 1000);
+  for (let i = 0; i < 10; i++) {
+    const index = i % days.length;
+    range.children[index].listeners.click();
+    assert.deepEqual(range.children.map(button => button.attributes['aria-pressed']), days.map((_, j) => String(j === index)));
+    const description = app.node('locations-description').textContent;
+    assert.ok(description.includes(index === 3 ? 'All installations' : `last ${days[index]} days`));
+    assert.ok(root.children[0] === list && list.children[0] === us && list.children[2] === canada);
+    assert.ok(list.children[1] === cities && original.every((row, j) => row === cities.children[j]));
+  }
+  assert.equal(app.calls.length, 1);
+  us.listeners.click();
+  canada.listeners.click();
+  range.children[3].listeners.click();
+  app.respond(snapshot());
+  await app.refresh();
+  assert.ok(root.children[0] === list);
+  assert.deepEqual(root.all('a').map(row => row.href), ['/admin/devices?location=Toronto%2C%20CA', '/admin/devices?location=CA']);
+  canada.listeners.click();
+  assert.equal(root.all('a').length, 0);
+  us.listeners.click();
+  assert.equal(root.all('a').length, 1000);
+});
+
+test('small ranges invalidate rows on denominator, count, label and language changes', async t => {
+  const breakdown = (total, counts) => ({feature_denominator: total, location_counts: counts});
+  const data = payload({breakdowns: {
+    30: breakdown(4, {'Boston, US': 3, 'Dallas, US': 1}),
+    7: breakdown(8, {'Boston, US': 3, 'Dallas, US': 1}),
+    90: breakdown(8, {'Boston, US': 1, 'Dallas, US': 3}),
+    all: breakdown(8, {'Austin, US': 1, 'Dallas, US': 3}),
+  }});
+  const app = await boot(data);
+  const root = app.node('location-counts');
+  const select = index => app.node('locations-range').children[index].listeners.click();
+  select(0);
+  assert.equal(root.all('button')[0].children[1].textContent, '4 · 50%');
+  select(2);
+  assert.deepEqual(root.all('a').map(row => row.textContent), ['Dallas3', 'Boston1']);
+  select(3);
+  assert.equal(root.all('a')[1].href, '/admin/devices?location=Austin%2C%20US');
+  const [list] = root.children;
+  select(3);
+  assert.equal(root.children[0], list);
+  t.mock.getter(I18n, 'language', () => 'fr');
+  select(3);
+  assert.notEqual(root.children[0], list);
+});
+
+test('tied city labels with equivalent collation preserve the selected range’s input order', async () => {
+  const first = 'Café, FR', second = 'Cafe\u0301, FR';
+  const app = await boot(payload({breakdowns: {
+    30: {feature_denominator: 2, location_counts: {[first]: 1, [second]: 1}},
+    7: {feature_denominator: 2, location_counts: {[second]: 1, [first]: 1}},
+  }}));
+  const links = () => app.node('location-counts').all('a').map(row => row.href);
+  const before = links();
+  assert.equal(before.length, 2);
+  app.node('locations-range').children[0].listeners.click();
+  assert.deepEqual(links(), before.reverse());
+});
+
 test('country choices survive range changes and refresh with new city data and scale', async () => {
   const app = await boot(payload({breakdowns: {
     30: {feature_denominator: 7, location_counts: {'Boston, US': 3, 'Dallas, US': 2, 'Toronto, CA': 1, CA: 1}},

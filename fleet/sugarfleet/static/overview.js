@@ -434,13 +434,22 @@
     renderFeatures(data.feature_counts, data.feature_denominator ?? summaryData.counts.active_30d);
   }
 
+  let renderedLocationKey;
   function renderLocationSection() {
-    const data = summaryData.breakdowns?.[locationsRange] || summaryData;
+    const breakdown = summaryData.breakdowns?.[locationsRange];
     renderBreakdownRange('locations-range', locationsRange, days => { locationsRange = days; renderLocationSection(); });
     I18n.text(target('locations-description'), locationsRange === 'all'
       ? 'All installations that have checked in, grouped by country. IP estimates may be inaccurate or unavailable. Locations are cleared after 90 days without contact.'
       : I18n.message('Active in the last {0} days, grouped by country. IP estimates may be inaccurate or unavailable.', [locationsRange]));
-    renderLocations(data.location_counts, summaryData.breakdowns?.[locationsRange]?.feature_denominator ?? summaryData.counts.active_30d);
+    const counts = (breakdown || summaryData).location_counts;
+    const total = breakdown?.feature_denominator ?? summaryData.counts.active_30d;
+    // Preserve JSON key order because tied labels can compare equal in the browser locale.
+    // Country toggles already update the live rows in place.
+    const key = JSON.stringify([I18n.language, globalThis.navigator?.language, total, counts]);
+    if (key === renderedLocationKey) return;
+    renderedLocationKey = undefined;
+    renderLocations(counts, total);
+    renderedLocationKey = key;
   }
 
   function renderFeatures(features, total) {
