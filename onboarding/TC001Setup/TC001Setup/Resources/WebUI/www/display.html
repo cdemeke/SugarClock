@@ -137,6 +137,7 @@
         });
 
         let glucoseDisplayLocked = false;
+        let statusRequest=0, statusApplied=0;
         function updateDisplayLock(locked){
             const wasLocked=glucoseDisplayLocked;
             glucoseDisplayLocked=locked===true;
@@ -171,10 +172,16 @@
         }
 
         async function refresh(){
+            const request=++statusRequest;
+            const initial=request===1&&!document.hidden?{mono:performance.now(),wall:Date.now()}:null;
+            let sr;
             try{
-                const sr=await fetch('/api/status');
+                sr=await fetch('/api/status');
                 if(!sr.ok)throw new Error('Status unavailable');
                 const d=await sr.json();
+                // Slow polls may overlap. Never replace a newer result or a navigation lock.
+                if(request<statusApplied)return;
+                statusApplied=request;
                 latestReading=d;
                 updateDisplayLock(d.glucose_display_locked);
                 // Status carries its own units preference so readings and labels stay atomic.
@@ -184,7 +191,18 @@
                 I18n.text(document.getElementById('wifi-rssi'), I18n.message("{0} dBm", [d.wifi_rssi]));
                 I18n.text(document.getElementById('failure-count'), d.failure_count ?? 0, false);
                 I18n.text(document.getElementById('uptime'), Number.isFinite(d.uptime_sec) ? fmtUp(d.uptime_sec) : '--', false);
-            }catch(e){latestReading=null;renderReading();I18n.text(document.getElementById('glucose-value'), 'ERR');}
+            }catch(e){
+                if(request<statusApplied)return;
+                statusApplied=request;
+                // Only a rejected fetch qualifies, never an HTTP, JSON or rendering error.
+                if(initial&&!sr&&e?.name==='TypeError'){
+                    // Count sleep and delayed timers against the same first-second window.
+                    const canRetry=()=>request===statusRequest&&!document.hidden&&
+                        Math.max(performance.now()-initial.mono,Date.now()-initial.wall)<1000;
+                    if(canRetry())setTimeout(()=>{if(canRetry())refresh();},250);
+                }
+                latestReading=null;renderReading();I18n.text(document.getElementById('glucose-value'), 'ERR');
+            }
         }
 
         async function loadCapabilities(){
@@ -209,6 +227,8 @@
         }
 
         async function changeDisplay(direction){
+            // Cancel any startup retry now. The POST result also supersedes polls started while it was pending.
+            statusApplied=++statusRequest;
             const status=document.getElementById('display-control-status');
             const buttons=document.querySelectorAll('.display-nav-btn');
             buttons.forEach(button=>button.disabled=true);
@@ -216,6 +236,7 @@
             try{
                 const response=await fetch('/api/display/'+direction,{method:'POST'});
                 const result=await response.json();
+                statusApplied=++statusRequest;
                 updateDisplayLock(result.locked);
                 if(!response.ok)throw new Error(result.error||'Unable to change display');
                 if(result.mode)I18n.text(document.getElementById('display-state'), friendlyMode(result.mode));
