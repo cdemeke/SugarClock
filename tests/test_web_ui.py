@@ -21,10 +21,6 @@ class Elements(HTMLParser):
 
 
 class ConfigurationUITests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('node'), 'Node required for notification page tests')
-    def test_notification_sends(self):
-        subprocess.run(['node', '--test', 'tests/test_notify.cjs'], cwd=ROOT, check=True)
-
     def test_hints_are_styled_outside_form_groups(self):
         css = (WEB / 'style.css').read_text()
         rule = re.search(r'^\.hint\s*\{([^}]+)\}', css, re.MULTILINE).group(1)
@@ -63,6 +59,10 @@ class ConfigurationUITests(unittest.TestCase):
         self.assertIn('weatherKeySaved = c.has_weather_api_key === true', source)
         for event, target in (('change', 'weather_enabled'), ('input', 'weather_api_key')):
             self.assertIn(f"getElementById('{target}').addEventListener('{event}', updateWeatherKeyState)", source)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required for notification page tests')
+    def test_notification_sends(self):
+        subprocess.run(['node', '--test', 'tests/test_notify.cjs'], cwd=ROOT, check=True)
 
     def test_installer_web_assets_match_device(self):
         bundled = ROOT / 'onboarding/TC001Setup/TC001Setup/Resources/WebUI/www'
