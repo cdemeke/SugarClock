@@ -205,13 +205,14 @@ static NetCheckResult run_probe(Step wanted, const char* host) {
         return NC_UNKNOWN;
     }
 
-    if (data) {
-        // The clock cannot hold two TLS sessions, so a glucose request due soon goes first.
-        if (uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS && http_fetch_due_within(TLS_PROBE_MAX_MS)) {
-            return NC_UNKNOWN;
-        }
-        if (!ble_acquire_network()) return NC_UNKNOWN;
+    // A glucose request due soon goes first. The clock cannot hold two TLS sessions,
+    // and a slow time-server lookup would hold memory through that request's own. The
+    // provider lookup need not wait: the request cannot start TLS without that answer.
+    if (wanted != STEP_DNS && uint32_t(millis() - step_ready_ms) < GLUCOSE_FIRST_MS &&
+        http_fetch_due_within(TLS_PROBE_MAX_MS)) {
+        return NC_UNKNOWN;
     }
+    if (data && !ble_acquire_network()) return NC_UNKNOWN;
     // Too little memory would fail the handshake and look like a blocked provider.
     const bool room = !data || (ESP.getFreeHeap() >= TLS_MIN_HEAP && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK);
     probe.step = wanted;

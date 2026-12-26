@@ -794,6 +794,53 @@ void test_glucose_goes_first() {
     assert(netcheck_data() == NC_OK && leases == releases);
 }
 
+void test_time_lookup_yields_to_glucose() {
+    // The provider lookup starts at once, so an outage is explained without delay.
+    start_lookup();
+    finish_worker();
+    netcheck_init();
+    glucoseDue = true;
+    netcheck_loop();
+    now += SETTLE_MS;
+    netcheck_loop();
+    netcheck_loop();
+    assert(worker && step == STEP_DNS);
+    finish_worker();
+    glucoseDue = false;
+    netcheck_loop();
+    run_pass();
+    assert(step == STEP_NTP && netcheck_data() == NC_OK);
+
+    // The time server's name can stay silent while the provider works. Its lookup
+    // must not hold memory during the request, nor be put off forever.
+    glucoseDue = true;
+    const unsigned before = tasks;
+    const uint32_t began = step_ready_ms;
+    for (; now - began < 30000; now += 100) netcheck_loop();
+    assert(!worker && tasks == before && netcheck_running() && netcheck_ntp() == NC_UNKNOWN);
+    glucoseDue = false;
+    netcheck_loop();
+    assert(worker && taskStack == 4096);
+    finish_worker();
+    udp.replySize = 48;
+    netcheck_loop();
+    assert(netcheck_ntp() == NC_OK && !netcheck_running());
+
+    prepare_ntp();
+    glucoseDue = true;
+    now = step_ready_ms + 59999;
+    netcheck_loop();
+    assert(!worker);
+    ++now;
+    netcheck_loop();
+    assert(worker && netcheck_ntp() == NC_UNKNOWN);
+    finish_worker();
+    glucoseDue = false;
+    udp.replySize = 48;
+    netcheck_loop();
+    assert(netcheck_ntp() == NC_OK);
+}
+
 void test_demo_mode_leaves_bluetooth_alone() {
     start_lookup();
     finish_worker();
@@ -821,5 +868,6 @@ int main() {
     test_event_during_the_pass();
     test_repeated_reconnects();
     test_glucose_goes_first();
+    test_time_lookup_yields_to_glucose();
     test_demo_mode_leaves_bluetooth_alone();
 }
