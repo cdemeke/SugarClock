@@ -31,7 +31,32 @@ final class PixelPetArtworkTests:XCTestCase {
             XCTAssertEqual(pet.pixels(frame:nil).count,256)
             XCTAssertEqual(pet.rows.count,8)
             XCTAssertTrue(pet.rows.allSatisfy {$0.count==32})
+            XCTAssertEqual(pet.pixels(frame:nil),pet.rows.flatMap {$0.map {PixelPetArtwork.palette[$0] ?? 0}})
             XCTAssertNotEqual(pet.pixels(frame:0),pet.pixels(frame:7))
+        }
+    }
+    func testFrameLimitsAndHappyTransitions() {
+        for pet in PixelPetArtwork.allCases {
+            for frame in [Int.min,-1] {
+                XCTAssertEqual(pet.pixels(frame:frame),pet.pixels(frame:0))
+            }
+            for frame in [0,2,3,13,14,15,16,19,20,79,80,95,96,999_999] {
+                XCTAssertEqual(pet.pixels(frame:1_000_000+frame),pet.pixels(frame:frame))
+            }
+            XCTAssertEqual(pet.pixels(frame:Int.max),pet.pixels(frame:Int.max % 1_000_000))
+            XCTAssertEqual(pet.pixels(frame:3),pet.pixels(frame:7))
+            XCTAssertNotEqual(pet.pixels(frame:95),pet.pixels(frame:96))
+            XCTAssertEqual(pet.pixels(frame:96),pet.pixels(frame:nil))
+        }
+    }
+    func testBobbingPreservesPhaseAndExpression() {
+        // Each pair has the same expression and phase, one row lower in the second frame.
+        let pairs:[(PixelPetArtwork,Int,Int)] = [
+            (.fish,7,20), (.ghost,33,20), (.ghost,7,82), (.ghost,0,14)
+        ]
+        for (pet,upper,lower) in pairs {
+            let shifted=Array(repeating:UInt32(0),count:32)+pet.pixels(frame:upper).dropLast(32)
+            XCTAssertEqual(pet.pixels(frame:lower),shifted)
         }
     }
 }
