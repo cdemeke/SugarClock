@@ -61,8 +61,8 @@ class LiveDisplayPoller(
     private var activeIdentity: String? = null
     private var consecutiveFailures = 0
     private var etag: String? = null
-    private var retryArmed = false
-    private var lastRetryMs: Long? = null
+    private var verifiedStreak = 0
+    private var framesToArm = 1
 
     private fun ClockState.ownsDisplay(host: String, identity: String) =
         foreground && sessionReady && activeLink?.host == host && selected?.id == identity
@@ -112,7 +112,7 @@ class LiveDisplayPoller(
     }
 
     private fun cancelRequests() {
-        retryArmed = false
+        verifiedStreak = 0
         readingJob?.cancel()
         readingJob = null
         pollJob?.cancel()
@@ -125,6 +125,7 @@ class LiveDisplayPoller(
         frameExpiry = null
         activeHost = null
         activeIdentity = null
+        framesToArm = 1
         consecutiveFailures = 0
         etag = null
         _state.value = if (clearFrame) {
@@ -166,7 +167,7 @@ class LiveDisplayPoller(
         val expected = activeIdentity ?: return
         val polling = pollJob ?: return
         if (_state.value.switching) return
-        retryArmed = false
+        verifiedStreak = 0
         _state.value = _state.value.copy(switching = true)
         try {
             coordinator.stepDisplay(direction)?.let { mode ->
@@ -227,8 +228,8 @@ class LiveDisplayPoller(
     }
 
     internal suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
-        val armed = retryArmed
-        retryArmed = false
+        val streak = verifiedStreak
+        verifiedStreak = 0
         if (!canPoll(host, expectedIdentity)) return FRAME_INTERVAL_MS
         val polling = pollJob
         val owner = dashboard?.dashboardSession(host, expectedIdentity)
@@ -245,13 +246,12 @@ class LiveDisplayPoller(
         val resp = result.getOrNull()
         if (resp == null) {
             recordFailure()
-            // Advance just the next scheduled GET. A second loss follows normal
-            // backoff, and a stream alternating good and lost frames is rate limited.
-            val now = nowMs()
-            if (armed && polling != null && polling === coroutineContext[Job] && !_state.value.switching &&
-                result.exceptionOrNull()?.isDroppedRead() == true && now - started in 0 until EARLY_LOSS_MS &&
-                lastRetryMs?.let { now - it < RETRY_COOLDOWN_MS } != true) {
-                lastRetryMs = now
+            // Advance one scheduled GET. After that, elapsed time alone cannot
+            // rearm a flaky connection, even across a brief heartbeat pause.
+            if (streak >= framesToArm && polling != null && polling === coroutineContext[Job] &&
+                !_state.value.switching && result.exceptionOrNull()?.isDroppedRead() == true &&
+                nowMs() - started in 0 until EARLY_LOSS_MS) {
+                framesToArm = REARM_FRAMES
                 return RETRY_DELAY_MS
             }
             return 1_500L
@@ -285,6 +285,10 @@ class LiveDisplayPoller(
             frameExpiry?.cancel()
             frameExpiry = null
         }
+        // Only a full frame starts a run. A verified cache hit may extend it.
+        if (!_state.value.switching && (resp.statusCode == 200 || (resp.statusCode == 304 && streak > 0))) {
+            verifiedStreak = (streak + 1).coerceAtMost(framesToArm)
+        }
         return when (resp.statusCode) {
             204 -> {
                 consecutiveFailures = 0
@@ -292,13 +296,11 @@ class LiveDisplayPoller(
                 250L
             }
             304 -> {
-                retryArmed = armed
                 consecutiveFailures = 0
                 _state.value = _state.value.copy(modeName = nextMode, live = true)
                 FRAME_INTERVAL_MS
             }
             else -> {
-                retryArmed = !_state.value.switching
                 consecutiveFailures = 0
                 etag = resp.headers["etag"]
                 _state.value = _state.value.copy(
@@ -326,7 +328,7 @@ class LiveDisplayPoller(
         private const val FRAME_INTERVAL_MS = 350L
         private const val EARLY_LOSS_MS = 250L
         private const val RETRY_DELAY_MS = 50L
-        private const val RETRY_COOLDOWN_MS = 5_000L
+        private const val REARM_FRAMES = 32 // At least 11 seconds at the normal poll interval.
         const val COLUMNS = 32
         const val ROWS = 8
         const val BYTE_COUNT = COLUMNS * ROWS * 3

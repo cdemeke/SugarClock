@@ -79,8 +79,91 @@ class LiveDisplayRecoveryTests {
         testScheduler.advanceTimeBy(5_400)
         assertEquals(listOf(0L, 350L, 400L, 1900L, 2250L, 3750L, 4100L, 5600L), starts)
         assertNull(http.requests[3].headers["If-None-Match"])
-        testScheduler.advanceTimeBy(200)
-        assertEquals(listOf(5950L, 6000L), starts.takeLast(2))
+        testScheduler.advanceTimeBy(1_650)
+        assertEquals(listOf(5950L, 7450L), starts.takeLast(2))
+    }
+
+    @Test fun alternatingLossesGetOnlyOneFastRetryEvenAcrossHeartbeatPauses() = runTest {
+        val starts = mutableListOf<Long>()
+        val http = Frames { n ->
+            starts.add(testScheduler.currentTime)
+            delay(30)
+            if (n % 2 == 0) throw SocketException("connection reset")
+            good
+        }
+        val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime })
+        poller.updateDashboard(ready, host, identity)
+        repeat(3) {
+            testScheduler.advanceTimeBy(19_960)
+            poller.updateDashboard(ready.copy(busy = true, checkingConnection = true), host, identity)
+            testScheduler.advanceTimeBy(40)
+            poller.updateDashboard(ready, host, identity)
+        }
+        assertEquals(listOf(0L, 380L, 460L), starts.take(3))
+        assertEquals(1, starts.zipWithNext().count { (a, b) -> b - a == 80L })
+        poller.stop()
+    }
+
+    @Test fun rearmingRequiresAnUnbrokenRunOfVerifiedFramesOrConditionalReplies() = runTest {
+        for (count in listOf(31, 32)) {
+            val starts = mutableListOf<Long>()
+            val http = Frames { n ->
+                starts.add(testScheduler.currentTime)
+                when (n) {
+                    1, 3 -> good
+                    2, 3 + count -> throw EOFException()
+                    else -> cached
+                }
+            }
+            val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime })
+            poller.start(host, identity)
+            val untilLoss = 400L + 350L * count
+            val nextLoss = testScheduler.currentTime + untilLoss
+            testScheduler.advanceTimeBy(untilLoss + 51)
+            assertEquals(if (count == 32) nextLoss + 50 else nextLoss, starts.last())
+            assertEquals("v1", http.requests.last().headers["If-None-Match"])
+            poller.stop()
+        }
+    }
+
+    @Test fun healthyFramesAndCacheHitsKeepTheirOriginalCadence() = runTest {
+        for (response in listOf(good, cached)) {
+            val http = Frames { n ->
+                delay(30)
+                if (n == 1) good else response
+            }
+            val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime })
+            poller.start(host, identity)
+            testScheduler.advanceTimeBy(380L * 200)
+            assertEquals(200, http.requests.size)
+            assertTrue(poller.state.value.live)
+            poller.stop()
+        }
+    }
+
+    @Test fun aDifferentClockAtTheSameAddressMustEarnItsOwnFirstRetry() = runTest {
+        val secondId = "ABCDEF123456"
+        val second = good.copy(headers = mapOf("x-device-id" to secondId, "etag" to "v2"))
+        val http = Frames { n ->
+            when (n) {
+                1, 3 -> good
+                2, 4, 6 -> throw EOFException()
+                else -> second
+            }
+        }
+        val poller = LiveDisplayPoller(backgroundScope, http, { testScheduler.currentTime })
+        poller.start(host, identity)
+        testScheduler.advanceTimeBy(401)
+        assertEquals(3, http.requests.size)
+        poller.start(host, secondId)
+        testScheduler.advanceTimeBy(1_500)
+        assertEquals(4, http.requests.size)
+        assertNull(http.requests.last().headers["If-None-Match"])
+        assertFalse(poller.state.value.hasFrame)
+        testScheduler.advanceTimeBy(401)
+        assertEquals(7, http.requests.size)
+        assertEquals("v2", http.requests.last().headers["If-None-Match"])
+        assertTrue(poller.state.value.live)
     }
 
     @Test fun coldSlowPermanentMalformedAndUnverifiedReadsKeepNormalBackoff() = runTest {
