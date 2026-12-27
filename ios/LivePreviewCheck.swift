@@ -181,7 +181,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         poller.stop()
     }
 
-    /// One quick loss gets a new picture. Success must not immediately renew the allowance.
+    /// Even two good polls cannot renew the allowance during the cooldown.
     static func quickLoss() async {
         let host = "quick-loss", poller = LiveDisplayPoller()
         defer { poller.stop() }
@@ -199,10 +199,37 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         expect(elapsed < .seconds(1) && ClockFixture.count(host) == 3,
                "Expected one fast retry, saw \(ClockFixture.count(host)) GETs in \(elapsed)")
 
+        await until("two normal polls") { ClockFixture.count(host) >= 5 }
         ClockFixture.place(drop, at: host)
         await until("another loss") { !poller.live }
         await pause(800)
-        expect(ClockFixture.count(host) == 4 && poller.hasFrame, "A success bypassed the cooldown")
+        expect(ClockFixture.count(host) == 6 && poller.hasFrame, "Good polls bypassed the cooldown")
+    }
+
+    /// Alternate past the five-second cooldown, then send two verified 304s.
+    static func alternatingLoss() async {
+        let host = "alternating-loss", poller = LiveDisplayPoller()
+        defer { poller.stop() }
+        var drop = mine
+        drop.drops = true
+        ClockFixture.place(mine, at: host)
+        for _ in 0..<5 {
+            ClockFixture.replace(at: host, with: drop)
+            ClockFixture.replace(at: host, with: mine)
+        }
+        ClockFixture.replace(at: host, with: mine)
+        ClockFixture.replace(at: host, with: drop)
+        ClockFixture.replace(at: host, with: mine)
+
+        poller.start(host: host, expectedIdentity: mine.identity)
+        await until("third loss") { ClockFixture.count(host) >= 6 }
+        await until("fifth loss") { ClockFixture.count(host) >= 10 }
+        await pause(700)
+        expect(ClockFixture.count(host) == 10 && !poller.live, "Alternating replies renewed the fast retry")
+        await until("loss after two good polls") { ClockFixture.count(host) >= 13 }
+        let start = ContinuousClock.now
+        await until("fast retry after recovery") { ClockFixture.count(host) >= 14 && poller.live }
+        expect(start.duration(to: .now) < .seconds(1), "Healthy polling failed to renew the fast retry")
     }
 
     static func persistentLoss() async {
@@ -542,6 +569,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
                 group.addTask { await replacedBeforeIdentityCheck("handover-\(status)", status: status) }
             }
             group.addTask { await quickLoss() }
+            group.addTask { await alternatingLoss() }
             group.addTask { await persistentLoss() }
             for scenario in FailureCase.allCases { group.addTask { await ordinaryBackoff(scenario) } }
             group.addTask { await lateReply("late-reply", drops: false) }

@@ -29,8 +29,10 @@ import SwiftUI
     private var addressVerified = false
     private var consecutiveFailures = 0
     private var etag: String?
-    /// Even alternating losses and good pictures get at most one extra poll per five seconds.
-    private var nextLossRetry = ContinuousClock.now
+    /// After the first retry, require both a cooldown and two consecutive
+    /// verified polls. Alternating drops and replies never establish a streak.
+    private var nextLossRetry: ContinuousClock.Instant?
+    private var healthyPolls = 0
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -98,6 +100,7 @@ import SwiftUI
         pollTask = nil
         generation += 1
         addressVerified = false
+        healthyPolls = 0
         activeHost = nil
         activeIdentity = nil
         consecutiveFailures = 0
@@ -227,6 +230,11 @@ import SwiftUI
             guard !Task.isCancelled, generation == started, request > lastReply,
                   let http = response as? HTTPURLResponse else { return 500 }
             lastReply = request
+            defer {
+                // Count only ordinary polls that left a verified picture live.
+                let healthy = polling && sessionReady && !switching && live && hasFrame && http.statusCode != 204
+                healthyPolls = healthy ? min(healthyPolls + 1, 2) : 0
+            }
             let validStatus = http.statusCode == 204 || http.statusCode == 304 ||
                 (http.statusCode == 200 && data.count == Self.byteCount)
             guard validStatus else {
@@ -264,9 +272,11 @@ import SwiftUI
             lastReply = request
             addressVerified = false
             let now = ContinuousClock.now
-            if mayRetry, !switching, request == lastRequest, live,
+            let retryReady = nextLossRetry.map { now >= $0 && healthyPolls >= 2 } ?? true
+            healthyPolls = 0
+            if mayRetry, retryReady, !switching, request == lastRequest, live,
                (error as? URLError)?.code == .networkConnectionLost,
-               sent.duration(to: now) <= .milliseconds(150), now >= nextLossRetry {
+               sent.duration(to: now) <= .milliseconds(150) {
                 // Treat the pair as one poll for failure accounting. Start over
                 // with fresh identity checks, including both checks on older clocks.
                 nextLossRetry = now.advanced(by: .seconds(5))
