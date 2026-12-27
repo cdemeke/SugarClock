@@ -136,6 +136,16 @@ static volatile bool toggle_rebuild_pending = false;
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
 
+static bool align_toggle_index(DisplayState mode) {
+    for (int i = 0; i < toggle_count; ++i) {
+        if (toggle_order[i] == mode) {
+            toggle_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 void engine_rebuild_toggle_order() {
 #ifdef ARDUINO_ARCH_ESP32
     // Web/BLE handlers run on other FreeRTOS tasks; defer mutation of
@@ -172,15 +182,10 @@ void engine_rebuild_toggle_order() {
         user_mode = STATE_WEATHER_DISPLAY;
     }
 
-    // Reset toggle_index to match current user_mode
-    for (int i = 0; i < toggle_count; i++) {
-        if (toggle_order[i] == user_mode) {
-            toggle_index = i;
-            return;
-        }
+    if (!align_toggle_index(user_mode)) {
+        toggle_index = 0;
+        user_mode = toggle_order[0];
     }
-    toggle_index = 0;
-    user_mode = toggle_order[0];
 }
 
 // Get color for glucose value using custom theme colors from config
@@ -1149,6 +1154,10 @@ void engine_set_default_mode(DisplayState mode) {
     weather_startup_pending = false;
     default_mode = mode;
     user_mode = mode;
+    // Reset can land just before rotation. Start a full interval here and
+    // leave explicit modes outside the rotation alone until the next rebuild.
+    align_toggle_index(mode);
+    engine_reset_auto_cycle();
 }
 
 bool engine_toggle_mode() {
