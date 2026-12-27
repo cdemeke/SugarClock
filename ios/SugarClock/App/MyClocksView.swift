@@ -252,12 +252,7 @@ struct ClockLibraryView: View {
             .buttonStyle(SugarButtonStyle(prominent: false))
             .disabled(!model.canChooseAnotherClock)
         }
-        .task {
-            while !Task.isCancelled {
-                await model.refreshAvailability()
-                try? await Task.sleep(for: .seconds(15))
-            }
-        }
+        .task { await model.monitorAvailability() }
     }
 }
 

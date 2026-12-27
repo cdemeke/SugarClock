@@ -504,7 +504,7 @@ public enum LocalClockSchema {
 
     nonisolated static func probe(host: String, http: LocalHTTP) async -> LocalClockCandidate? {
         func get(_ path: String, timeout: TimeInterval) async -> [String: Any]? {
-            guard let url = URL(string: "http://\(host)\(path)") else { return nil }
+            guard !Task.isCancelled, let url = URL(string: "http://\(host)\(path)") else { return nil }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
             request.httpMethod = "GET"
             guard let (data, code) = try? await http.send(request), (200..<300).contains(code) else { return nil }

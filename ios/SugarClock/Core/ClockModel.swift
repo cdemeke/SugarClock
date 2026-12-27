@@ -186,6 +186,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     let localNetwork:LocalClockNetwork?
     @Published private(set) var availability:[String:ClockAvailability]=[:]
     private var lastAvailabilitySweep:Date?
+    private var librarySuspendedAt:ContinuousClock.Instant?
+    private var lastLibraryWake:ContinuousClock.Instant?
+    private var libraryWait:(deadline:ContinuousClock.Instant, task:Task<Void,Error>)?
+    private var libraryCheck:Task<Void,Never>?
     var availabilitySweepInterval:TimeInterval=120
     /// Clocks found on Wi-Fi that are being added, keyed by synthetic peripheral ID.
     private var pendingLocalClocks:[UUID:LocalClockCandidate]=[:]
@@ -426,6 +430,16 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     func resume() {
         foreground=true;automaticReconnect=true
+        if let since=librarySuspendedAt,let libraryWait {
+            let now=ContinuousClock.now
+            // Catch up a missed poll on any return. Skip extra reads for
+            // brief interruptions, repeated switches or an imminent poll.
+            let remaining=libraryWait.deadline-now
+            let early=now-since >= .seconds(1) && remaining > .seconds(1) &&
+                (lastLibraryWake.map {now-$0 >= .seconds(15)} ?? true) && canCheckSavedAddresses
+            if remaining <= .zero || early {libraryWait.task.cancel()}
+        }
+        librarySuspendedAt=nil
         startReconnect()
         healthTask?.cancel()
         healthTask=Task { [weak self] in
@@ -436,7 +450,9 @@ private struct EstablishedRoute:@unchecked Sendable {
             }
         }
     }
-    func suspend() {
+    func suspend(now:ContinuousClock.Instant = .now) {
+        if foreground {librarySuspendedAt=now}
+        libraryCheck?.cancel()
         foreground=false;automaticReconnect=false
         healthTask?.cancel();healthTask=nil
         stopReconnecting()
@@ -760,13 +776,56 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         if changed {remember()}
     }
+    private var canCheckSavedAddresses:Bool {
+        (2...8).contains(clocks.count) && Set(clocks.map(\.id)).count==clocks.count &&
+        clocks.contains {$0.id != selected?.id && $0.host != nil}
+    }
+
+    /// The view owns the loop. Only its idle wait can be woken by resume.
+    func monitorAvailability(interval:Duration = .seconds(15)) async {
+        guard !Task.isCancelled else {return}
+        libraryWait?.task.cancel();libraryWait=nil
+        libraryCheck?.cancel();libraryCheck=nil
+        var due=ContinuousClock.now
+        while !Task.isCancelled {
+            if foreground {
+                let early=ContinuousClock.now<due
+                if early {lastLibraryWake = .now}
+                let check=Task {await refreshAvailability(savedOnly:early)}
+                libraryCheck=check
+                // Bound an extra read by the original deadline, even on a miss.
+                let deadline=due
+                let timeout=early ? Task {
+                    do {try await Task.sleep(until:deadline,clock:.continuous)} catch {return}
+                    check.cancel()
+                } : nil
+                await withTaskCancellationHandler {
+                    await check.value
+                } onCancel: {check.cancel()}
+                timeout?.cancel()
+                guard libraryCheck==check else {return}
+                libraryCheck=nil
+                if !early {due = .now + interval}
+            }
+            guard !Task.isCancelled else {return}
+            // Keep the original due time if the timer expires in background.
+            let deadline=foreground || due > .now ? due : .now + interval
+            let wait=Task {try await Task.sleep(until:deadline,clock:.continuous)}
+            libraryWait=(due,wait)
+            await withTaskCancellationHandler {
+                _ = try? await wait.value
+            } onCancel: {wait.cancel()}
+            guard libraryWait?.task==wait else {return}
+            libraryWait=nil
+        }
+    }
     /// Checks every clock except the open one at its saved Wi-Fi address. A
     /// clock missing from its address (new, or moved by DHCP) gets a subnet
     /// search at most every two minutes. The open clock's session is untouched.
-    func refreshAvailability() async {
-        guard foreground,let localNetwork else {return}
-        let others=clocks.filter {$0.id != selected?.id}
-        for clock in others where availability[clock.id]==nil {availability[clock.id] = .checking}
+    func refreshAvailability(savedOnly:Bool=false) async {
+        guard foreground,!Task.isCancelled,let localNetwork,!savedOnly || canCheckSavedAddresses else {return}
+        let others=clocks.filter {$0.id != selected?.id && (!savedOnly || $0.host != nil)}
+        for clock in others where !savedOnly && availability[clock.id]==nil {availability[clock.id] = .checking}
         func check(_ clocks:[SavedClock]) async -> [String:String] {
             await withTaskGroup(of:(String,String?).self) {group in
                 for clock in clocks {
@@ -781,11 +840,26 @@ private struct EstablishedRoute:@unchecked Sendable {
             }
         }
         var found=await check(others)
+        guard foreground,!Task.isCancelled else {return}
+        if savedOnly {
+            // A wake cannot discover or persist a route. Ignore rows that
+            // changed while another clock was still answering.
+            guard canCheckSavedAddresses else {return}
+            var next=availability
+            for original in others where original.id != selected?.id {
+                guard let current=clocks.first(where:{$0.id==original.id}),
+                      current.peripheral==original.peripheral,current.host==original.host else {continue}
+                next[original.id]=found[original.id].map {.onWiFi($0)} ?? .notFound
+            }
+            if next != availability {availability=next}
+            return
+        }
         let missing=others.filter {found[$0.id]==nil}
         if !missing.isEmpty,hostSearch==nil,localNetwork.shouldSweep(),
            lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
             lastAvailabilitySweep=Date()
             let candidates=await localNetwork.discover()
+            guard foreground,!Task.isCancelled else {return}
             rememberLocalHosts(candidates)
             for candidate in candidates where missing.contains(where:{$0.id==candidate.identity}) {found[candidate.identity]=candidate.host}
         }
