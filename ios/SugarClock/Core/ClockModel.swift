@@ -213,7 +213,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var lastUpgrade:Date?
     private var selectionRequest=UUID()
     private var healthTask:Task<Void,Never>?
-    private var suspendedAt:Date?
+    private let statusNow:()->ContinuousClock.Instant
+    private var lastStatusAttemptEnded:ContinuousClock.Instant?
     private static let healthInterval:TimeInterval=20
     private var connectionSubscription:AnyCancellable?
     private var radioSubscription:AnyCancellable?
@@ -221,7 +222,8 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var updatingClock=false
     init(enableBluetooth:Bool=true,loadSaved:Bool=true,transport:ClockConnectionTransport?=nil,
          preferences:UserDefaults = .standard,retryDelay:UInt64=2_000_000_000,localSettingsStore:LocalSettingsStore?=nil,
-         localNetwork:LocalClockNetwork?=nil) {
+         localNetwork:LocalClockNetwork?=nil,statusNow:@escaping ()->ContinuousClock.Instant={.now}) {
+        self.statusNow=statusNow
         bluetooth=BluetoothTransport(enableRadio:enableBluetooth)
         self.localNetwork=localNetwork ?? (enableBluetooth ? LocalClockNetwork():nil)
         self.transport=transport ?? bluetooth
@@ -426,20 +428,20 @@ private struct EstablishedRoute:@unchecked Sendable {
         if let data=try? JSONEncoder().encode(clocks) {preferences.set(data,forKey:"clocks.v1")}
         preferences.removeObject(forKey:"clock.selected") // Retire the old auto-open preference.
     }
-    func resume(now:Date=Date()) {
-        let due:Date?
-        if let suspendedAt,let previous=lastStatusRefresh,
-           now.timeIntervalSince(max(suspendedAt,previous))>=Self.healthInterval {
+    func resume() {
+        // Count foreground time too. Only a real return can advance the heartbeat.
+        let due:ContinuousClock.Instant?
+        if !foreground,lastStatusRefresh != nil,let previous=lastStatusAttemptEnded,
+           previous.duration(to:statusNow()) >= .seconds(Self.healthInterval) {
             due=previous
         } else {due=nil}
-        suspendedAt=nil
         foreground=true;automaticReconnect=true
         if healthTask==nil {scheduleHealthChecks()}
         startReconnect(dueStatus:due)
     }
     private func scheduleHealthChecks(resumed:ClockClient?=nil) {
         healthTask?.cancel()
-        let previous=lastStatusRefresh
+        let previous=lastStatusAttemptEnded
         healthTask=Task { [weak self,weak resumed] in
             // Give controls first use of the verified session. This replaces the
             // first heartbeat, so a slow read cannot overlap the next one.
@@ -447,7 +449,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                 do {try await Task.sleep(for:.milliseconds(250))} catch {return}
                 if let self,!Task.isCancelled,self.client === resumed,self.transport.connected,
                    self.transport.packetLimit>=CompanionSpec.ProtocolConstants.maxPacketBytes,
-                   self.lastStatusRefresh==previous,self.upgradeCheck==nil {
+                   self.lastStatusAttemptEnded==previous,self.upgradeCheck==nil {
                     await self.checkConnection()
                 }
             }
@@ -459,19 +461,18 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
     }
     func suspend() {
-        suspendedAt=Date()
         foreground=false;automaticReconnect=false
         healthTask?.cancel();healthTask=nil
         stopReconnecting()
         // Keep the selected device and in-memory drafts when leaving the app.
         connectionState="Not connected"
     }
-    private func startReconnect(dueStatus:Date?=nil) {
+    private func startReconnect(dueStatus:ContinuousClock.Instant?=nil) {
         guard foreground,automaticReconnect,updateMonitor==nil,!busy,reconnectTask==nil,!sessionReady,
               let selected,canAttemptConnection else {return}
         launchConnection(selected.peripheral,dueStatus:dueStatus)
     }
-    private func launchConnection(_ id:UUID,dueStatus:Date?=nil) {
+    private func launchConnection(_ id:UUID,dueStatus:ContinuousClock.Instant?=nil) {
         let previousBoot=dueStatus == nil ? nil:SchemaIdentity(hello)
         // Saved clocks recover for as long as the app is in the foreground. A new
         // clock must return control if its pairing window closes or it goes away.
@@ -497,7 +498,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                     self.message=self.unconfirmedChange ? "Reconnected. Review the saved settings before retrying your change." : ""
                     self.preferLocalNetwork()
                     // Small packets can make a status read monopolize a newly usable link.
-                    if let dueStatus,dueStatus==self.lastStatusRefresh,let previousBoot,
+                    if let dueStatus,dueStatus==self.lastStatusAttemptEnded,let previousBoot,
                        previousBoot==SchemaIdentity(self.hello),self.activeLink == .bluetooth,
                        self.transport.packetLimit>=CompanionSpec.ProtocolConstants.maxPacketBytes,
                        let client=self.client as? ClockClient {
@@ -896,6 +897,9 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     private func refreshStatus() async throws {
         guard let client else {throw ClockError.disconnected}
+        // Start the next interval at completion, even for failed or cancelled reads.
+        // Only a successful read updates the snapshot and its wall timestamp.
+        defer {lastStatusAttemptEnded=statusNow()}
         let loadedStatus=try await client.request("status.get")["status"] as? [String:Any] ?? [:]
         try Task.checkCancellation()
         guard self.client === client else {throw ClockError.disconnected}

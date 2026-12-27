@@ -146,10 +146,10 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
 }
 
 @MainActor final class ClockSessionTests:XCTestCase {
-    private func fixture(store:LocalSettingsStore?=nil)->(ClockModel,SessionTransport,UserDefaults,UUID) {
+    private func fixture(store:LocalSettingsStore?=nil,statusNow:@escaping ()->ContinuousClock.Instant={.now})->(ClockModel,SessionTransport,UserDefaults,UUID) {
         let radio=SessionTransport(),id=UUID()
         let defaults=UserDefaults(suiteName:"SugarClockTests."+UUID().uuidString)!
-        let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:0,localSettingsStore:store)
+        let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:0,localSettingsStore:store,statusNow:statusNow)
         model.clocks=[SavedClock(id:"clock-a",peripheral:id,nickname:"Bedside Clock")]
         model.selected=model.clocks[0]
         return (model,radio,defaults,id)
@@ -877,31 +877,51 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertTrue(model.updatingClock)
         model.suspend()
     }
-    func testVerifiedResumeRefreshesStatusAfterSettingsWithoutRetryingAFailedCheck() async throws {
+    func testShortResumeCountsForegroundTimeAndSpacesSuccessfulAndFailedChecks() async throws {
         for fail in [false,true] {
-            let (model,radio,_,id)=fixture()
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
             await model.connect(id)
             let previous=try XCTUnwrap(model.lastStatusRefresh)
+            now += .seconds(14)
             model.suspend()
             radio.operations=[]
             radio.failStatus=fail
-            model.resume(now:Date().addingTimeInterval(20))
+            now += .seconds(8)
+            model.resume()
             try await Task.sleep(for:.milliseconds(350))
             let expected=["hello","settings.get","status.get"] + (fail ? ["hello","settings.get"]:[])
             XCTAssertEqual(radio.operations,expected)
             XCTAssertEqual(model.lastStatusRefresh==previous,fail)
             XCTAssertTrue(model.canSend)
+            for _ in 0..<3 {
+                model.suspend()
+                now += .seconds(6)
+                model.resume()
+                await settle {model.canSend}
+                try await Task.sleep(for:.milliseconds(300))
+            }
+            XCTAssertEqual(radio.operations.filter {$0=="status.get"}.count,1)
+            model.suspend()
+            now += .seconds(2)
+            radio.failStatus=false
+            model.resume()
+            try await Task.sleep(for:.milliseconds(350))
+            XCTAssertEqual(radio.operations.filter {$0=="status.get"}.count,2)
+            XCTAssertNotEqual(model.lastStatusRefresh,previous)
             model.suspend()
         }
     }
     func testDueResumeLeavesControlsReadyAndCancelsStalledStatusInBackground() async throws {
-        let (model,radio,_,id)=fixture()
+        var now=ContinuousClock.now
+        let (model,radio,_,id)=fixture(statusNow:{now})
         await model.connect(id)
         let previous=try XCTUnwrap(model.lastStatusRefresh)
         model.suspend()
         radio.operations=[]
         radio.holdReadFor="status.get"
-        model.resume(now:Date().addingTimeInterval(20))
+        now += .seconds(20)
+        model.resume()
         await settle {model.canSend}
         XCTAssertTrue(model.canChooseAnotherClock)
         XCTAssertEqual(radio.operations,["hello","settings.get"])
@@ -917,12 +937,14 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(radio.attempts,2)
     }
     func testResumeHeartbeatYieldsToDirectBluetoothCommand() async throws {
-        let (model,radio,_,id)=fixture()
+        var now=ContinuousClock.now
+        let (model,radio,_,id)=fixture(statusNow:{now})
         await model.connect(id)
         model.suspend()
         radio.operations=[]
         radio.holdReadFor="identify"
-        model.resume(now:Date().addingTimeInterval(20))
+        now += .seconds(20)
+        model.resume()
         await settle {model.canSend}
         let identify=Task {await model.identifyClock()}
         await settle {radio.waiting != nil}
@@ -936,14 +958,16 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         model.suspend()
     }
     func testResumeHeartbeatSkipsFreshRebootedAndConstrainedSessions() async throws {
-        for scenario in ["brief","reboot","constrained","refreshed","switch"] {
-            let (model,radio,_,id)=fixture()
+        for scenario in ["brief","no suspension","reboot","constrained","refreshed","switch"] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
             await model.connect(id)
-            model.suspend()
+            if scenario=="no suspension" {model.stopReconnecting()} else {model.suspend()}
             radio.operations=[]
             if scenario=="reboot" {radio.bootID+=1}
             if scenario=="constrained" {radio.packetLimit=20}
-            model.resume(now:Date().addingTimeInterval(scenario=="brief" ? 19:20))
+            now += .seconds(scenario=="brief" ? 19:20)
+            model.resume()
             await settle {model.canSend}
             if scenario=="refreshed" {await model.checkConnection()}
             if scenario=="switch" {

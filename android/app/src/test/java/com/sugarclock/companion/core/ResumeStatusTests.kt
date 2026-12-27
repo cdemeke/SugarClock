@@ -23,6 +23,8 @@ private class ResumeRadio : ClockConnectionTransport {
     override val devicesFlow = MutableStateFlow<List<DiscoveredBleDevice>>(emptyList())
     override val stateFlow = MutableStateFlow("Bluetooth ready")
     var boot: Long? = 1
+    var identity = "clock-a"
+    var failStatus = false
     var age = 95_000
     var hold: String? = null
     val release = CompletableDeferred<Unit>()
@@ -43,7 +45,7 @@ private class ResumeRadio : ClockConnectionTransport {
         val reply = mutableMapOf<String, Any?>("v" to 1, "id" to frame.id, "state" to "applied")
         when (op) {
             "hello" -> reply.putAll(mapOf(
-                "device_id" to "clock-a", "firmware" to "1", "hardware" to "tc001",
+                "device_id" to identity, "firmware" to "1", "hardware" to "tc001",
                 "boot_id" to boot, "capabilities" to listOf("settings.patch", "identify"),
             ))
             "settings.get" -> reply["settings"] = mapOf("brightness" to 77)
@@ -56,14 +58,19 @@ private class ResumeRadio : ClockConnectionTransport {
 
     override suspend fun read(): ByteArray {
         if (operations.last() == hold) release.await()
+        if (operations.last() == "status.get" && failStatus) throw ClockError.Timeout
         return replies.removeFirst()
     }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ResumeStatusTests {
+    private fun TestScope.coordinator(radio: ResumeRadio, wall: () -> Long = { testScheduler.currentTime }) =
+        ClockCoordinator(radio, localNetwork = null, scope = backgroundScope,
+            nowMs = wall, elapsedMs = { testScheduler.currentTime })
+
     private suspend fun TestScope.resumeClock(radio: ResumeRadio, awayMs: Long = 20_000): ClockCoordinator {
-        val model = ClockCoordinator(radio, localNetwork = null, scope = backgroundScope, nowMs = { testScheduler.currentTime })
+        val model = coordinator(radio)
         model.connect("AA:BB:CC:DD:EE:FF")
         assertTrue(model.state.value.sessionReady)
         model.suspend()
@@ -94,6 +101,105 @@ class ResumeStatusTests {
     }
 
     @Test
+    fun repeatedShortSwitchesRefreshOnTheFirstDueReturn() = runTest {
+        val radio = ResumeRadio()
+        val model = coordinator(radio)
+        model.connect("AA:BB:CC:DD:EE:FF")
+        model.resume()
+        radio.operations.clear()
+        repeat(6) { index ->
+            delay(7_000)
+            model.suspend()
+            delay(8_000)
+            model.resume()
+            model.state.first { it.canSend }
+            delay(1_000)
+            assertEquals((index + 1) / 2, radio.operations.count { it == "status.get" })
+        }
+        model.suspend()
+    }
+
+    @Test
+    fun shortAbsencesCountTimeSinceRefreshRegardlessOfWallClock() = runTest {
+        val radio = ResumeRadio()
+        var wall = 0L
+        val model = coordinator(radio) { wall }
+        model.connect("AA:BB:CC:DD:EE:FF")
+        model.resume()
+        radio.operations.clear()
+        delay(14_000)
+        model.suspend()
+        wall += 86_400_000
+        delay(5_999)
+        model.resume()
+        delay(300)
+        assertEquals(listOf("hello", "settings.get"), radio.operations)
+
+        wall -= 172_800_000
+        model.suspend()
+        delay(100)
+        model.resume()
+        delay(251)
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        assertEquals(wall, model.state.value.lastStatusRefreshMs)
+        model.suspend()
+    }
+
+    @Test
+    fun slowFailureKeepsSnapshotAndSpacesRetriesAcrossRapidSwitches() = runTest {
+        val radio = ResumeRadio()
+        val model = resumeClock(radio)
+        radio.hold = "status.get"
+        radio.failStatus = true
+        delay(21_000)
+        assertTrue(model.state.value.checkingConnection)
+        assertFalse(model.state.value.canSend)
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        radio.release.complete(Unit)
+        runCurrent()
+        assertTrue(model.state.value.canSend)
+        assertEquals(0L, model.state.value.lastStatusRefreshMs)
+        assertEquals(95_000, model.state.value.status["data_age_ms"].asIntOrNull())
+        repeat(6) {
+            model.suspend()
+            delay(2_500)
+            model.resume()
+            delay(500)
+        }
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        radio.failStatus = false
+        model.suspend()
+        delay(2_000)
+        model.resume()
+        delay(251)
+        assertEquals(2, radio.operations.count { it == "status.get" })
+        assertEquals(3_000, model.state.value.status["data_age_ms"].asIntOrNull())
+        model.suspend()
+    }
+
+    @Test
+    fun activationWithoutSuspensionAndReplacementDoNotBorrowDueCheck() = runTest {
+        val radio = ResumeRadio()
+        val model = coordinator(radio)
+        model.connect("AA:BB:CC:DD:EE:FF")
+        radio.operations.clear()
+        delay(22_000)
+        model.stopReconnecting()
+        model.resume()
+        delay(500)
+        assertEquals(listOf("hello", "settings.get"), radio.operations)
+        model.suspend()
+        model.resume()
+        model.state.first { it.canSend }
+        radio.identity = "clock-b"
+        model.connect("11:22:33:44:55:66")
+        delay(500)
+        assertEquals("clock-b", model.state.value.selected?.id)
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        model.suspend()
+    }
+
+    @Test
     fun directCommandKeepsTheLinkAndDoesNotRaceStatus() = runTest {
         val radio = ResumeRadio()
         val model = resumeClock(radio)
@@ -120,6 +226,12 @@ class ResumeStatusTests {
         assertFalse(model.state.value.sessionReady)
         assertEquals(95_000, model.state.value.status["data_age_ms"].asIntOrNull())
         assertEquals(listOf("hello", "settings.get", "status.get"), radio.operations)
+        radio.hold = null
+        model.resume()
+        delay(500)
+        assertTrue(model.state.value.canSend)
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        model.suspend()
     }
 
     @Test

@@ -280,6 +280,7 @@ class ClockCoordinator(
     private val retryDelayMs: Long = 2_000L,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val _state = MutableStateFlow(ClockState())
     val state: StateFlow<ClockState> = _state.asStateFlow()
@@ -313,7 +314,7 @@ class ClockCoordinator(
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
     private var healthJob: Job? = null
-    private var suspendedAtMs: Long? = null
+    private var lastStatusAttemptEndedMs: Long? = null
 
     init {
         updateTransportMeta()
@@ -728,12 +729,10 @@ class ClockCoordinator(
     }
 
     fun resume() {
-        val now = nowMs()
-        val away = suspendedAtMs
-        val due = _state.value.lastStatusRefreshMs?.takeIf {
-            away != null && now - maxOf(away, it) >= HEALTH_INTERVAL_MS
+        // Count foreground time too. Only a real return can advance the heartbeat.
+        val due = lastStatusAttemptEndedMs?.takeIf {
+            !foreground && _state.value.lastStatusRefreshMs != null && elapsedMs() - it >= HEALTH_INTERVAL_MS
         }
-        suspendedAtMs = null
         foreground = true
         automaticReconnect = true
         transport.refreshRadioState()
@@ -744,14 +743,14 @@ class ClockCoordinator(
 
     private fun scheduleHealthChecks(resumed: ClockClient? = null) {
         healthJob?.cancel()
-        val previous = _state.value.lastStatusRefreshMs
+        val previous = lastStatusAttemptEndedMs
         healthJob = scope.launch {
             // Give controls first use of the verified session. This replaces the
             // first heartbeat, so a slow read cannot overlap the next one.
             if (resumed != null) {
                 delay(250L)
                 if (client === resumed && transport.connected && transport.packetLimit >= Frame.MAX_PACKET &&
-                    _state.value.lastStatusRefreshMs == previous && upgradeCheck == null
+                    lastStatusAttemptEndedMs == previous && upgradeCheck == null
                 ) checkConnection()
             }
             while (isActive) {
@@ -763,7 +762,6 @@ class ClockCoordinator(
     }
 
     fun suspend() {
-        suspendedAtMs = nowMs()
         foreground = false
         automaticReconnect = false
         healthJob?.cancel()
@@ -822,7 +820,7 @@ class ClockCoordinator(
                         preferLocalNetwork()
                         // Small packets can make a status read monopolize a newly usable link.
                         val verified = _state.value
-                        if (dueStatus != null && dueStatus == verified.lastStatusRefreshMs &&
+                        if (dueStatus != null && dueStatus == lastStatusAttemptEndedMs &&
                             previousBoot != null && previousBoot == SchemaIdentity.fromHello(verified.hello) &&
                             verified.activeLink == ClockLink.Bluetooth && transport.packetLimit >= Frame.MAX_PACKET
                         ) {
@@ -1353,7 +1351,13 @@ class ClockCoordinator(
 
     private suspend fun refreshStatus() {
         val activeClient = client ?: throw ClockError.Disconnected
-        val loadedStatus = activeClient.request("status.get")["status"].asStringMapOrNull() ?: emptyMap()
+        val loadedStatus = try {
+            activeClient.request("status.get")["status"].asStringMapOrNull() ?: emptyMap()
+        } finally {
+            // Failed or cancelled reads also get a full interval before another
+            // resume check. Only success updates the snapshot and wall timestamp.
+            lastStatusAttemptEndedMs = elapsedMs()
+        }
         coroutineContext.ensureActive()
         if (client !== activeClient) throw ClockError.Disconnected
         _state.update { it.copy(status = loadedStatus, lastStatusRefreshMs = nowMs()) }

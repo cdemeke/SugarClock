@@ -35,6 +35,7 @@ class MainSessionViewModel(application: Application) : AndroidViewModel(applicat
         preferences = AndroidPreferencesStore(application),
         localSettingsStore = AndroidKeystoreLocalSettingsStore(application),
         loadSaved = true,
+        elapsedMs = android.os.SystemClock::elapsedRealtime, // Includes deep sleep.
     )
 
     override fun onCleared() {
