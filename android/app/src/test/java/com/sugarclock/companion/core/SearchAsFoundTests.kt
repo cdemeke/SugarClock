@@ -3,16 +3,21 @@ package com.sugarclock.companion.core
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -29,6 +34,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
+import kotlin.time.TimeSource
 
 /**
  * Clocks are shown and connected to as they answer. "Silent" addresses stay silent until a test
@@ -72,7 +78,11 @@ class SearchAsFoundTests {
     }
 
     /** Bluetooth that never connects or, given an [identity], connects and answers as that clock. */
-    private class Radio(powered: Boolean, private val identity: String? = null) : ClockConnectionTransport {
+    private class Radio(
+        powered: Boolean,
+        private val identity: String? = null,
+        private val gate: CompletableDeferred<Unit>? = null,
+    ) : ClockConnectionTransport {
         private var id = 0
         override val packetLimit = 180
         override var operationTimeoutMs = 15_000L
@@ -83,6 +93,7 @@ class SearchAsFoundTests {
         override val stateFlow = MutableStateFlow("")
         override suspend fun connect(id: String) {
             if (identity == null) awaitCancellation()
+            gate?.await()
             connectedFlow.value = true
         }
         override suspend fun write(packet: ByteArray) { id = Frame.parse(packet).id }
@@ -105,10 +116,13 @@ class SearchAsFoundTests {
         vararg saved: String,
         bluetoothOn: Boolean = false,
         bluetoothClock: String? = null,
+        bluetoothGate: CompletableDeferred<Unit>? = null,
+        retryTime: TimeSource = TimeSource.Monotonic,
         store: PreferencesStore = MemoryPreferencesStore(),
         nowMs: () -> Long = { System.currentTimeMillis() },
     ) = ClockCoordinator(
-        transport = Radio(bluetoothOn, bluetoothClock),
+        transport = Radio(bluetoothOn, bluetoothClock, bluetoothGate),
+        retryTime = retryTime,
         localNetwork = network,
         preferences = store.apply { putString("clocks.v1", saved.joinToString(",", "[", "]")) },
         scope = scope,
@@ -206,6 +220,171 @@ class SearchAsFoundTests {
         // The only saved clock has answered, so the rest of the sweep is dropped.
         network.searching.first { !it }
         assertFalse(lan.silent.isCompleted)
+    }
+
+    private val peripheral = "AA:BB:CC:DD:EE:01"
+    private val host = "10.0.0.5"
+
+    /** Discovery has its own client. Simulate the initial reset only on the session client. */
+    private inner class Session(
+        val mac: String = kitchenMac,
+        val reset: Boolean = true,
+        val onRequest: suspend (Int) -> Unit = {},
+    ) : LocalHTTP {
+        val paths = mutableListOf<String>()
+        override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+            val path = request.url.removePrefix("http://$host")
+            paths.add(path)
+            if (reset && paths.size == 1) throw SocketException("reset")
+            onRequest(paths.size)
+            return LocalHttpResponse(200, reply(path, mac).toByteArray())
+        }
+    }
+
+    @Test
+    fun rediscoveryAtTheSavedAddressStartsAFreshHelloBeforeThePoll() = bounded { scope ->
+        val clock = Session()
+        val lan = Lan(host to kitchenMac)
+        val network = LocalClockNetwork(clock, lan, hosts = { quiet(253) })
+        val clocks = coordinator(scope, network, savedClock(kitchen, host, peripheral), bluetoothOn = true)
+        clocks.connect(peripheral) // The regular poll is 60 s away and other addresses stay silent.
+        assertTrue(clocks.state.value.canSend)
+        assertEquals(ClockLink.LocalNetwork(host), clocks.state.value.activeLink)
+        assertEquals(77, clocks.state.value.settings["brightness"].asIntOrNull())
+        // The retry must perform every read of a direct connection, in the same order.
+        val healthy = Session(reset = false)
+        val direct = LocalClockNetwork(healthy, lan, hosts = { emptyList() })
+        coordinator(scope, direct, savedClock(kitchen, host, peripheral), bluetoothOn = true).connect(peripheral)
+        assertEquals(healthy.paths, clock.paths.drop(1))
+        assertFalse(lan.silent.isCompleted)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aFailedRediscoveryGreetingKeepsThePollDeadlineWithoutStartingAnotherSweep() = runTest {
+        for ((foundAt, missMs, poll) in listOf(
+            Triple(500L, 300L, 4_000L),     // Quick miss leaves the original poll in place.
+            Triple(500L, 4_500L, 9_000L),   // A slow miss counts as the poll.
+            Triple(4_000L, 300L, 8_300L),   // Discovery during the poll must not retrigger it.
+        )) {
+            val start = testScheduler.currentTime
+            val attempts = mutableListOf<Long>()
+            val clock = Session { index ->
+                attempts.add(testScheduler.currentTime - start)
+                if (index == 2) delay(missMs)
+                throw SocketException("reset again")
+            }
+            val lan = Lan(host to kitchenMac)
+            val gate = CompletableDeferred<Unit>()
+            lan.gates[host] = gate
+            var sweeps = 0
+            val network = LocalClockNetwork(
+                clock, lan, hosts = {
+                    sweeps++
+                    listOf(host)
+                },
+                minimumSweepIntervalMs = if (foundAt < 4_000) 0 else 30_000,
+            )
+            val clocks = coordinator(
+                backgroundScope, network, savedClock(kitchen, host, peripheral),
+                bluetoothOn = true, retryTime = testScheduler.timeSource,
+            ).apply { localWatchIntervalMs = 4_000 }
+            backgroundScope.launch { clocks.connect(peripheral) }
+            advanceTimeBy(foundAt)
+            runCurrent()
+            gate.complete(Unit)
+            // The sweep uses a real IO dispatcher. Drain its result without advancing virtual time.
+            while (!network.searched.value) yield()
+            runCurrent()
+            assertEquals(listOf(foundAt), attempts)
+            advanceTimeBy(poll - foundAt)
+            assertEquals(listOf(foundAt), attempts)
+            assertEquals(1, sweeps)
+            runCurrent()
+            assertEquals(listOf(foundAt, poll), attempts.take(2))
+            assertFalse(clocks.state.value.canSend)
+            clocks.suspend()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun aSwapAfterRediscoveryCannotLoadSettingsFromTheOtherClock() = bounded { scope ->
+        val clock = Session(mac = bedroomMac)
+        val network = LocalClockNetwork(clock, Lan(host to kitchenMac), hosts = { listOf(host) })
+        val clocks = coordinator(scope, network, savedClock(kitchen, host, peripheral), bluetoothOn = true)
+        launch { clocks.connect(peripheral) }
+        while (clock.paths.size < 2) yield()
+        assertEquals(listOf("/api/debug", "/api/debug"), clock.paths)
+        assertFalse(clocks.state.value.canSend)
+        assertEquals(kitchen, clocks.state.value.selected?.id)
+        clocks.suspend()
+        clocks.state.first { !it.reconnecting }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun unrelatedOrStaleResultsDoNotWakeTheCurrentAttempt() = runTest {
+        for (answer in listOf(null, bedroomMac, kitchenMac)) {
+            val gate = CompletableDeferred<Unit>()
+            val lan = Lan()
+            if (answer == null) lan.silent.complete(Unit) else lan.macs[host] = answer
+            lan.gates[host] = gate
+            val clock = Session { throw SocketException("still offline") }
+            val network = LocalClockNetwork(clock, lan, hosts = { listOf(host) })
+            val clocks = coordinator(
+                backgroundScope, network, savedClock(kitchen, host, peripheral),
+                bluetoothOn = true, retryTime = testScheduler.timeSource,
+            )
+            backgroundScope.launch { clocks.connect(peripheral) }
+            runCurrent()
+            // Even a matching answer belongs to the search that started it, before Retry.
+            if (answer == kitchenMac) {
+                backgroundScope.launch { clocks.retrySelected() }
+                runCurrent()
+            }
+            val expected = if (answer == kitchenMac) 2 else 1
+            assertEquals(expected, clock.paths.size)
+            gate.complete(Unit)
+            while (!network.searched.value) yield()
+            advanceTimeBy(59_999)
+            assertEquals(expected, clock.paths.size)
+            assertFalse(clocks.state.value.canSend)
+            clocks.suspend()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun bluetoothOrSuspendCanFinishWhileTheEarlyHelloIsBlocked() {
+        for (bluetoothWins in listOf(false, true)) bounded { scope ->
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val clock = Session { index ->
+                if (index == 2) {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { release.await() }
+                } else throw SocketTimeoutException()
+            }
+            val network = LocalClockNetwork(clock, Lan(host to kitchenMac), hosts = { listOf(host) })
+            val clocks = coordinator(
+                scope, network, savedClock(kitchen, host, peripheral),
+                bluetoothOn = true, bluetoothClock = kitchen.takeIf { bluetoothWins }, bluetoothGate = started,
+            )
+            val connection = launch { clocks.connect(peripheral) }
+            try {
+                started.await()
+                if (!bluetoothWins) clocks.suspend()
+                connection.join()
+                assertEquals(bluetoothWins, clocks.state.value.canSend)
+                assertEquals(2, clock.paths.size)
+            } finally {
+                release.complete(Unit)
+            }
+            yield()
+            assertEquals(if (bluetoothWins) ClockLink.Bluetooth else null, clocks.state.value.activeLink)
+            assertEquals(bluetoothWins, clocks.state.value.canSend)
+        }
     }
 
     @Test
