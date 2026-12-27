@@ -1,5 +1,6 @@
 // Synthetic decrypted fragments and a 32-bit clock. The decoder, including
 // its availability loop and per-byte framing timeout, comes from PlatformIO.
+#include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <cstdint>
@@ -38,6 +39,8 @@ struct StreamString : Stream, String {
     size_t write(const uint8_t* buf, size_t len) override { append((const char*)buf, len); return len; }
 };
 struct WiFiClient : Stream {
+    using Stream::read;
+    virtual int read(uint8_t*, size_t) { return -1; }
     virtual int available() { return 0; }
     virtual uint8_t connected() { return false; }
     virtual void stop() {}
@@ -67,6 +70,8 @@ struct Peer : WiFiClient {
     unsigned reset = 120000;
     int reason = -3;
     bool stopped = false, falseReady = false;
+    int readLimit = INT_MAX;
+    unsigned bulkReads = 0;
     int available() override {
         if (stopped) return 0;
         if (falseReady) return 1;
@@ -83,32 +88,78 @@ struct Peer : WiFiClient {
         if (pos == bytes.size()) { ++fragment; pos = 0; }
         return c;
     }
+    int read(uint8_t* buf, size_t len) override {
+        ++bulkReads;
+        assert(len > 2 && int(len) <= available());
+        if (readLimit <= 0) return readLimit;
+        const auto& bytes = data[fragment].bytes;
+        const int n = std::min(int(len), readLimit);
+        memcpy(buf, bytes.data() + pos, n);
+        pos += n;
+        if (pos == bytes.size()) { ++fragment; pos = 0; }
+        return n;
+    }
     uint8_t connected() override { return !stopped; }
     void stop() override { stopped = true; }
 };
 
 template<class Client = ProviderHTTPClient>
+void expectBody(Peer& peer, int length, bool chunked, unsigned timeout,
+                unsigned duration, const std::string& expected) {
+    elapsed = 0;
+    Client http;
+    http._client = &peer;
+    http._size = length;
+    http._transferEncoding = chunked ? HTTPC_TE_CHUNKED : HTTPC_TE_IDENTITY;
+    http._tcpTimeout = timeout;
+    assert(http.getString() == expected);
+    assert(http._client == &peer && peer.stopped);
+    assert(elapsed == duration);
+}
+
+template<class Client = ProviderHTTPClient>
 void check(int length, std::vector<Fragment> data, unsigned duration, std::string expected,
            bool chunked = false, unsigned reset = 120000, int reason = -3, bool falseReady = false) {
     for (unsigned timeout : {10000, 15000}) {
-        elapsed = 0;
         Peer peer;
         peer.data = data;
         peer.falseReady = falseReady;
         peer.reset = reset;
         peer.reason = reason;
-        Client http;
-        http._client = &peer;
-        http._size = length;
-        http._transferEncoding = chunked ? HTTPC_TE_CHUNKED : HTTPC_TE_IDENTITY;
-        http._tcpTimeout = timeout;
-        assert(http.getString() == expected);
-        assert(http._client == &peer && peer.stopped);
-        assert(elapsed == (duration ? duration : timeout));
+        expectBody<Client>(peer, length, chunked, timeout, duration ? duration : timeout, expected);
+    }
+}
+
+void checkPayloadReads() {
+    std::string body;
+    for (int i = 0; i < 4096; ++i) body += char('A' + i % 26);
+    for (bool chunked : {false, true}) {
+        for (int limit : {1460, 37}) {
+            Peer peer;
+            peer.readLimit = limit;
+            peer.data = {{0, chunked ? "1000\r\n" + body + "\r\n0\r\n\r\n" : body}};
+            expectBody(peer, chunked ? -1 : 4096, chunked, 10000, 0, body);
+            assert(peer.bulkReads == (limit == 1460 ? 3u : 111u));
+        }
+    }
+    Peer fragmented;
+    for (char c : body) fragmented.data.push_back({0, std::string(1, c)});
+    expectBody(fragmented, 4096, false, 10000, 0, body);
+    assert(fragmented.bulkReads == 0);
+
+    // A positive poll followed by repeated empty or failed reads must
+    // neither produce bytes nor renew the inactivity deadline.
+    for (int result : {0, -1}) {
+        Peer peer;
+        peer.data = {{0, "abcd"}};
+        peer.readLimit = result;
+        expectBody(peer, 4, false, 10000, 10000, "");
+        assert(peer.bulkReads > 0);
     }
 }
 
 int main() {
+    checkPayloadReads();
     // The unguarded SDK waits for the injected reset and returns a short body.
     check<HTTPClient>(4, {{0,"{}"}}, 120000, "{}");
     // Zero duration denotes expiry of the configured timeout. Even a
@@ -119,6 +170,12 @@ int main() {
     check(4, {{0,"{}"}}, 0, "");
     check(4, {{0,"{}"}}, 200, "", false, 200);
     check(4, {{0,"a"},{8000,"b"},{16000,"c"},{24000,"d"}}, 24000, "abcd");
+    check(9, {{0,"abc"},{8000,"def"},{16000,"ghi"}}, 16000, "abcdefghi");
+    check(9, {{0,"abcdef"}}, 200, "", false, 200);
+    check(-1, {{0,"abcdef"}}, 200, "", false, 200);
+    check(-1, {{0,"abcdef"}}, 200, "abcdef", false, 200, MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY);
+    check(-1, {{0,"6\r\nabc"}}, 200, "", true, 200);
+    check(-1, {{0,"3\r\nabc\r"},{500,"\n0\r\n\r\n"}}, 500, "abc", true);
     const std::string large(30000, 'x');
     check(large.size(), {{100,large}}, 100, large);
     check(-1, {{0,"{}"}}, 0, "");

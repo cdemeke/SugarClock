@@ -78,6 +78,18 @@ public:
     void flush() override { source.flush(); }
 
     size_t readBytes(uint8_t* buf, size_t len) override {
+        // Arduino 2.0.17 caps payload reads at available() and accepts
+        // short reads. Keep its timed read for the two-byte chunk CRLF.
+        if (len > 2) {
+            const int n = source.read(buf, len);
+            if (n <= 0) {
+                // Match the decoder's idle poll without claiming progress.
+                delay(1);
+                return 0;
+            }
+            lastRead = millis();
+            return size_t(n);
+        }
         const size_t n = source.readBytes(buf, len);
         if (n) lastRead = millis();
         return n;
