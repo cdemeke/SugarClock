@@ -1,6 +1,7 @@
 package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,19 +61,23 @@ private fun IOException.isDroppedResponse(): Boolean = when (javaClass) {
 }
 
 // A setup error or broken body (including an HTTP error body) is not a lost GET.
-internal fun IOException.statusFailure(awaitingStatus: Boolean): Exception = when {
+private fun IOException.statusFailure(awaitingStatus: Boolean): Exception = when {
     this is SocketTimeoutException -> this
     awaitingStatus && isDroppedResponse() -> DroppedResponse(this)
     else -> ClockError.Disconnected
 }
 
-class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
+class HttpUrlLocalHTTP(
+    private val defaultTimeoutMs: Int = 6_000,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+) : LocalHTTP {
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse =
-        withContext(Dispatchers.IO) {
+        withContext(dispatcher) {
             var conn: HttpURLConnection? = null
             var awaitingStatus = false
             try {
-                conn = URL(request.url).openConnection() as HttpURLConnection
+                conn = openConnection(URL(request.url))
                 conn.requestMethod = request.method
                 conn.connectTimeout = request.timeoutMs.coerceAtLeast(500)
                 conn.readTimeout = (request.timeoutMs * 2).coerceAtLeast(1_000)

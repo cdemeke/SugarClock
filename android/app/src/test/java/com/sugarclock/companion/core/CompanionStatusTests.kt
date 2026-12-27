@@ -3,21 +3,21 @@ package com.sugarclock.companion.core
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.ConnectException
+import java.net.HttpURLConnection
 import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
@@ -154,21 +154,40 @@ class CompanionStatusTests {
         }
     }
 
-    @Test fun onlySocketLossBeforeStatusSurvivesDispatcherHandoff() = runBlocking {
-        for ((failure, expected) in listOf(
-            EOFException().statusFailure(awaitingStatus = true) to 2,
-            SocketException().statusFailure(awaitingStatus = true) to 2,
-            IOException().statusFailure(awaitingStatus = true) to 1,
-            EOFException().statusFailure(awaitingStatus = false) to 1,
-            SocketException().statusFailure(awaitingStatus = false) to 1,
+    @Test fun httpAdapterOnlyRetriesLossBeforeTheResponseCode() = runBlocking {
+        for ((code, failure, expected) in listOf(
+            Triple(null, EOFException(), 2),
+            Triple(null, SocketException(), 2),
+            Triple(null, IOException(), 1),
+            Triple(null, SocketTimeoutException(), 1),
+            Triple(200, EOFException(), 1),
+            Triple(503, SocketException(), 1),
         )) {
-            var reads = 0
-            val client = client(object : LocalHTTP {
-                override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
-                    reads++
-                    withContext(Dispatchers.IO) { throw failure }
+            var requests = 0
+            var bodyReads = 0
+            val http = HttpUrlLocalHTTP(openConnection = { url ->
+                assertEquals("/api/status", url.path)
+                requests++
+                object : HttpURLConnection(url) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    override fun getResponseCode(): Int = code ?: throw failure
+                    override fun getInputStream() = brokenBody(200)
+                    override fun getErrorStream() = brokenBody(503)
+
+                    private fun brokenBody(expectedCode: Int): InputStream {
+                        assertEquals(expectedCode, code)
+                        return object : InputStream() {
+                            override fun read(): Int {
+                                bodyReads++
+                                throw failure
+                            }
+                        }
+                    }
                 }
             })
+            val client = client(http)
             var previous: Job? = null
             repeat(3) { index ->
                 client.readChangedStatus(this, "0123abcd", index * 350L, previous) { fail() }?.let {
@@ -176,7 +195,8 @@ class CompanionStatusTests {
                     it.join()
                 }
             }
-            assertEquals(failure.toString(), expected, reads)
+            assertEquals("HTTP $code, $failure", expected, requests)
+            assertEquals(if (code == null) 0 else 1, bodyReads)
         }
     }
 
