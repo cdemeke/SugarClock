@@ -44,7 +44,7 @@ data class LocalHttpResponse(
 )
 
 interface LocalHTTP {
-    // On config/status GETs, report EOF or socket loss only before a response
+    // On debug/config/status GETs, report EOF or socket loss only before a response
     // code. Setup failures and broken bodies must not look like a lost GET.
     suspend fun send(request: LocalHttpRequest): LocalHttpResponse
 }
@@ -121,7 +121,8 @@ class HttpUrlLocalHTTP(
                 LocalHttpResponse(statusCode = code, body = data, headers = respHeaders)
             } catch (e: IOException) {
                 if (request.method == "GET" &&
-                    ("X-SugarClock-Status" in request.headers || request.url.endsWith("/api/config"))
+                    ("X-SugarClock-Status" in request.headers || request.url.endsWith("/api/config") ||
+                        request.url.endsWith("/api/debug"))
                 ) throw e.statusFailure(awaitingStatus)
                 throw e
             } finally {
@@ -275,10 +276,11 @@ object LocalClockSchema {
     }
 }
 
-// Only the initial pinned config and verifying status share this allowance.
+// The first saved greeting, pinned config and verifying status share one extra GET.
 // A failed recovery spends part of the normal reconnect delay, never another turn.
 internal class ReconnectRetry(private val time: TimeSource) {
     private var started: TimeMark? = null
+    val spent: Boolean get() = started != null
     var elapsedMs: Long = 0L
         private set
 
@@ -318,16 +320,20 @@ class LocalNetworkClockClient(
     private var expectedIdentity: String? = expecting
     private var identityRejected = false
 
-    override suspend fun request(operation: String, fields: Map<String, Any?>): Map<String, Any?> {
+    private fun newResponse(): LinkedHashMap<String, Any?> {
         val id = nextId
         nextId = if (nextId >= 0xFFFF) 1 else nextId + 1
         val response = LinkedHashMap<String, Any?>()
         response["v"] = 1
         response["id"] = id
         response["state"] = "applied"
+        return response
+    }
 
+    override suspend fun request(operation: String, fields: Map<String, Any?>): Map<String, Any?> {
+        if (operation == "hello") return hello()
+        val response = newResponse()
         when (operation) {
-            "hello" -> response.putAll(hello())
             "settings.get" -> {
                 val read = settings()
                 response["settings"] = read.values
@@ -438,12 +444,12 @@ class LocalNetworkClockClient(
         }
     }
 
-    private suspend fun hello(): Map<String, Any?> {
-        val identity = verifyIdentity()
+    internal suspend fun hello(retry: ReconnectRetry? = null): Map<String, Any?> {
+        val greeting = newResponse()
+        val identity = verifyIdentity(retry)
         val status = get("/api/status")
         val firmware = (status["firmware_version"] as? String)?.takeIf { it.isNotEmpty() }
             ?: throw ClockError.Malformed
-        val greeting = LinkedHashMap<String, Any?>()
         greeting["device_id"] = identity
         greeting["name"] = LocalClockIdentity.nameFor(identity)
         greeting["firmware"] = firmware
@@ -647,15 +653,15 @@ class LocalNetworkClockClient(
         }
     }
 
-    private suspend fun get(path: String): Map<String, Any?> {
-        val (code, body) = send("GET", path)
+    private suspend fun get(path: String, retry: ReconnectRetry? = null): Map<String, Any?> {
+        val (code, body) = send("GET", path, retry = retry)
         if (code !in 200..299) throw ClockError.Disconnected
         if (path != "/api/debug") verifyIdentity()
         return body
     }
 
-    private suspend fun verifyIdentity(): String {
-        val debug = get("/api/debug")
+    private suspend fun verifyIdentity(retry: ReconnectRetry? = null): String {
+        val debug = get("/api/debug", retry)
         return verifyIdentity(debug["mac"] as? String)
     }
 
@@ -736,10 +742,22 @@ class LocalClockNetwork(
     suspend fun connect(
         host: String,
         expecting: String?,
+    ): Pair<LocalNetworkClockClient, Map<String, Any?>>? = connect(host, expecting, greetingRetry = null)
+
+    internal suspend fun connect(
+        host: String,
+        expecting: String?,
+        greetingRetry: ReconnectRetry?,
     ): Pair<LocalNetworkClockClient, Map<String, Any?>>? {
         val c = client(host = host, expecting = expecting)
         c.requestTimeoutMs = 2_500L
-        val greeting = runCatching { c.request("hello") }.getOrNull() ?: return null
+        val greeting = try {
+            c.hello(greetingRetry?.takeIf { expecting != null })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
         val found = greeting["device_id"] as? String ?: return null
         if (expecting != null && found != expecting) return null
         c.requestTimeoutMs = 6_000L

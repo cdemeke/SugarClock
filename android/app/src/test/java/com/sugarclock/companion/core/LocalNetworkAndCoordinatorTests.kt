@@ -482,11 +482,174 @@ class SavedWiFiReconnectTests {
     private val hello = """{"firmware_version":"0.3.6","hardware":"test","device_name":"Desk","glucose":90}"""
     private val config = """{"brightness":42,"configuration_saved":true}"""
 
-    private fun TestScope.model(http: LocalHTTP): ClockCoordinator {
+    private fun TestScope.model(
+        http: LocalHTTP,
+        clock: SavedClock? = saved,
+        hosts: () -> List<String> = { emptyList() },
+    ): ClockCoordinator {
         val prefs = MemoryPreferencesStore()
-        prefs.putString("clocks.v1", JsonCodec.encodeSortedList(listOf(saved.toMap())))
-        return ClockCoordinator(StubConnectionTransport(), LocalClockNetwork(http, http, { emptyList() }),
+        if (clock != null) prefs.putString("clocks.v1", JsonCodec.encodeSortedList(listOf(clock.toMap())))
+        return ClockCoordinator(StubConnectionTransport(), LocalClockNetwork(http, http, hosts),
             preferences = prefs, scope = backgroundScope, retryTime = testScheduler.timeSource)
+    }
+
+    private val local = saved.copy(peripheral = LocalClockIdentity.peripheralIdFor(saved.id)!!)
+
+    private fun reply(request: LocalHttpRequest): LocalHttpResponse {
+        val body = when (request.endpoint()) {
+            "debug" -> debug
+            "status" -> hello
+            "config" -> config
+            "full" -> fixture
+            else -> error(request.url)
+        }
+        return LocalHttpResponse(200, body.toByteArray())
+    }
+
+    @Test fun savedGreetingRecoversOnceAndKeepsNormalTimeoutsForSlowVerification() = runTest {
+        for (latency in listOf(30L, 450L)) {
+            val start = testScheduler.currentTime
+            var calls = 0
+            val http = StubLocalHTTP { request ->
+                delay(latency)
+                if (++calls == 1) throw SocketException()
+                reply(request)
+            }
+            var searches = 0
+            val model = model(http, local) {
+                searches++
+                emptyList()
+            }
+            model.connect(local.peripheral)
+            assertEquals(0, searches)
+            assertTrue(model.state.value.canSend)
+            assertEquals(6 * latency, testScheduler.currentTime - start)
+            val expected = listOf("debug", "debug", "status", "debug", "config", "full")
+            assertEquals(expected, http.requests.map { it.endpoint() })
+            assertEquals(listOf(2500, 500, 2500, 2500, 6000, 6000), http.requests.map { it.timeoutMs })
+            assertTrue(http.requests.all { it.method == "GET" && it.body == null })
+            assertEquals(42, model.state.value.settings["brightness"])
+            assertEquals(112, model.state.value.status["glucose"])
+            model.suspend()
+        }
+    }
+
+    @Test fun lostGreetingSharesOneRetryAndStillRequiresBothMacChecksAndVerifiedStatus() = runTest {
+        for (failAt in listOf(2, 4, 5, 6)) {
+            var calls = 0
+            val http = StubLocalHTTP { request ->
+                if (++calls == 1) throw EOFException()
+                if (calls != failAt) return@StubLocalHTTP reply(request)
+                if (request.endpoint() == "debug") LocalHttpResponse(200, debug.replace(mac, other).toByteArray())
+                else throw SocketException()
+            }
+            val model = model(http, local)
+            val job = launch { model.connect(local.peripheral) }
+            delay(1_000)
+            assertEquals(failAt, calls)
+            assertFalse(model.state.value.canSend)
+            assertNull(model.state.value.lastSettingsRefreshMs)
+            assertNull(model.state.value.lastStatusRefreshMs)
+            model.suspend()
+            job.join()
+        }
+    }
+
+    @Test fun persistentOrStalledGreetingSpendsOnlyOneExtraGetAcrossBackoffs() = runTest {
+        for (stall in listOf(false, true)) {
+            val start = testScheduler.currentTime
+            val attempts = mutableListOf<Long>()
+            val http = StubLocalHTTP {
+                attempts.add(testScheduler.currentTime - start)
+                if (stall && attempts.size == 2) delay(10_000)
+                throw SocketException()
+            }
+            val model = model(http, local)
+            val job = launch { model.connect(local.peripheral) }
+            delay(16_000)
+            assertEquals(listOf(0L, 0L, 2_000L, 6_000L, 14_000L), attempts)
+            assertFalse(model.state.value.canSend)
+            model.suspend()
+            job.join()
+        }
+    }
+
+    @Test fun onlyFirstFastLossOnSavedLocalIdentityQualifies() = runTest {
+        for (case in listOf("bluetooth", "pending", "slow", "http", "malformed", "wrong", "secondDebug")) {
+            var calls = 0
+            val http = StubLocalHTTP { request ->
+                calls++
+                when (case) {
+                    "slow" -> delay(500)
+                    "http" -> return@StubLocalHTTP LocalHttpResponse(503, byteArrayOf())
+                    "malformed" -> return@StubLocalHTTP LocalHttpResponse(200, "{".toByteArray())
+                    "wrong" -> return@StubLocalHTTP LocalHttpResponse(200, debug.replace(mac, other).toByteArray())
+                    "secondDebug" -> if (calls < 3) return@StubLocalHTTP reply(request)
+                }
+                throw SocketException()
+            }
+            val clock = when (case) {
+                "bluetooth" -> saved
+                "pending" -> null
+                else -> local
+            }
+            val model = model(http, clock)
+            val job = launch {
+                if (clock == null) model.addLocalClock(LocalClockCandidate(local.host!!, local.id, "0.3.6"))
+                else model.connect(clock.peripheral)
+            }
+            delay(1_000)
+            assertEquals(case, if (case == "secondDebug") 3 else 1, calls)
+            assertFalse(model.state.value.canSend)
+            model.suspend()
+            job.join()
+        }
+    }
+
+    @Test fun uncertainSaveDoesNotRetryGreetingOrReplayWrite() = runTest {
+        var saving = false
+        val http = StubLocalHTTP { request ->
+            if (request.method == "POST") saving = true
+            if (saving) throw SocketException()
+            reply(request)
+        }
+        val model = model(http, local)
+        model.connect(local.peripheral)
+        http.requests.clear()
+        assertFalse(model.save(mapOf("brightness" to 32)))
+        delay(1_000)
+        val sent = http.requests.map { "${it.method} ${it.endpoint()}" }
+        assertEquals(listOf("GET debug", "POST config", "GET debug"), sent)
+        assertFalse(model.state.value.canSend)
+        model.suspend()
+    }
+
+    @Test fun cancellationDuringGreetingOrRetryStopsBeforeDiscovery() = runTest {
+        for (stopAt in 1..2) {
+            val waiting = CompletableDeferred<Unit>()
+            var calls = 0
+            val http = StubLocalHTTP { request ->
+                if (++calls == stopAt) {
+                    waiting.complete(Unit)
+                    runCatching { kotlinx.coroutines.awaitCancellation() }
+                }
+                if (calls == 1) throw SocketException()
+                reply(request)
+            }
+            var searches = 0
+            val model = model(http, local) {
+                searches++
+                emptyList()
+            }
+            val job = launch { model.connect(local.peripheral) }
+            waiting.await()
+            model.suspend()
+            job.join()
+            assertEquals(stopAt, calls)
+            assertEquals(0, searches)
+            assertFalse(model.state.value.canSend)
+            assertTrue(model.state.value.hello.isEmpty())
+        }
     }
 
     @Test fun oneLostConfigOrStatusCostsOneGetAndPublishesOnlyVerifiedSettings() = runTest {
@@ -665,6 +828,13 @@ class SavedWiFiReconnectTests {
                 fail()
             } catch (_: ClockError) {}
             assertEquals("HTTP $code, $error", expected, calls)
+            calls = 0
+            val net = LocalClockNetwork(http)
+            assertNull(net.connect(local.host!!, local.id, ReconnectRetry(testScheduler.timeSource)))
+            assertEquals("Greeting HTTP $code, $error", expected, calls)
+            calls = 0
+            assertNull(net.connect(local.host, null, ReconnectRetry(testScheduler.timeSource)))
+            assertEquals("Unpinned greeting", 1, calls)
         }
     }
 

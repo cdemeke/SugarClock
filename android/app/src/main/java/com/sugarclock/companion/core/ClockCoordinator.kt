@@ -921,8 +921,10 @@ class ClockCoordinator(
     }
 
     private suspend fun establish(id: String, retry: ReconnectRetry? = null) {
-        connectToKnownLocalHost(id)?.let { (local, greeting) ->
-            adopt(local, greeting, id, ClockLink.LocalNetwork(local.host), retry)
+        connectToKnownLocalHost(id, retry = retry)?.let { (local, greeting) ->
+            // Once the greeting recovers, subsequent reads get their normal timeouts
+            // but cannot spend a second retry on config or status.
+            adopt(local, greeting, id, ClockLink.LocalNetwork(local.host), retry?.takeUnless { it.spent })
             return
         }
         val bluetoothPossible = !LocalClockIdentity.isLocalOnly(id) && transport.isPoweredOn
@@ -1010,6 +1012,7 @@ class ClockCoordinator(
     private suspend fun connectToKnownLocalHost(
         id: String,
         quiet: Boolean = false,
+        retry: ReconnectRetry? = null,
     ): Pair<LocalNetworkClockClient, Map<String, Any?>>? {
         val net = localNetwork ?: return null
         val saved = _state.value.clocks.firstOrNull { it.peripheral == id }
@@ -1019,7 +1022,11 @@ class ClockCoordinator(
             if (!tried.add(host)) continue
             coroutineContext.ensureActive()
             if (!quiet) _state.update { it.copy(connectionState = "Connecting over Wi-Fi…") }
-            net.connect(host, expecting = saved?.id ?: pending?.identity)?.let { return it }
+            val greetingRetry = retry?.takeIf {
+                pending == null && pendingSave == null && saved != null &&
+                    LocalClockIdentity.peripheralIdFor(saved.id) == id
+            }
+            net.connect(host, expecting = saved?.id ?: pending?.identity, greetingRetry = greetingRetry)?.let { return it }
         }
         return null
     }
