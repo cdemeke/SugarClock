@@ -76,9 +76,13 @@ class LiveDisplayPoller(
         }
     }
 
-    fun stop(clearFrame: Boolean = false) {
+    private fun cancelReading() {
         readingJob?.cancel()
         readingJob = null
+    }
+
+    fun stop(clearFrame: Boolean = false) {
+        cancelReading()
         pollJob?.cancel()
         pollJob = null
         activeHost = null
@@ -177,13 +181,14 @@ class LiveDisplayPoller(
         coroutineContext.ensureActive()
         if (pollJob !== polling) return 500L
         if (resp == null) {
+            cancelReading()
             recordFailure()
             return 1_500L
         }
         val validStatus = resp.statusCode == 204 || resp.statusCode == 304 ||
             (resp.statusCode == 200 && resp.body.size == BYTE_COUNT)
         if (!validStatus) {
-            readingJob?.cancel()
+            cancelReading()
             recordFailure()
             return 1_500L
         }
@@ -191,7 +196,7 @@ class LiveDisplayPoller(
         coroutineContext.ensureActive()
         if (pollJob !== polling) return 500L
         if (!verified) {
-            readingJob?.cancel()
+            cancelReading()
             etag = null
             consecutiveFailures = 0
             _state.value = _state.value.copy(live = false, hasFrame = false)
@@ -200,7 +205,9 @@ class LiveDisplayPoller(
         val hint = resp.headers["x-r"]
         if (owner != null && hint != null && !_state.value.switching && activeHost == host &&
             activeIdentity == expectedIdentity && resp.headers["x-device-id"]?.uppercase(Locale.US) == expectedIdentity) {
-            dashboard.refreshReading(hint, owner, expectedIdentity, nowMs())?.let { readingJob = it }
+            dashboard.refreshReading(hint, owner, expectedIdentity, nowMs(), readingJob)?.let { readingJob = it }
+        } else {
+            cancelReading()
         }
         val modeHeader = resp.headers["x-display-mode"]
         val nextMode = if (!modeHeader.isNullOrEmpty()) friendlyMode(modeHeader) else _state.value.modeName

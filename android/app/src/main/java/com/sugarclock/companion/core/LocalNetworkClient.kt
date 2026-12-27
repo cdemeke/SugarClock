@@ -17,9 +17,12 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
@@ -41,14 +44,35 @@ data class LocalHttpResponse(
 )
 
 interface LocalHTTP {
+    // A plain IOException on a companion status GET indicates loss before a response.
+    // Once an HTTP status arrives, a truncated body must never look like a lost GET.
     suspend fun send(request: LocalHttpRequest): LocalHttpResponse
+}
+
+// Classify on the IO dispatcher, before coroutine stack recovery can wrap the cause.
+private class DroppedResponse(cause: IOException) : IOException(cause)
+
+private fun IOException.isDroppedResponse(): Boolean = when (javaClass) {
+    DroppedResponse::class.java -> true
+    IOException::class.java -> cause is EOFException
+    EOFException::class.java, SocketException::class.java -> cause !is IOException
+    else -> false
+}
+
+// A setup error or broken body (including an HTTP error body) is not a lost GET.
+internal fun IOException.statusFailure(awaitingStatus: Boolean): Exception = when {
+    this is SocketTimeoutException -> this
+    awaitingStatus && isDroppedResponse() -> DroppedResponse(this)
+    else -> ClockError.Disconnected
 }
 
 class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse =
         withContext(Dispatchers.IO) {
-            val conn = (URL(request.url).openConnection() as HttpURLConnection)
+            var conn: HttpURLConnection? = null
+            var awaitingStatus = false
             try {
+                conn = URL(request.url).openConnection() as HttpURLConnection
                 conn.requestMethod = request.method
                 conn.connectTimeout = request.timeoutMs.coerceAtLeast(500)
                 conn.readTimeout = (request.timeoutMs * 2).coerceAtLeast(1_000)
@@ -66,7 +90,9 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                     conn.setFixedLengthStreamingMode(payload.size)
                     conn.outputStream.use { it.write(payload) }
                 }
+                awaitingStatus = true
                 val code = conn.responseCode
+                awaitingStatus = false
                 val stream = if (code in 200..399) conn.inputStream else conn.errorStream
                 val data = if (stream != null) {
                     stream.use { input ->
@@ -89,8 +115,11 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                     }
                 }
                 LocalHttpResponse(statusCode = code, body = data, headers = respHeaders)
+            } catch (e: IOException) {
+                if ("X-SugarClock-Status" in request.headers) throw e.statusFailure(awaitingStatus)
+                throw e
             } finally {
-                conn.disconnect()
+                conn?.disconnect()
             }
         }
 }
@@ -251,21 +280,31 @@ class LocalNetworkClockClient(
     private var nextId = 1
     private var requestsInFlight = 0
     private var lastHintMs: Long? = null
+    private var retryDroppedHint = false
     private var latestRevision: String? = null
-    internal var readingJob: Job? = null
-        private set
+    private var readingJob: Job? = null
+
+    internal fun cancelReading() {
+        retryDroppedHint = false
+        readingJob?.cancel()
+    }
 
     // Never make the session busy for a hint. A separate pinned reader
     // isolates the timeout and any identity failure from the control client.
     internal fun readChangedStatus(
-        scope: CoroutineScope, hint: String, nowMs: Long, publish: (Map<String, Any?>) -> Unit,
+        scope: CoroutineScope, hint: String, nowMs: Long, previous: Job?, publish: (Map<String, Any?>) -> Unit,
     ): Job? {
         val identity = expectedIdentity ?: return null
         // A second frame may supersede the reply while the GET is in flight.
         latestRevision = hint
-        if (requestsInFlight != 0 || readingJob?.isCompleted == false ||
-            lastHintMs?.let { nowMs - it < 10_000L } == true) return null
-        lastHintMs = nowMs
+        if (requestsInFlight != 0 || readingJob?.isCompleted == false) return null
+        // Only the same uninterrupted poller can spend one extra GET. A slow
+        // failure or a gap in frames leaves the original ten-second gate intact.
+        val elapsed = lastHintMs?.let { nowMs - it } ?: Long.MAX_VALUE
+        val retry = elapsed < 10_000L
+        if (retry && (!retryDroppedHint || previous !== readingJob || elapsed !in 1L..1_500L)) return null
+        retryDroppedHint = false
+        if (!retry) lastHintMs = nowMs
         val reader = LocalNetworkClockClient(host, http, identity)
         reader.requestTimeoutMs = 1_500L
         return scope.launch {
@@ -273,6 +312,10 @@ class LocalNetworkClockClient(
                 withTimeoutOrNull(3_000L) { reader.status(companionOnly = true) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DroppedResponse) {
+                coroutineContext.ensureActive()
+                retryDroppedHint = !retry
+                return@launch
             } catch (_: Exception) {
                 null // Keep the current session and heartbeat on an advisory failure.
             }
@@ -443,7 +486,7 @@ class LocalNetworkClockClient(
     }
 
     private suspend fun status(companionOnly: Boolean = false): Map<String, Any?> {
-        val (code, clock) = send("GET", "/api/status", companionStatus = true)
+        val (code, clock) = send("GET", "/api/status", companionStatus = true, advisory = companionOnly)
         if (code != 200) throw ClockError.Disconnected
         if ("companion" in clock) return companionStatus(clock)
 
@@ -599,12 +642,13 @@ class LocalNetworkClockClient(
         path: String,
         body: Map<String, Any?>? = null,
         companionStatus: Boolean = false,
+        advisory: Boolean = false,
     ): Pair<Int, Map<String, Any?>> {
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
         val bodyBytes = body?.let { JsonCodec.encodeSorted(it).toByteArray(Charsets.UTF_8) }
         // Controls and the regular heartbeat always take precedence.
-        readingJob?.cancel()
+        cancelReading()
         requestsInFlight++
         val response = try {
             http.send(
@@ -622,6 +666,13 @@ class LocalNetworkClockClient(
             throw e
         } catch (e: SocketTimeoutException) {
             throw ClockError.Timeout
+        } catch (e: IOException) {
+            val dropped = e.isDroppedResponse() || (e.javaClass == IOException::class.java && e.cause == null)
+            if (advisory && dropped) {
+                coroutineContext.ensureActive()
+                throw DroppedResponse(e)
+            }
+            throw ClockError.Disconnected
         } catch (_: Exception) {
             throw ClockError.Disconnected
         } finally {

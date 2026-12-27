@@ -1,13 +1,23 @@
 package com.sugarclock.companion.core
 
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
@@ -112,6 +122,61 @@ class CompanionStatusTests {
             val http = StatusHttp(listOf(bad))
             expectFailure(client(http), ClockError.Malformed)
             assertEquals(1, http.paths.size)
+        }
+    }
+
+    @Test fun onlyEarlyTransportLossAllowsOneExtraHintPerWindow() = runTest {
+        for ((error, expected) in listOf(
+            IOException() to 2, EOFException() to 2, SocketException() to 2,
+            IOException(EOFException()) to 2,
+            SocketTimeoutException() to 1, InterruptedIOException() to 1,
+            IOException(SocketTimeoutException()) to 1, ConnectException() to 1,
+            ProtocolException() to 1, UnknownHostException() to 1,
+        )) {
+            val http = StatusHttp(emptyList(), error)
+            val client = client(http)
+            var previous: Job? = null
+            suspend fun frame(ms: Long) {
+                val job = client.readChangedStatus(this@runTest, "0123abcd", ms, previous) { fail() }
+                if (job != null) {
+                    previous = job
+                    job.join()
+                }
+            }
+            frame(0)
+            frame(350)
+            frame(700)
+            frame(9_999)
+            assertEquals(error.toString(), expected, http.paths.size)
+            frame(10_000)
+            frame(11_501) // Too late for a second opportunity.
+            assertEquals(error.toString(), expected + 1, http.paths.size)
+        }
+    }
+
+    @Test fun onlySocketLossBeforeStatusSurvivesDispatcherHandoff() = runBlocking {
+        for ((failure, expected) in listOf(
+            EOFException().statusFailure(awaitingStatus = true) to 2,
+            SocketException().statusFailure(awaitingStatus = true) to 2,
+            IOException().statusFailure(awaitingStatus = true) to 1,
+            EOFException().statusFailure(awaitingStatus = false) to 1,
+            SocketException().statusFailure(awaitingStatus = false) to 1,
+        )) {
+            var reads = 0
+            val client = client(object : LocalHTTP {
+                override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                    reads++
+                    withContext(Dispatchers.IO) { throw failure }
+                }
+            })
+            var previous: Job? = null
+            repeat(3) { index ->
+                client.readChangedStatus(this, "0123abcd", index * 350L, previous) { fail() }?.let {
+                    previous = it
+                    it.join()
+                }
+            }
+            assertEquals(failure.toString(), expected, reads)
         }
     }
 

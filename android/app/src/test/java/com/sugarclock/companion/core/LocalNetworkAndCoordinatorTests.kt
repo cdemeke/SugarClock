@@ -307,7 +307,10 @@ class LocalNetworkAndCoordinatorTests {
             .map { java.io.File(it, "protocol/fixtures/companion-status.json") }.first { it.isFile }.readText()
         for (scenario in listOf("legacy", "changed", "304", "foreign", "wrong frame", "bad hint",
                                 "missing", "downgrade", "mismatch", "invalidate", "animation", "superseded",
-                                "drop", "timeout", "stop", "background", "control", "switch", "burst")) {
+                                "drop", "timeout", "stop", "background", "control", "switch", "burst",
+                                "drop once", "drop then change", "drop then control", "drop then stop",
+                                "drop then foreign", "drop then revert", "drop then superseded", "http error",
+                                "cancelled drop", "drop then missing", "drop then background")) {
             val host = "192.0.2.1"
             val identity = "88572117790C"
             var value = 112
@@ -325,7 +328,9 @@ class LocalNetworkAndCoordinatorTests {
                             assertEquals("1", req.headers["X-R"])
                             headers["x-r"] = revision
                         } else assertNull(req.headers["X-R"])
-                        if (changed && scenario == "missing") headers.remove("x-r")
+                        if (changed && (scenario == "missing" || (scenario == "drop then missing" && frames == 4))) {
+                            headers.remove("x-r")
+                        }
                         if (changed && scenario == "mismatch") headers["x-r"] = "bbbbbbbb"
                         if (changed && scenario == "wrong frame") headers["x-device-id"] = "ABCDEF123456"
                         if (changed && scenario == "bad hint") headers["x-r"] = "+0000012"
@@ -338,12 +343,22 @@ class LocalNetworkAndCoordinatorTests {
                     "/api/config" -> """{"brightness":77,"configuration_saved":true}"""
                     "/api/status" -> {
                         reads++
-                        if (changed && scenario == "drop") throw java.io.IOException()
+                        if (changed && scenario == "cancelled drop") {
+                            runCatching { kotlinx.coroutines.delay(500) }
+                            throw java.io.IOException()
+                        }
+                        if (changed && scenario.startsWith("drop") && (reads == 1 || scenario == "drop")) {
+                            throw java.io.IOException()
+                        }
+                        if (changed && scenario == "http error") return@StubLocalHTTP LocalHttpResponse(503, byteArrayOf())
                         if (changed && scenario == "downgrade") return@StubLocalHTTP LocalHttpResponse(200, "{}".toByteArray())
                         if (changed && delayed) runCatching { kotlinx.coroutines.delay(5_000) }
-                        val mac = if (changed && scenario == "foreign") "00:00:00:00:00:01" else "0c:79:17:21:57:88"
+                        val foreign = changed && scenario in listOf("foreign", "drop then foreign")
+                        val mac = if (foreign) "00:00:00:00:00:01" else "0c:79:17:21:57:88"
                         val token = if (scenario == "legacy") "" else ", \"reading_revision\": \"$revision\""
-                        if (changed && scenario == "superseded") kotlinx.coroutines.delay(850)
+                        if (changed && scenario in listOf("superseded", "drop then superseded", "drop then revert")) {
+                            kotlinx.coroutines.delay(850)
+                        }
                         fixture.replace("56:34:12:EF:CD:AB", mac).replace("112", value.toString())
                             .replace("\"v\": 1", "\"v\": 1$token")
                             .replace("\"valid\": true", "\"valid\": ${value > 0}")
@@ -376,8 +391,19 @@ class LocalNetworkAndCoordinatorTests {
             if (delayed) assertEquals(1, reads)
             when (scenario) {
                 "stop" -> poller.stop()
-                "background" -> { poller.stop(); model.suspend() }
-                "control" -> model.stepDisplay("next")
+                "background", "drop then background" -> { poller.stop(); model.suspend() }
+                "control", "drop then control", "cancelled drop" -> model.stepDisplay("next")
+                "drop then stop" -> {
+                    poller.stop()
+                    testScheduler.advanceTimeBy(100)
+                    poller.start(host, identity)
+                }
+                "drop then change" -> { revision = "0123abce"; value = 144 }
+                "drop then superseded", "drop then revert" -> {
+                    testScheduler.advanceTimeBy(351)
+                    assertEquals(2, reads)
+                    revision = if (scenario == "drop then revert") "00000001" else "0123abce"
+                }
                 "superseded" -> revision = "0123abce"
                 "switch" -> poller.start("192.0.2.2", "ABCDEF123456")
                 "burst" -> repeat(50) {
@@ -405,12 +431,27 @@ class LocalNetworkAndCoordinatorTests {
                     assertEquals(0, glucose())
                     assertEquals(false, model.state.value.status["data_received"])
                 }
+                "drop once", "drop then change" -> {
+                    testScheduler.advanceTimeBy(350)
+                    assertEquals(1, reads) // No timer or immediate retry between frames.
+                    assertEquals(112, glucose())
+                    testScheduler.runCurrent()
+                    assertEquals(value, glucose())
+                    assertEquals(revision, model.state.value.status["reading_revision"])
+                    testScheduler.advanceTimeBy(9_500)
+                    assertEquals(2, reads)
+                }
                 "burst" -> assertEquals(2, reads)
                 else -> {
                     testScheduler.advanceTimeBy(6_000)
                     assertEquals(scenario, 112, glucose())
-                    assertEquals(scenario, if (scenario in listOf("bad hint", "wrong frame", "missing")) 0 else 1, reads)
-                    if (scenario != "background") assertTrue(model.state.value.sessionReady)
+                    val expected = when (scenario) {
+                        "bad hint", "wrong frame", "missing" -> 0
+                        "drop", "drop then foreign", "drop then superseded", "drop then revert" -> 2
+                        else -> 1
+                    }
+                    assertEquals(scenario, expected, reads)
+                    if (!scenario.endsWith("background")) assertTrue(model.state.value.sessionReady)
                 }
             }
             poller.stop()

@@ -306,7 +306,7 @@ class ClockCoordinator(
     private var schemaProgress = SchemaProgress()
     private var client: ClockRequesting? = null
         set(value) {
-            (field as? LocalNetworkClockClient)?.readingJob?.cancel()
+            (field as? LocalNetworkClockClient)?.cancelReading()
             field = value
         }
     private var updateMonitor: Job? = null
@@ -1245,11 +1245,14 @@ class ClockCoordinator(
     }
 
     internal fun refreshReading(
-        hint: String, session: LocalNetworkClockClient, identity: String, elapsedMs: Long,
+        hint: String, session: LocalNetworkClockClient, identity: String, elapsedMs: Long, previous: Job?,
     ): Job? {
-        if (hint == _state.value.status["reading_revision"] || !hint.isReadingRevision() ||
-            dashboardSession(session.host, identity) !== session) return null
-        return session.readChangedStatus(scope, hint, elapsedMs) { loaded ->
+        if (dashboardSession(session.host, identity) !== session) return null
+        if (hint == _state.value.status["reading_revision"] || !hint.isReadingRevision()) {
+            session.cancelReading()
+            return null
+        }
+        return session.readChangedStatus(scope, hint, elapsedMs, previous) { loaded ->
             if (dashboardSession(session.host, identity) === session) {
                 _state.update { it.copy(status = loaded, lastStatusRefreshMs = nowMs()) }
             }
