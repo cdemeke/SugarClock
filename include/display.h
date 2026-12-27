@@ -19,6 +19,11 @@ void display_end_frame();
 void display_show();
 void display_show(bool force);
 
+// Render task only. A nonzero tag identifies the BLE overlay still in the
+// drawing buffer. Every pixel writer invalidates it, even without a show.
+bool display_has_overlay(uint8_t tag);
+void display_show_overlay(uint8_t tag);
+
 // Serialize SPI flash/NVS writes against FastLED's I2S DMA frame transfer.
 // ESP32 flash writes stall both cores and block non-IRAM interrupts while I2S
 // DMA keeps clocking its circular buffer, corrupting LED colors mid-frame.

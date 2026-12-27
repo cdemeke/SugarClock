@@ -43,6 +43,7 @@ uint16_t responseID=0,responseLen=0,responseOffset=0,lastID=0;
 uint8_t lastHash[32]={};
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0},identifyUntil{0},connectedAt{0},lastActivity{0};
+std::atomic<bool> passkeyChanged{false};
 std::atomic<bool> secure{false},admittedPairing{false};
 scble::BondOrder bondOrder; // NimBLE host task only, after ble_init loads it.
 bool enabled=false,queued=false,working=false,suspended=false,responsePending=false;
@@ -151,7 +152,11 @@ class ServerCallbacks:public NimBLEServerCallbacks {
  uint32_t onPassKeyDisplay() override {
   if(!windowOpen()) { disconnect();return esp_random()%1000000; }
   admittedPairing=true; // Lets this pairing replace a bond even if the window expires.
-  uint32_t code=esp_random()%1000000;passkey=code;passkeyUntil=millis()+30000;return code;
+  uint32_t code=esp_random()%1000000;
+  passkey=code;
+  passkeyChanged=true;
+  passkeyUntil=millis()+30000;
+  return code;
  }
  void onConfirmPassKey(NimBLEConnInfo& c,uint32_t) override { NimBLEDevice::injectConfirmPasskey(c,false); }
  void onAuthenticationComplete(NimBLEConnInfo& c) override {
@@ -412,26 +417,37 @@ void ble_render() {
     if(hexGlyphs[v] & (1 << (14-y*3-x))) display_draw_pixel(4+d*4+x,1+y,col);
   }
  };
+ enum Overlay : uint8_t { Pair = 1, Wait, Identity, Identify, Passkey };
+ Overlay overlay;
  uint32_t until=passkeyUntil;
  if(enabled && until && int32_t(until-millis())>0) {
-  // Six 3x5 digits fit in 24 pixels; no scrolling or truncation of the pairing code.
-  char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));display_clear();display_set_transition_level(255);
-  drawHex6(code,display_color(0,220,220));
-  display_show();
+  overlay=Passkey;
  } else if(identifyUntil && int32_t(identifyUntil-millis())>0) {
-  display_clear();display_set_transition_level(255);
-  display_draw_text("HI!",7,0,display_color(52,217,122));
-  display_show();
+  overlay=Identify;
  } else if(windowOpen() && !secure) {
-  // Admission is steady, not a blinking overlay on top of the glucose frame.
-  // Network memory leases temporarily pause the radio without ending admission.
-  // Periodically show the 6-char device suffix so the clock matches its app name.
-  display_clear();display_set_transition_level(255);
-  if(enabled && identity[0] && (millis() % 6500) >= 4500) {
+  // A network lease pauses the radio without ending admission. The device
+  // identifier comes from the same eFuse MAC across radio restarts.
+  if(!enabled) overlay=Wait;
+  else if(identity[0] && (millis() % 6500) >= 4500) overlay=Identity;
+  else overlay=Pair;
+ } else return;
+
+ // Reuse only the drawing. Always submit for brightness, retries and viewers.
+ display_set_transition_level(255);
+ if(!display_has_overlay(overlay) || (overlay==Passkey && passkeyChanged)) {
+  display_clear();
+  if(overlay==Passkey) {
+   // Clear before reading so a concurrent replacement still requests a repaint.
+   passkeyChanged=false;
+   char code[7];snprintf(code,sizeof(code),"%06u",unsigned(passkey));
+   drawHex6(code,display_color(0,220,220));
+  } else if(overlay==Identify) {
+   display_draw_text("HI!",7,0,display_color(52,217,122));
+  } else if(overlay==Identity) {
    drawHex6(identity,display_color(0,220,220));
   } else {
-   display_draw_text(enabled ? "PAIR" : "WAIT",3,0,display_color(0,200,200));
+   display_draw_text(overlay==Pair ? "PAIR" : "WAIT",3,0,display_color(0,200,200));
   }
-  display_show();
  }
+ display_show_overlay(overlay);
 }

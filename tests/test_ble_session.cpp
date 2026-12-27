@@ -111,6 +111,7 @@ bool queued=false,responsePending=false;
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<uint32_t> connectedAt{0},lastActivity{0},sessionEpoch{0};
 std::atomic<uint32_t> windowUntil{0},passkeyUntil{0},passkey{0};
+std::atomic<bool> passkeyChanged{false};
 std::atomic<bool> secure{false},networkLease{false},admittedPairing{false};
 scble::BondOrder bondOrder;
 #include "ble_session.inc"
@@ -225,6 +226,7 @@ int main() {
  windowUntil=now+120000;
  assert(storeCallbacks.onStoreStatus(&full,nullptr)==0 && unpaired.empty());
  storedBond=false;callbacks.onConnect(server,peer);callbacks.onPassKeyDisplay();
+ assert(passkeyChanged && passkey==123456);
  now+=130000; // The window expires while the owner types the code.
  assert(storeCallbacks.onStoreStatus(&overflow,nullptr)==0);
  assert(unpaired==std::vector<int>({2}) && storedBonds.size()==3);

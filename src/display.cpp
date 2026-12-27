@@ -29,6 +29,7 @@ static uint8_t transition_level = 255;
 static bool composing_frame = false;
 static bool frame_pending = false;
 static bool frame_forced = false;
+static uint8_t overlay_tag = 0;
 static bool frame_has_glucose = false; // Cleared when a later layer replaces the reading.
 static DisplayFrame frame_buffers[2];
 static uint8_t published_index = 0;
@@ -97,7 +98,17 @@ void display_init() {
     display_show();
 }
 
+bool display_has_overlay(uint8_t tag) {
+    return tag != 0 && overlay_tag == tag;
+}
+
+void display_show_overlay(uint8_t tag) {
+    overlay_tag = tag;
+    display_show();
+}
+
 void display_clear() {
+    overlay_tag = 0;
     frame_has_glucose = false;
     matrix.fillScreen(0);
 }
@@ -259,11 +270,13 @@ uint16_t display_color(uint8_t r, uint8_t g, uint8_t b) {
 
 void display_draw_pixel(int x, int y, uint16_t color) {
     if (x >= 0 && x < MATRIX_WIDTH && y >= 0 && y < MATRIX_HEIGHT) {
+        overlay_tag = 0;
         matrix.drawPixel(x, y, color);
     }
 }
 
 void display_draw_text(const char* text, int x, int y, uint16_t color) {
+    overlay_tag = 0;
     matrix.setTextColor(color);
     matrix.setCursor(x, y);
     matrix.print(text);
@@ -282,9 +295,7 @@ int display_text_width(const char* text) {
 
 void display_draw_text_scrolled(const char* text, int y, uint16_t color, int offset) {
     if (!text) return;
-    matrix.setTextColor(color);
-    matrix.setCursor(MATRIX_WIDTH - offset, y);
-    matrix.print(text);
+    display_draw_text(text, MATRIX_WIDTH - offset, y, color);
 }
 
 // Marquee state. A single shared marquee is enough: only one screen scrolls at
@@ -357,6 +368,7 @@ void display_draw_glucose_delta(int delta, int trend, uint16_t color, bool use_m
 void display_draw_trend(int trend, int x, int y, uint16_t color) {
     if (trend < 0 || trend >= TREND_UNKNOWN) return;
 
+    overlay_tag = 0;
     const uint8_t* bitmap = TREND_BITMAPS[trend];
     for (int row = 0; row < 7; row++) {
         uint8_t rowData = bitmap[row];
@@ -369,6 +381,7 @@ void display_draw_trend(int trend, int x, int y, uint16_t color) {
 }
 
 void display_draw_bar(int value, int max_val, uint16_t color) {
+    overlay_tag = 0;
     if (max_val <= 0) max_val = 100;
     int fill = (value * MATRIX_WIDTH) / max_val;
     if (fill > MATRIX_WIDTH) fill = MATRIX_WIDTH;

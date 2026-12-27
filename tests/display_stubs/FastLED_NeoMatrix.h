@@ -6,7 +6,8 @@ struct FastLED_NeoMatrix {
  FastLED_NeoMatrix(CRGB* p,int w,int h,int):pixels(p),count(w*h) {}
  void begin() {}
  void setTextWrap(bool) {}
- void fillScreen(int) {for(int i=0;i<count;++i)pixels[i]={};}
+ inline static unsigned clears=0;
+ void fillScreen(int) {++clears;for(int i=0;i<count;++i)pixels[i]={};}
  uint16_t Color(uint8_t r,uint8_t g,uint8_t b) {return (r<<8)|(g<<3)|b;}
  void setTextColor(uint16_t) {}
  void setCursor(int x,int) {cursor=x;}
