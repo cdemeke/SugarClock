@@ -233,7 +233,8 @@
                     // Prompt failures share the original 4.5 s window. A stall gets one short read.
                     const deadline=(age<1000?0:Math.min(age,openingDeadline))+retryBudget;
                     config=await readConfig(deadline);
-                    if(config===interrupted||document.hidden)return;
+                    // Hiding the tab prevents new retries but does not invalidate a timely reply.
+                    if(config===interrupted)return;
                 }
                 let visible=0;
                 document.querySelectorAll('[data-capability]').forEach(card=>{

@@ -254,17 +254,27 @@ test('hidden or slept-through openings cannot send a late retry or apply an expi
     }
 });
 
-test('a retry delivered in a hidden tab cannot publish cards or legacy units', async () => {
-    const d = dashboard();
-    d.status.reply(reading);
-    await settle();
-    d.advance(15000);
-    const retry = await d.retry();
-    d.document.hidden = true;
-    retry.reply({weather_enabled:true,use_mmol:true});
-    await settle();
-    d.check([], '--');
-    assert.equal(d.timers.size, 0);
+test('a brief hide keeps an in-flight retry and preserves status unit precedence', async () => {
+    for (const loss of ['fetch','body','stall']) for (const modern of [false,true]) {
+        const d = dashboard();
+        d.status.reply(modern ? {...reading,use_mmol:false} : reading);
+        await settle();
+        d.advance(50);
+        if (loss==='fetch') d.config.reject(new TypeError('disconnected'));
+        else if (loss==='body') holdBody(d.config).reject(new TypeError('lost body'));
+        else d.advance(14950);
+        const retry = await d.retry();
+        d.advance(30);
+        d.document.hidden = true;
+        d.advance(50);
+        retry.reply({weather_enabled:true,use_mmol:true});
+        await settle();
+        d.document.hidden = false;
+        d.advance(10000);
+        await settle();
+        d.check(['weather_enabled'], modern?'mg/dL':'mmol/L');
+        assert.equal(d.timers.size, 0);
+    }
 });
 
 test('persistent body loss or silence stops at two GETs, even if the retry settles late', async () => {
