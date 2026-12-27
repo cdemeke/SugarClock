@@ -372,6 +372,43 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         let printer = await network.probe(host: "192.168.1.10")
         XCTAssertNil(printer)
     }
+    func testTrialSearchStopsAtIdentityOrExhaustsSubnet() async {
+        let hosts = (1...253).map { "192.0.2.\($0)" }
+        for position in [1, 127, 253, 254] {
+            let target = "192.0.2.\(position)"
+            let server = FakeClockServer([target: .init(mac: FakeClockServer.officeMAC)])
+            server.place(.init(mac: "88:57:21:17:79:0C"), at: hosts[1])
+            let http = TrialProbes(server: server, slow: Set(hosts.dropFirst(position)))
+            let network = LocalClockNetwork(http: server, probeHTTP: http, hosts: { hosts })
+            let match = await network.findTrialClock(identity: FakeClockServer.officeIdentity)
+            XCTAssertEqual(match?.host, position <= hosts.count ? target : nil)
+            let started = await http.started
+            XCTAssertLessThanOrEqual(started, position + 63, "Do not refill the probe window after a match")
+            if position > hosts.count { XCTAssertEqual(started, hosts.count) }
+            XCTAssertFalse(network.searching)
+            XCTAssertFalse(network.searched)
+            XCTAssertTrue(network.candidates.isEmpty)
+            XCTAssertFalse(network.shouldSweep())
+        }
+    }
+
+    func testTrialSearchRetriesDuringCooldownAndKeepsCompleteDiscovery() async {
+        let server = officeServer()
+        let hosts = ["192.168.1.81", "192.168.1.100", "192.168.1.9"]
+        let network = LocalClockNetwork(http: server, probeHTTP: server, hosts: { hosts })
+        let initial = await network.discover()
+        server.move(from: hosts[0], to: hosts[1])
+        server.place(.init(mac: FakeClockServer.officeMAC), at: hosts[2])
+        XCTAssertFalse(network.shouldSweep())
+        let match = await network.findTrialClock(identity: FakeClockServer.officeIdentity)
+        XCTAssertTrue([hosts[1], hosts[2]].contains(match?.host ?? ""))
+        XCTAssertEqual(network.candidates, initial)
+        XCTAssertTrue(network.searched)
+        let refreshed = await network.discover()
+        XCTAssertEqual(refreshed.map(\.host), [hosts[2], hosts[1]])
+        XCTAssertEqual(network.candidates, refreshed)
+    }
+
     func testConnectRejectsADifferentClockAtTheSavedAddress() async {
         let network = LocalClockNetwork(http: officeServer(), probeHTTP: officeServer(), hosts: { [] })
         let wrong = await network.connect(host: "192.168.1.81", expecting: "AAAAAAAAAAAA")
@@ -515,5 +552,24 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertTrue(undoneOffline)
         XCTAssertFalse(model.settingsDraft.changed.contains("device_name"))
         XCTAssertEqual(model.settingsDraft.text["device_name"], "Office Clock")
+    }
+}
+
+/// Hold the tail of the subnet until the matching probe cancels it.
+private actor TrialProbes: LocalHTTP {
+    let server: FakeClockServer
+    let slow: Set<String>
+    private(set) var started = 0
+    init(server: FakeClockServer, slow: Set<String>) {
+        self.server = server
+        self.slow = slow
+    }
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
+        if request.url?.path == "/api/status" { started += 1 }
+        if let host = request.url?.host, slow.contains(host) {
+            try await Task.sleep(for: .seconds(2))
+            XCTFail("Trial search waited for a silent host")
+        }
+        return try await server.send(request)
     }
 }

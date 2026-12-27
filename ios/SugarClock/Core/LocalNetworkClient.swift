@@ -507,9 +507,20 @@ public enum LocalClockSchema {
         return now.timeIntervalSince(lastSweep) >= minimumSweepInterval
     }
     @discardableResult public func discover() async -> [LocalClockCandidate] {
-        lastSweep = Date()
         activeSearches += 1; searching = true
         defer { activeSearches -= 1; searching = activeSearches > 0; searched = true }
+        let found = await sweep()
+        if !Task.isCancelled { candidates = found }
+        return found
+    }
+    /// Retry even a recently probed address after a join. A targeted search
+    /// counts toward the background cooldown but cannot populate Add Clock.
+    func findTrialClock(identity: String) async -> LocalClockCandidate? {
+        await sweep(until: identity).first { $0.identity == identity }
+    }
+    private func sweep(until expected: String? = nil) async -> [LocalClockCandidate] {
+        guard !Task.isCancelled else { return [] }
+        lastSweep = Date()
         let addresses = hosts()
         let http = probeHTTP
         var found: [LocalClockCandidate] = []
@@ -519,14 +530,16 @@ public enum LocalClockSchema {
             let width = min(64, addresses.count)
             while next < width { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             while let result = await group.next() {
-                if let result { found.append(result) }
-                if Task.isCancelled { group.cancelAll(); continue }
+                if Task.isCancelled { group.cancelAll(); break }
+                if let result {
+                    found.append(result)
+                    if result.identity == expected { group.cancelAll(); break }
+                }
                 if next < addresses.count { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             }
         }
         found.sort { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
-        if !Task.isCancelled { candidates = found }
-        return found
+        return Task.isCancelled ? [] : found
     }
     /// Checks a typed address. Uses the normal timeout: a person is waiting on it.
     public func probe(host: String) async -> LocalClockCandidate? { await Self.probe(host: host, http: http) }
@@ -538,7 +551,7 @@ public enum LocalClockSchema {
 
     nonisolated static func probe(host: String, http: LocalHTTP) async -> LocalClockCandidate? {
         func get(_ path: String, timeout: TimeInterval) async -> [String: Any]? {
-            guard let url = URL(string: "http://\(host)\(path)") else { return nil }
+            guard !Task.isCancelled, let url = URL(string: "http://\(host)\(path)") else { return nil }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
             request.httpMethod = "GET"
             guard let (data, code) = try? await http.send(request), (200..<300).contains(code) else { return nil }

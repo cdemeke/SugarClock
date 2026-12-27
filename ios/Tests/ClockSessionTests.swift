@@ -1956,7 +1956,7 @@ extension LocalNetworkSessionTests {
         XCTAssertEqual(model.clocks.first?.host,"192.168.1.81")
     }
 
-    func testLegacyStaleAndUnconfirmedTrialsUseFullDiscovery() async throws {
+    func testLegacyStaleAndUnconfirmedTrialsUseDiscovery() async throws {
         for key in ["trial_detail","trial","wifi","network_saved","ssid","numeric","offSubnet"] {
             let server=officeServer()
             let (model,id)=try await trialFixture(server)
@@ -1970,7 +1970,7 @@ extension LocalNetworkSessionTests {
             }
             await model.tryUpgradeToLocalWiFi(after:id)
             await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
-            XCTAssertTrue(server.requests.contains("GET 192.168.1.10/api/status"),key)
+            XCTAssertEqual(server.requests.first {$0.contains("192.168.1.81/")},"GET 192.168.1.81/api/status",key)
             XCTAssertFalse(server.requests.contains {$0.contains("10.0.0.1/")})
         }
     }
@@ -1985,7 +1985,8 @@ extension LocalNetworkSessionTests {
         await model.tryUpgradeToLocalWiFi(after:oldID)
         XCTAssertTrue(server.requests.isEmpty)
         await model.tryUpgradeToLocalWiFi(after:newID)
-        XCTAssertTrue(model.localNetwork!.searched)
+        XCTAssertFalse(model.localNetwork!.searched)
+        XCTAssertFalse(model.localNetwork!.shouldSweep())
         await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
     }
 
@@ -1995,7 +1996,8 @@ extension LocalNetworkSessionTests {
         let (model,id)=try await trialFixture(server)
         defer {model.suspend()}
         await model.tryUpgradeToLocalWiFi(after:id)
-        XCTAssertTrue(model.localNetwork!.searched)
+        XCTAssertFalse(model.localNetwork!.searched)
+        XCTAssertFalse(model.localNetwork!.shouldSweep())
         XCTAssertNil(model.clocks.first?.host)
         XCTAssertEqual(model.activeLink,.bluetooth)
         XCTAssertFalse(server.requests.contains {$0.hasPrefix("POST ") || $0.contains("/api/config")})
@@ -2030,11 +2032,18 @@ extension LocalNetworkSessionTests {
             await model.tryUpgradeToLocalWiFi(after:id)
             XCTAssertLessThan(start.duration(to:.now),.seconds(2))
             await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
-            XCTAssertTrue(model.localNetwork!.searched)
+            XCTAssertFalse(model.localNetwork!.searched)
+            XCTAssertFalse(model.localNetwork!.shouldSweep())
         }
     }
 
     func testTrialCannotUpdateLibraryAfterCancellationDisconnectOrNewTrial() async throws {
+        for hint in [true,false] {
+            try await checkTrialCancellation(hasHint:hint)
+        }
+    }
+
+    private func checkTrialCancellation(hasHint:Bool) async throws {
         for action in ["cancel","disconnect","newTrial"] {
             let server=officeServer()
             let (started,signal)=AsyncStream<Void>.makeStream()
@@ -2042,9 +2051,11 @@ extension LocalNetworkSessionTests {
             let http=TrialHTTP(server) {
                 signal.finish()
                 for await _ in release {}
+                try Task.checkCancellation()
             }
-            let (model,id)=try await trialFixture(http)
+            let (model,id)=try await trialFixture(http,hosts:["192.168.1.81"])
             defer {model.suspend()}
+            if !hasHint {model.status["trial_detail"]=nil}
             let task=Task {await model.tryUpgradeToLocalWiFi(after:id)}
             for await _ in started {}
             switch action {
@@ -2056,6 +2067,7 @@ extension LocalNetworkSessionTests {
             await task.value
             XCTAssertNil(model.clocks.first?.host,action)
             XCTAssertFalse(model.localNetwork!.searched,action)
+            if !hasHint {XCTAssertTrue(server.requests.isEmpty,action)}
             XCTAssertFalse(server.requests.contains {$0.contains("/api/config")})
         }
     }

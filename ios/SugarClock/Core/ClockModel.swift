@@ -201,7 +201,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var schemaIdentity:SchemaIdentity?
     private var schemaProgressIdentity:SchemaIdentity?
     private var schemaProgress=SchemaProgress()
-    private var wifiTrial:(id:UUID,ssid:String,previousDetail:String?)?
+    private var trialSearch:Task<LocalClockCandidate?,Never>?
+    private var wifiTrial:(id:UUID,ssid:String,previousDetail:String?)? {
+        didSet {trialSearch?.cancel();trialSearch=nil}
+    }
     private var client:ClockRequesting? {
         didSet {wifiTrial=nil}
     }
@@ -1255,9 +1258,17 @@ private struct EstablishedRoute:@unchecked Sendable {
                 return
             }
         }
-        let found=await localNetwork.discover()
+        // The session or trial can be replaced while subnet probes are pending.
+        guard trialSearch==nil else {return}
+        let search=Task {await localNetwork.findTrialClock(identity:clock.id)}
+        trialSearch=search
+        let match=await withTaskCancellationHandler {
+            await search.value
+        } onCancel: {search.cancel()}
+        guard trialSearch==search else {return}
+        trialSearch=nil
         guard current() else {return}
-        if let match=found.first(where:{$0.identity==clock.id}) {
+        if let match {
             wifiTrial=nil
             rememberLocalHosts([match])
             lastUpgrade=nil
