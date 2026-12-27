@@ -37,6 +37,46 @@ def fixture(name):
 
 
 class FleetProtocolFixtureTests(unittest.TestCase):
+    def test_clock_reports_deferrals_unless_this_disabled_target_is_acknowledged(self):
+        library = pathlib.Path(ROOT, ".pio/libdeps/esp32dev/ArduinoJson/src")
+        if not library.exists():
+            self.skipTest("Install pinned firmware dependencies for the clock offer test")
+        reply = fixture("check-in-response.json")
+        reply["commands"] = []
+        target = reply["update_offer"]["target_id"]
+        disabled = target + " auto_update_disabled"
+        ack = {"auto_update_disabled_ack": target}
+        cases = [
+            # Automatic, in window, manual, extra response fields, observable actions.
+            (False, False, False, ack, ""),
+            (False, False, False, {}, disabled),  # No receipt carried over.
+            (False, True, False, {"auto_update_disabled_ack": None}, disabled),
+            (False, True, False, {"auto_update_disabled_ack": True}, disabled),
+            (False, True, False, {"auto_update_disabled_ack": target + "\0suffix"}, disabled),
+            (False, True, False, {"auto_update_disabled_ack": INSTALLATION_ID}, disabled),
+            (True, False, False, ack, target + " outside_maintenance_window"),
+            (False, False, True, ack, "manual"),
+            (True, True, False, ack, "automatic"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            # Exercise the production JSON lookup as well as the actual offer handler.
+            source = pathlib.Path(ROOT, "src/fleet_manager.cpp").read_text()
+            start = source.index("static void handle_update_offer(")
+            pathlib.Path(tmp, "handle_update_offer.inc").write_text(source[start:source.index("\n}", start) + 2])
+            start = source.index("JsonDocument result;", source.index("static bool check_in("))
+            pathlib.Path(tmp, "check_in_response.inc").write_text(source[start:source.index("\n}", start)])
+            exe = str(pathlib.Path(tmp, "fleet-offer"))
+            subprocess.run([
+                "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-I" + tmp,
+                "-I" + str(library), "tests/test_fleet_offer.cpp", "src/fleet_policy.cpp", "-o", exe,
+            ], cwd=ROOT, check=True)
+            lines = [
+                f"{int(auto)} {int(inside)} {int(manual)} " + json.dumps({**reply, **fields})
+                for auto, inside, manual, fields, _ in cases
+            ]
+            result = subprocess.run([exe], input="\n".join(lines), text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout.splitlines(), [case[-1] for case in cases])
+
     def test_ambient_creature_config_patch_is_validated(self):
         validate_command(
             "config_patch",
