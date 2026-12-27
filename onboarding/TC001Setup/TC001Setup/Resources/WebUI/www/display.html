@@ -178,6 +178,7 @@
         const READING_GRACE_MS=15000;
         let statusAsked=null,statusAge=0,revisionCoolingDown=false;
         let revisionSupported=false, retriedLateStatus=false;
+        let resumeCoolingDown=false,resumeQueued=false;
         // Either clock can lose time (sleep, or a corrected wall clock), so trust the longer one.
         function sinceStatus(asked=statusAsked){return Math.max(performance.now()-asked.mono,Date.now()-asked.wall);}
         function readingExpired(){return !latestReading||sinceStatus()>READING_GRACE_MS;}
@@ -223,6 +224,7 @@
             const request=statusPending={again:false,recheck:false,superseded:false,heartbeatDue:false};
             const asked={mono:performance.now(),wall:Date.now()};
             const controller=new AbortController();
+            resumeQueued=false; // Any new GET covers an earlier return.
             const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden;
             // Release the slot even if a cancelled fetch or JSON body settles much later.
             function finish(){
@@ -233,10 +235,13 @@
                 if(request.again||request.heartbeatDue)refresh();
                 else if(request.recheck)readingChanged();
             }
-            const timeout=setTimeout(()=>{
-                if(!obsolete()&&readingExpired())showUnavailable();
+            request.cancel=()=>{
                 controller.abort();
                 finish();
+            };
+            const timeout=setTimeout(()=>{
+                if(!obsolete()&&readingExpired())showUnavailable();
+                request.cancel();
             },STATUS_TIMEOUT_MS);
             try{
                 const sr=await fetch('/api/status',{signal:controller.signal,cache:'no-store',mode:'same-origin',redirect:'error'});
@@ -312,11 +317,30 @@
 
         refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);loadCapabilities();
         setInterval(tickReading,1000);
+        // After a replacement, coalesce rapid returns even if the new GET settles quickly.
+        function resumeStatus(){
+            resumeCoolingDown=true;
+            setTimeout(()=>{
+                resumeCoolingDown=false;
+                if(resumeQueued&&!document.hidden)resumeStatus();
+            },STATUS_TIMEOUT_MS);
+            // Replace a pre-hide GET without waiting for its headers, body or timeout.
+            if(statusPending&&!changingDisplay){
+                statusPending.again=true;
+                statusPending.cancel();
+            }else refreshAfterChange();
+        }
         document.addEventListener('visibilitychange',()=>{
-            if(document.hidden)return;
+            if(document.hidden){
+                if(statusPending)statusPending.superseded=true;
+                return;
+            }
             // Back after a while: neither show the old reading nor report a fault before asking.
             if(latestReading&&readingExpired()){latestReading=null;renderReading();I18n.text(document.getElementById('data-age'), 'Waiting for reading…');}
-            tickReading();refreshAfterChange();
+            tickReading();
+            if(resumeCoolingDown)resumeQueued=true;
+            else if(statusPending)resumeStatus();
+            else refresh();
         });
         document.addEventListener('languagechange',()=>{if(latestReading)renderReading();});
 

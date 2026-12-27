@@ -353,20 +353,109 @@ class DashboardPollingTests(unittest.TestCase):
             await advance(3000);assert.equal(age(),'Updated 43s ago');
         ''')
 
-    def test_reply_delivered_after_a_sleep_is_asked_for_again(self):
+    def test_resume_replaces_stalled_get_even_if_abort_is_ignored(self):
+        self.run_live(r"""
+            await answer(api,status(10));await advance(5000);
+            const old=reads()[1];
+            old.fail=()=>{}; // Transport ignores the signal until it delivers headers.
+            await advance(20);hide(true);await advance(5);hide(false);await settle();
+            assert.ok(old.options.signal.aborted);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5025]);
+            await advance(50);
+            reads()[2].reply({...status(1),glucose:63,use_mmol:true,glucose_display_locked:true});
+            await settle();
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            old.reply(status(10));await settle();
+            assert.equal(value(),'3.5');assert.equal(nodes['unit-label'].textContent,'mmol/L');
+            assert.ok(buttons.every(b=>b.disabled));
+            await advance(4925);assert.deepEqual(reads().map(r=>r.at),[0,5000,5025,10000]);
+        """)
+
+    def test_resume_replaces_sleeping_body_before_it_settles(self):
         self.run_page('display.html', r'''
             const sleep=ms=>{now+=ms;for(const t of timers.values())t.at+=ms;}; // Timers don't run while asleep.
             await answer('/api/status',status(60));await advance(5000);
+            let late;
+            const old=pending('/api/status')[0];
+            old.respond({ok:true,status:200,json:()=>new Promise(resolve=>late=resolve)});
+            await settle();
             document.hidden=true;events.visibilitychange();sleep(600000);
             document.hidden=false;events.visibilitychange();await settle();
             assert.equal(value(),'---');
-            await answer('/api/status',status(65)); // Sent before the sleep.
+            assert.ok(old.options.signal.aborted);
+            assert.equal(pending('/api/status').length,1);
+            late(status(65));await settle();
             assert.equal(value(),'---');assert.equal(age(),'Waiting for reading…');
             assert.equal(pending('/api/status').length,1);
             await answer('/api/status',status(20));
             assert.equal(value(),'118');assert.equal(age(),'Updated 20s ago');
             assert.equal(pending('/api/status').length,0);
         ''')
+
+    def test_rapid_returns_coalesce_behind_one_replacement(self):
+        self.run_live(r"""
+            await answer(api,status(0));await advance(5010);
+            for(let i=0;i<44;i++){
+                hide(true);hide(false);await advance(100);
+                assert.equal(pending(api).length,1);
+            }
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010]);
+            assert.ok(reads()[1].options.signal.aborted);
+            await advance(100); // One queued return when the cooldown expires.
+            assert.ok(reads()[2].options.signal.aborted);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010,9510]);
+            pending(api)[0].fail();await settle();
+            await advance(490);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010,9510,10000]);
+        """)
+
+    def test_fast_replacement_does_not_trigger_a_burst_or_publish_after_another_hide(self):
+        self.run_live(r"""
+            await answer(api,{...status(1),glucose_display_locked:true});await advance(5010);
+            const old=reads()[1];old.fail=()=>{};
+            hide(true);hide(false);await advance(10);
+            hide(true);hide(false);await advance(40);
+            reads()[2].reply(status(2));await settle();
+            for(let i=0;i<43;i++){hide(true);hide(false);await advance(100);}
+            assert.ok(buttons.every(b=>b.disabled));
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010]);
+            await advance(150);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010,9510]);
+            old.reply(status(3));await settle();
+            assert.ok(buttons.every(b=>b.disabled));
+            await answer(api,{...status(1),glucose:99});
+            assert.equal(value(),'99');assert.ok(buttons.every(b=>!b.disabled));
+            await advance(490);await answer(api,status(2));await advance(4500);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5010,9510,10000]);
+        """)
+
+    def test_pending_heartbeat_is_replaced_only_after_resume_cooldown(self):
+        self.run_live(r"""
+            await answer(api,status(1));await advance(8000);
+            hide(true);hide(false);await answer(api,status(2));
+            await advance(2000); // Regular heartbeat during the cooldown.
+            hide(true);hide(false);await advance(2499);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,8000,10000]);
+            await advance(1);assert.ok(reads()[3].options.signal.aborted);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,8000,10000,12500]);
+            await answer(api,status(3));await advance(2500);
+            assert.equal(reads().at(-1).at,15000);
+        """)
+
+    def test_navigation_lock_supersedes_resume_and_its_cancelled_body(self):
+        self.run_live(r"""
+            await answer(api,status(10));await advance(5000);
+            let late;
+            pending(api)[0].respond({ok:true,status:200,json:()=>new Promise(resolve=>late=resolve)});
+            await settle();hide(true);hide(false);
+            context.changeDisplay('next');
+            pending('/api/display/next')[0].respond({ok:false,status:409,json:async()=>({locked:true,error:'Locked'})});
+            await settle();await answer(api,status(1));
+            late(status(2));await settle();
+            assert.equal(value(),'118');assert.ok(buttons.every(b=>b.disabled));
+            assert.equal(nodes['display-control-status'].textContent,'Locked');
+            assert.equal(reads().length,3);
+        """)
 
     def test_diagnostics_outage_keeps_one_request_and_recovers(self):
         self.run_page('debug.html', r'''
