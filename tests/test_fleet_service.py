@@ -523,6 +523,14 @@ class FleetServiceTests(unittest.TestCase):
             environ_overrides={"REMOTE_ADDR": "8.8.8.8"},
         )
         self.assertEqual(response.status_code, 201)
+        # An authenticated check-in must reuse the recent location lookup.
+        response = self.client.post(
+            "/device/v1/check-in",
+            json=fixture("check-in-request.json"),
+            headers=self.auth_headers(),
+            environ_overrides={"REMOTE_ADDR": "8.8.8.8"},
+        )
+        self.assertEqual(response.status_code, 200)
         lookup.assert_called_once_with("8.8.8.8")
 
         self.admin_headers()

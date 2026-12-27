@@ -50,7 +50,11 @@ def _authenticated_device(installation_id):
     credential = _credential()
     device = (
         get_db()
-        .execute("SELECT * FROM devices WHERE installation_id = ?", (installation_id,))
+        .execute(
+            "SELECT id, installation_id, credential_hash, retired_at, blocked_at, "
+            "detected_location_checked_at FROM devices WHERE installation_id = ?",
+            (installation_id,),
+        )
         .fetchone()
     )
     if device is None or not verify_device_credential(
