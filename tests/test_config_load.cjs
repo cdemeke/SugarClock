@@ -1,5 +1,6 @@
-// Node 22. Install jsdom@26.1.0 in a temporary prefix and set NODE_PATH to
-// its node_modules. Pass a checkout path to print the 60 s replay for that tree.
+// Node 22, from the repo root: npm ci --prefix tests/browser
+// NODE_PATH="$PWD/tests/browser/node_modules" node --test tests/test_config_load.cjs
+// Run without --test and pass a checkout path to print the 60 s replay for that tree.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
