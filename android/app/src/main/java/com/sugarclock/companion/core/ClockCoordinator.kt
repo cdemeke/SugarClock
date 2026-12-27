@@ -24,8 +24,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
@@ -1219,13 +1222,19 @@ class ClockCoordinator(
         if (save) saveLocalHosts()
     }
 
+    /** Carries the number of the search a refresh started, so overlapping refreshes can't mix them up. */
+    private class RefreshSweep : AbstractCoroutineContextElement(RefreshSweep) {
+        companion object Key : CoroutineContext.Key<RefreshSweep>
+        var number = 0
+    }
+
     suspend fun refreshAvailability() {
-        val lastSweep = lastAvailabilitySweepMs
+        val sweep = RefreshSweep()
         try {
-            checkAvailability()
+            withContext(sweep) { checkAvailability() }
         } catch (e: CancellationException) {
             // Opening a clock ends a search started here. That clock must not wait to be looked for.
-            if (lastAvailabilitySweepMs != lastSweep) localNetwork?.allowSweepNow()
+            localNetwork?.allowSweepNow(cutShort = sweep.number)
             throw e
         }
     }
@@ -1259,6 +1268,7 @@ class ClockCoordinator(
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
             lastAvailabilitySweepMs = nowMs()
+            coroutineContext[RefreshSweep]?.number = net.nextSweep
             val candidates = net.discover()
             rememberLocalHosts(candidates)
             for (candidate in candidates) {

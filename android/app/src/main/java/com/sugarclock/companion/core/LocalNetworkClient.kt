@@ -589,6 +589,8 @@ class LocalClockNetwork(
 
     private var lastSweepMs: Long? = null
     private var activeSearches = 0
+    private var sweeps = 0
+    internal val nextSweep: Int get() = sweeps + 1
 
     fun client(host: String, expecting: String? = null): LocalNetworkClockClient =
         LocalNetworkClockClient(host = host, http = http, expecting = expecting)
@@ -611,9 +613,12 @@ class LocalClockNetwork(
         return now - last >= minimumSweepIntervalMs
     }
 
-    /** For a search that was cut short: it didn't cover the network, so it shouldn't delay the next. */
-    fun allowSweepNow() {
-        lastSweepMs = null
+    /**
+     * For a search that was cut short: it didn't cover the network, so it shouldn't delay the next.
+     * Does nothing once a newer search has started, because the delay is then that one's.
+     */
+    internal fun allowSweepNow(cutShort: Int) {
+        if (cutShort == sweeps) lastSweepMs = null
     }
 
     /**
@@ -621,6 +626,7 @@ class LocalClockNetwork(
      * clock as soon as its identity is verified, in the caller's context.
      */
     suspend fun discover(onFound: (LocalClockCandidate) -> Unit = {}): List<LocalClockCandidate> {
+        sweeps += 1
         lastSweepMs = nowMs()
         activeSearches += 1
         _searching.value = true

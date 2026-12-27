@@ -106,11 +106,13 @@ class SearchAsFoundTests {
         bluetoothOn: Boolean = false,
         bluetoothClock: String? = null,
         store: PreferencesStore = MemoryPreferencesStore(),
+        nowMs: () -> Long = { System.currentTimeMillis() },
     ) = ClockCoordinator(
         transport = Radio(bluetoothOn, bluetoothClock),
         localNetwork = network,
         preferences = store.apply { putString("clocks.v1", saved.joinToString(",", "[", "]")) },
         scope = scope,
+        nowMs = nowMs,
     ).apply { localWatchIntervalMs = 60_000L }
 
     private class CountingStore(private val inner: PreferencesStore = MemoryPreferencesStore()) : PreferencesStore by inner {
@@ -263,6 +265,52 @@ class SearchAsFoundTests {
         network.searching.first { it }
         assertFalse(network.shouldSweep())
     }
+
+    /** My Clocks starts a search at 0, [newer] starts another at [at], then My Clocks is left. */
+    private fun leavingMyClocksDuringANewerSearch(
+        at: Long,
+        newerFinishes: Boolean,
+        newer: suspend (ClockCoordinator, LocalClockNetwork) -> Unit = { _, network -> network.discover() },
+    ) = bounded { scope ->
+        var now = 0L
+        var sweeps = 0
+        val lan = Lan("10.0.1.8" to "00:00:00:00:00:01")
+        val network = LocalClockNetwork(
+            lan, lan, hosts = { if (++sweeps == 2 && newerFinishes) emptyList() else quiet(5) }, nowMs = { now },
+        )
+        val clocks = coordinator(scope, network, savedClock(kitchen, "10.0.1.8"), savedClock(bedroom, "10.0.1.8"), nowMs = { now })
+        clocks.resume()
+        val myClocks = launch { clocks.refreshAvailability() }
+        network.searching.first { it }
+        now = at
+        val second = launch { newer(clocks, network) }
+        while (sweeps < 2) yield()
+        if (newerFinishes) second.join()
+        myClocks.cancelAndJoin()
+        assertEquals(!newerFinishes, second.isActive)
+        now = at + 29_999
+        assertFalse(network.shouldSweep())
+        now = at + 30_000
+        assertTrue(network.shouldSweep())
+        second.cancel()
+    }
+
+    @Test
+    fun leavingMyClocksKeepsTheCooldownOfANewerFinishedSearch() =
+        leavingMyClocksDuringANewerSearch(at = 10_000, newerFinishes = true)
+
+    @Test
+    fun leavingMyClocksKeepsTheCooldownOfANewerSearchStillRunning() =
+        leavingMyClocksDuringANewerSearch(at = 10_000, newerFinishes = false)
+
+    @Test
+    fun aNewerSearchStartedAtTheSameTimeStillKeepsItsCooldown() {
+        for (finishes in listOf(true, false)) leavingMyClocksDuringANewerSearch(at = 0, newerFinishes = finishes)
+    }
+
+    @Test
+    fun leavingMyClocksKeepsTheCooldownOfANewerMyClocksSearch() =
+        leavingMyClocksDuringANewerSearch(at = 120_000, newerFinishes = false) { clocks, _ -> clocks.refreshAvailability() }
 
     @Test
     fun aSearchWithNoNetworkDoesNotBlockTheNextOne() = bounded { scope ->
