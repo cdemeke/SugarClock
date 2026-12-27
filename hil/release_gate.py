@@ -79,6 +79,17 @@ def _valid_sha256(value) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{64}", value))
 
 
+def _expected_ble_name_from_identity(identity: dict | None) -> str | None:
+    if not _valid_identity(identity):
+        return None
+    mac = identity["mac"]
+    try:
+        efuse_id = bytes.fromhex(mac.replace(":", ""))[::-1].hex().upper()
+    except ValueError:
+        return None
+    return f"SugarClock-{efuse_id[:6]}"
+
+
 def evaluate_dev_run(
     run_id: str,
     *,
@@ -116,9 +127,14 @@ def evaluate_dev_run(
         )
 
     ble_detail = details.get("bluetooth_check") or {}
-    if ble_detail.get("advertising_observed") is not True:
+    expected_ble = _expected_ble_name_from_identity(data.get("identity"))
+    if (
+        ble_detail.get("advertising_observed") is not True
+        or not expected_ble
+        or ble_detail.get("advertised_name") != expected_ble
+    ):
         failed_reasons.append(
-            "Over-the-air Bluetooth advertising was not verified on AI Dev"
+            f"Over-the-air Bluetooth advertising was not verified for {expected_ble or 'AI Dev'}"
         )
 
     for key, label in DEV_REQUIRED_ASSERTIONS:
@@ -205,11 +221,50 @@ def evaluate_stable_soak(
     source = params.get("source")
     enabled = params.get("enabled")
     run_sha = data.get("candidate_sha256")
-    config_rows = [row for row in rows if "source" in row]
-    live_config_ok = bool(config_rows) and all(
-        row.get("source") in LIVE_DATA_SOURCES and row.get("glucose_enabled") is True
-        for row in config_rows
-    )
+    failed_config_probes = [
+        row for row in rows if row.get("config_probe") == "failed"
+    ]
+    valid_config_rows = [
+        row
+        for row in rows
+        if row.get("config_probe") == "ok"
+        and row.get("source") in LIVE_DATA_SOURCES
+        and row.get("glucose_enabled") is True
+    ]
+    bad_config_rows = [
+        row
+        for row in rows
+        if "source" in row
+        and (
+            row.get("source") not in LIVE_DATA_SOURCES
+            or row.get("glucose_enabled") is not True
+        )
+    ]
+    # Require continuous live-provider config coverage across the entire soak
+    # (no failed probes, no non-live source, and max gap <= 10 min between probes).
+    config_coverage_ok = False
+    if (
+        rows
+        and valid_config_rows
+        and not failed_config_probes
+        and not bad_config_rows
+    ):
+        max_cfg_gap_s = 600
+        probe_times = [r["at"] for r in valid_config_rows if r.get("at") is not None]
+        first_at = rows[0].get("at")
+        last_at = rows[-1].get("at")
+        if (
+            probe_times
+            and first_at is not None
+            and last_at is not None
+            and probe_times[0] - first_at <= max_cfg_gap_s
+            and last_at - probe_times[-1] <= max_cfg_gap_s
+            and all(
+                b - a <= max_cfg_gap_s for a, b in zip(probe_times, probe_times[1:])
+            )
+        ):
+            config_coverage_ok = True
+    live_config_ok = config_coverage_ok
 
     if state == "running":
         now = time.time()
@@ -584,12 +639,26 @@ def start_soak(device: Device, args) -> int:
         print("Dry run complete. No overnight monitor launched and no clock state changed.")
         return 0
 
+    if getattr(args, "backup_first", False):
+        fresh = flash.backup(device, status)
+        print(f"Post-install AI Stable snapshot saved: {fresh}", flush=True)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            time.sleep(3)
+            try:
+                locate(device).ready(device)
+                break
+            except BenchError:
+                continue
+
     observer, _ = preflight(device, expected_firmware=version)
-    stable_backup_image = flash.verify_backup(
-        device, flash.latest(device), firmware=version
-    )
     active_slot = observer.clock.get("ota/status").get("running_partition")
-    verified_stable_sha = flash.app_sha256_from_backup(stable_backup_image, active_slot)
+    verified_stable_sha = flash.verify_current_app_backup(
+        device,
+        flash.latest(device),
+        firmware=version,
+        active_slot=active_slot,
+    )
     if candidate_sha256 and candidate_sha256.strip().lower() != verified_stable_sha:
         raise BenchError(
             f"Installed AI Stable binary SHA-256 ({verified_stable_sha}) does not match "

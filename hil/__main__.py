@@ -185,6 +185,11 @@ def main():
     )
     sub.add_argument("--allow-short", action="store_true", help="allow <12h non-release test run")
     sub.add_argument(
+        "--backup-first",
+        action="store_true",
+        help="take a fresh post-install backup of AI Stable before verifying binary hash and starting soak",
+    )
+    sub.add_argument(
         "--dry-run",
         action="store_true",
         help="read-only handoff check without launching a monitor",

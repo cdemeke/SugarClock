@@ -42,6 +42,7 @@ class GuardrailMonitor:
         self.webhook_url = (webhook_url or "").strip()
         self.alert_handler = alert_handler
         self._notified: set[tuple[int, int]] = set()
+        self._in_flight: set[tuple[int, int]] = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         if enabled:
@@ -52,8 +53,9 @@ class GuardrailMonitor:
     def notify(self, rollout_id: int, reason: str, paused_at: int, metrics: dict | None = None) -> bool:
         key = (int(rollout_id), int(paused_at))
         with self._lock:
-            if key in self._notified:
+            if key in self._notified or key in self._in_flight:
                 return False
+            self._in_flight.add(key)
         payload = {
             "event": "rollout_auto_paused",
             "rollout_id": int(rollout_id),
@@ -71,8 +73,11 @@ class GuardrailMonitor:
                 _post_alert_webhook(self.webhook_url, payload)
         except Exception:
             log.exception("Failed to dispatch auto-pause alert for rollout #%s", rollout_id)
+            with self._lock:
+                self._in_flight.discard(key)
             return False
         with self._lock:
+            self._in_flight.discard(key)
             self._notified.add(key)
         return True
 

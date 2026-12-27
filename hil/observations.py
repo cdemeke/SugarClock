@@ -197,8 +197,14 @@ class Observer:
             live_cfg = optional("config")
             if live_cfg:
                 parsed = settings(live_cfg)
-                row["source"] = parsed["source"]
-                row["glucose_enabled"] = parsed["enabled"]
+                if parsed["source"] is not None and parsed["enabled"] is not None:
+                    row["config_probe"] = "ok"
+                    row["source"] = parsed["source"]
+                    row["glucose_enabled"] = parsed["enabled"]
+                else:
+                    row["config_probe"] = "failed"
+            else:
+                row["config_probe"] = "failed"
         return row
 
 

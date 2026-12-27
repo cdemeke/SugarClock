@@ -908,3 +908,31 @@ class RolloutTests(unittest.TestCase):
         # Subsequent duplicate is suppressed.
         self.assertFalse(monitor.notify(r2["id"], "install_failure_threshold_exceeded", 999999))
         self.assertEqual(len(attempts), 2)
+
+        # M4: Two concurrent notify() calls for the same pause key deliver only ONCE.
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        concurrent_calls = []
+
+        def slow_alert(payload):
+            concurrent_calls.append(payload)
+            entered.set()
+            release.wait(2)
+
+        monitor.alert_handler = slow_alert
+        results = []
+        t1 = threading.Thread(
+            target=lambda: results.append(
+                monitor.notify(r2["id"], "install_failure_threshold_exceeded", 888888)
+            )
+        )
+        t1.start()
+        self.assertTrue(entered.wait(2))
+        # While t1 is in-flight, t2 must immediately return False without duplicate delivery!
+        self.assertFalse(monitor.notify(r2["id"], "install_failure_threshold_exceeded", 888888))
+        release.set()
+        t1.join(2)
+        self.assertEqual(results, [True])
+        self.assertEqual(len(concurrent_calls), 1)

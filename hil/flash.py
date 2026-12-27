@@ -167,13 +167,20 @@ def backup(device, status):
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     directory = BACKUPS / device.name / stamp
     directory.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    slot = status.get("running_partition")
     manifest = {
         "identity": binding(device),
         "usb_location": device.usb_location,
         "firmware": status["firmware_version"],
+        "running_partition": slot,
         "created_utc": stamp,
         "sha256": {"flash.bin": digest(image), "nvs.bin": digest(nvs)},
     }
+    if slot in EXPECTED_APP_SLOTS:
+        try:
+            manifest["app_sha256"] = app_sha256_from_backup(image, slot)
+        except BenchError:
+            pass
     # Publish the entire snapshot atomically, only after verifying it on disk.
     with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
         staged = Path(temp) / stamp
@@ -183,7 +190,35 @@ def backup(device, status):
         (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         verify_backup(device, staged)
         staged.rename(directory)
+    # Clear any pending pre-backup flash marker since this snapshot now reflects live flash.
+    (LOCAL / f"{device.name}-flashed.json").unlink(missing_ok=True)
     return directory
+
+
+def verify_current_app_backup(device, backup_dir: Path, *, firmware: str, active_slot: str) -> str:
+    """Verify backup is not stale relative to recent flashes/slot switches and return installed app SHA-256."""
+    image = verify_backup(device, backup_dir, firmware=firmware)
+    manifest = json.loads((backup_dir / "manifest.json").read_text())
+    recorded_slot = manifest.get("running_partition")
+    if recorded_slot is not None and recorded_slot != active_slot:
+        raise BenchError(
+            f"Backup was captured on {recorded_slot}, but clock is running {active_slot}. Run hil backup again."
+        )
+    flash_marker = LOCAL / f"{device.name}-flashed.json"
+    if flash_marker.exists():
+        try:
+            marker = json.loads(flash_marker.read_text())
+            created = datetime.strptime(
+                manifest["created_utc"], "%Y%m%dT%H%M%S.%fZ"
+            ).replace(tzinfo=UTC).timestamp()
+            if marker.get("flashed_at", 0) >= created:
+                raise BenchError(
+                    "Clock was flashed after the latest backup (even under the same version). "
+                    "Take a fresh post-install backup first (--backup-first or hil backup)."
+                )
+        except (OSError, ValueError, KeyError, TypeError):
+            raise BenchError("Invalid post-flash marker; take a fresh backup first.") from None
+    return app_sha256_from_backup(image, active_slot)
 
 
 def latest(device):
@@ -389,6 +424,24 @@ def flash_app(
         writing=True,
         validate=_validate_live_table,
     )
+    # Record post-flash provenance so stale same-version backups cannot be
+    # treated as current binary evidence until a fresh post-install backup is taken.
+    try:
+        LOCAL.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (LOCAL / f"{device.name}-flashed.json").write_text(
+            json.dumps(
+                {
+                    "identity": binding(device),
+                    "slot": slot_name,
+                    "sha256": app_sha,
+                    "flashed_at": time.time(),
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+    except OSError:
+        pass
     print(
         f"App image verified on {slot_name} (0x{offset:x}). Waiting for {device.name} to reboot and reconnect…"
     )

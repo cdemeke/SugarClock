@@ -290,6 +290,7 @@ class PipelineTests(unittest.TestCase):
                     "events": [],
                 }
                 if i % 4 == 0:
+                    row["config_probe"] = "ok"
                     row["source"] = source
                     row["glucose_enabled"] = True
                 f.write(json.dumps(row) + "\n")
@@ -340,7 +341,10 @@ class PipelineTests(unittest.TestCase):
             "rollout_capable": True,
             "last_ota_result": "boot_validated",
         }
-        fake_ble = lambda _dev: {"advertising_observed": True, "advertised_name": "SugarClock-4455"}
+        fake_ble = lambda _dev: {
+            "advertising_observed": True,
+            "advertised_name": stress.expected_ble_name(DEV_CLOCK),
+        }
         with patch("hil.stress.locate", return_value=lab.clock):
             result = stress.execute_stress(
                 lab,
@@ -454,6 +458,52 @@ class PipelineTests(unittest.TestCase):
             version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=mid_demo_run
         )
         self.assertEqual(mid_demo_card["verdict"], "FAIL")
+
+        # M5: Wrong advertised BLE name in dev report MUST FAIL release evaluation!
+        bad_ble_run = "20261226T183900Z-aaaa9999"
+        bad_ble_folder = self.root / "runs" / bad_ble_run
+        bad_ble_folder.mkdir(parents=True)
+        dev_rep = evidence.load(dev_folder / "report.json")
+        dev_rep["run"] = bad_ble_run
+        dev_rep["details"]["bluetooth_check"]["advertised_name"] = "SugarClock-4455"
+        evidence.atomic(bad_ble_folder / "report.json", dev_rep)
+        bad_ble_eval = release_gate.evaluate_dev_run(bad_ble_run, expected_firmware="0.3.13")
+        self.assertFalse(bad_ble_eval["passed"])
+
+        # M2: Single config probe across 12h (or failed config probe) MUST FAIL soak!
+        sparse_cfg_run = "20261226T184000Z-bbbb2231"
+        self._write_stable_soak(sparse_cfg_run, candidate_sha256=cand_sha)
+        spath = self.root / "runs" / sparse_cfg_run / "samples.jsonl"
+        srows = [json.loads(line) for line in spath.read_text().splitlines()]
+        for r in srows[1:]:
+            r.pop("config_probe", None)
+            r.pop("source", None)
+            r.pop("glucose_enabled", None)
+        spath.write_text("\n".join(json.dumps(r) for r in srows) + "\n")
+        sparse_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=sparse_cfg_run
+        )
+        self.assertEqual(sparse_card["verdict"], "FAIL")
+
+        # M1: weather_mock() error must NEVER be swallowed AND must still trigger controlled restart!
+        w_lab = StressLab(origin, firmware="0.3.13")
+        w_lab.clock.weather_mock = Mock(side_effect=BenchError("HTTP 404"))
+        w_tracker = {"weather_forced": False}
+        w_folder = self.root / "runs" / "20261226T184100Z-wwww1111"
+        w_folder.mkdir(parents=True)
+        with (
+            patch("hil.stress.locate", return_value=w_lab.clock),
+            self.assertRaisesRegex(BenchError, "HTTP 404"),
+        ):
+            stress.check_weather(
+                w_lab,
+                w_folder,
+                original_fingerprint=stress.fingerprint(w_lab.clock.get("config")),
+                state_tracker=w_tracker,
+                timer=w_lab,
+            )
+        self.assertTrue(w_lab.clock.restarted)
+        self.assertFalse(w_tracker["weather_forced"])
 
         # S23: BLE advertising name must target the specific enrolled clock's eFuse ID!
         self.assertEqual(stress.expected_ble_name(DEV_CLOCK), f"SugarClock-{DEV_CLOCK.efuse_id[:6]}")
@@ -691,7 +741,7 @@ class PipelineTests(unittest.TestCase):
                 timer=t_wrong,
             )
 
-        # Matching booted slot succeeds cleanly!
+        # Matching booted slot succeeds cleanly and writes post-flash provenance marker (M3)!
         good_clock = Mock()
         good_clock.ready.return_value = {"firmware_version": "0.3.14"}
         good_clock.get.return_value = {
@@ -701,6 +751,7 @@ class PipelineTests(unittest.TestCase):
         t_good = SimpleNamespace(_t=0.0, monotonic=lambda: t_good._t, sleep=lambda s: setattr(t_good, "_t", t_good._t + s))
         written = {}
         with (
+            patch("hil.flash.LOCAL", self.root),
             patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing, validate=None: (validate(fake_esp) if validate else None, op(fake_esp))[1]),
             patch("hil.flash.write_region", side_effect=lambda esp, off, data, name="": written.update(offset=off, size=len(data))),
             patch("hil.clock.locate", return_value=good_clock),
@@ -716,6 +767,11 @@ class PipelineTests(unittest.TestCase):
                 expect_version="0.3.14",
                 timer=t_good,
             )
+            # M3: Stale pre-flash backup must now be rejected until a fresh backup is taken!
+            with self.assertRaisesRegex(BenchError, "flashed after the latest backup"):
+                flash.verify_current_app_backup(
+                    DEV_CLOCK, backup_dir, firmware="0.3.13", active_slot="ota_1"
+                )
         self.assertEqual(written, {"offset": 0x1D0000, "size": len(app_bytes)})
         self.assertEqual(res["running_partition"], "ota_1")
 

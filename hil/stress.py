@@ -207,17 +207,18 @@ def check_weather(
     """Exercise weather mock, verify WEATHER display, and always clear forced state via controlled restart."""
     visual = observer.visual()
     epoch_before = visual.capture().epoch
-    mock_sent = False
     check_error = None
+    cleanup_error = None
     status = {}
     frame_path = folder / "frame-weather.png"
+    # Arm cleanup BEFORE attempting the POST so even a lost acknowledgment or
+    # transport error treats WEATHER as potentially forced and triggers reset.
+    if state_tracker is not None:
+        state_tracker["weather_forced"] = True
     try:
         observer.clock.weather_mock(
             observer.device, temp=72.0, description="Clear", condition_id=800
         )
-        mock_sent = True
-        if state_tracker is not None:
-            state_tracker["weather_forced"] = True
         timer.sleep(0.5)
         status = observer.clock.get("status")
         if status.get("state") != "WEATHER":
@@ -235,45 +236,44 @@ def check_weather(
     except Exception as error:
         check_error = error
     finally:
-        if mock_sent:
-            # /api/test/weather-mock sets engine_force_state(STATE_WEATHER_DISPLAY)
-            # in RAM and mutates RAM cfg.weather_enabled=true. Always perform a
-            # controlled restart and verify boot epoch change + baseline config.
-            cleanup_error = None
-            try:
-                observer.clock.restart(observer.device)
-                deadline = timer.monotonic() + wait_timeout_s
-                last_error = "Clock did not reconnect after controlled weather reset"
-                reconnected = False
-                while timer.monotonic() < deadline:
-                    timer.sleep(3)
-                    try:
-                        observer.clock = locate(observer.device)
-                        observer.clock.ready(observer.device)
-                        post_cfg = observer.clock.get("config")
-                        post_epoch = observer.visual().capture().epoch
-                        if post_epoch == epoch_before:
-                            raise BenchError(
-                                "Boot epoch did not change after controlled weather reset"
-                            )
-                        if fingerprint(post_cfg) != original_fingerprint:
-                            raise BenchError(
-                                "Configuration did not match baseline after weather reset"
-                            )
-                        reconnected = True
-                        break
-                    except BenchError as error:
-                        last_error = str(error)
-                if not reconnected:
-                    raise BenchError(f"Weather cleanup failed: {last_error}")
-                if state_tracker is not None:
-                    state_tracker["weather_forced"] = False
-            except Exception as err:
-                cleanup_error = err
-            if check_error is not None:
-                raise check_error
-            if cleanup_error is not None:
-                raise cleanup_error
+        # /api/test/weather-mock sets engine_force_state(STATE_WEATHER_DISPLAY)
+        # in RAM and mutates RAM cfg.weather_enabled=true. Always perform a
+        # controlled restart and verify boot epoch change + baseline config.
+        try:
+            observer.clock.restart(observer.device)
+            deadline = timer.monotonic() + wait_timeout_s
+            last_error = "Clock did not reconnect after controlled weather reset"
+            reconnected = False
+            while timer.monotonic() < deadline:
+                timer.sleep(3)
+                try:
+                    observer.clock = locate(observer.device)
+                    observer.clock.ready(observer.device)
+                    post_cfg = observer.clock.get("config")
+                    post_epoch = observer.visual().capture().epoch
+                    if post_epoch == epoch_before:
+                        raise BenchError(
+                            "Boot epoch did not change after controlled weather reset"
+                        )
+                    if fingerprint(post_cfg) != original_fingerprint:
+                        raise BenchError(
+                            "Configuration did not match baseline after weather reset"
+                        )
+                    reconnected = True
+                    break
+                except BenchError as error:
+                    last_error = str(error)
+            if not reconnected:
+                raise BenchError(f"Weather cleanup failed: {last_error}")
+            if state_tracker is not None:
+                state_tracker["weather_forced"] = False
+        except Exception as err:
+            cleanup_error = err
+
+    if check_error is not None:
+        raise check_error
+    if cleanup_error is not None:
+        raise cleanup_error
 
     return {
         "temp": status.get("weather_temp"),
@@ -613,11 +613,13 @@ def run_stress(device: Device, args) -> int:
     tx = Transaction(observer, journal)
     eligible(cfg)
     current_backup_dir = flash.latest(device)
-    current_backup_image = flash.verify_backup(
-        device, current_backup_dir, firmware=observer.firmware
-    )
     active_slot = observer.clock.get("ota/status").get("running_partition")
-    verified_app_sha = flash.app_sha256_from_backup(current_backup_image, active_slot)
+    verified_app_sha = flash.verify_current_app_backup(
+        device,
+        current_backup_dir,
+        firmware=observer.firmware,
+        active_slot=active_slot,
+    )
     if candidate_sha256 and candidate_sha256.strip().lower() != verified_app_sha:
         raise BenchError(
             f"Installed AI Dev binary SHA-256 ({verified_app_sha}) does not match "
