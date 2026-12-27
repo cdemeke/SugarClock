@@ -1,0 +1,27 @@
+class BluetoothAge {
+    @Test fun measure() = runTest {
+        for (ms in listOf(10L, 30L, 100L)) {
+            for ((active, away) in listOf(14L to 8L, 1L to 2L, 0L to 21L)) {
+                val radio = AgeRadio()
+                radio.delayMs = ms
+                val model = ClockCoordinator(radio, localNetwork = null, scope = backgroundScope,
+                    nowMs = { testScheduler.currentTime })
+                model.connect("AA:BB:CC:DD:EE:FF")
+                assertEquals(95000, model.state.value.status["data_age_ms"].asIntOrNull())
+                delay(active * 1000L)
+                model.suspend()
+                radio.operations.clear()
+                radio.age = 3000
+                delay(away * 1000L)
+                val start = testScheduler.currentTime
+                model.resume()
+                model.state.first { it.canSend }
+                val ready = testScheduler.currentTime - start
+                model.state.first { it.status["data_age_ms"].asIntOrNull() == 3000 }
+                val seen = testScheduler.currentTime - start
+                println("AGE $ms $active $away ready $ready status $seen ${radio.operations}")
+                model.suspend()
+            }
+        }
+    }
+}

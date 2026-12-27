@@ -1,0 +1,95 @@
+// Reuse the engine's simulated peripherals while exercising the real buttons.
+#define main unused_low_glucose_main
+#include "test_low_glucose.cpp"
+#undef main
+#include <algorithm>
+#include <vector>
+#include "hardware_pins.h"
+#define INPUT_PULLUP 2
+static bool down = false;
+int digitalRead(uint8_t pin) { return !(down && pin == PIN_BUTTON_LEFT); }
+void pinMode(uint8_t, int) {}
+#include "../src/buttons.cpp"
+
+static void replay(bool next) {
+    std::vector<int> lit, full;
+    unsigned seed = 6031;
+    auto randomPhase = [&]() { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+    int wrong = 0, missed = 0;
+    for (int run = 0; run < 12000; ++run) {
+        // Start after the fade into Trend. Leave time for a second press in that case.
+        const int target = 11200 + randomPhase() % (next ? 7100 : 8800);
+        cfg = {};
+        cfg.glucose_enabled = cfg.time_display_enabled = true;
+        cfg.stale_timeout_min = 20;
+        cfg.poll_interval_sec = 60;
+        cfg.thresh_low = 80;
+        cfg.thresh_urgent_low = 65;
+        cfg.thresh_high = 180;
+        cfg.thresh_urgent_high = 250;
+        cfg.brightness = 40;
+        cfg.auto_cycle_sec = 10;
+        cfg.auto_cycle_enabled = false;
+        cfg.weather_enabled = weather_data = false;
+        reading.valid = true;
+        reading.glucose = 110;
+        reading.force_mode = -1;
+        down = false;
+        buttons_init();
+        engine_init();
+        tick(5050); tick(600); tick(600); tick(5050);
+        assert(engine_get_state() == STATE_GLUCOSE_DISPLAY && frame_level == 255);
+        for (int n = randomPhase() % 101; n > 0; --n) tick();
+        cfg.auto_cycle_enabled = true;
+        engine_reset_auto_cycle();
+        const auto origin = now_ms;
+        const int press = target - 1050, measure = target + (next ? 1500 : 0);
+        const auto desired = next ? STATE_TREND_DISPLAY : STATE_GLUCOSE_DISPLAY;
+        int fires = 0, first = -1, complete = -1;
+        for (int t = 50; t < press; t += 50) tick(50);
+        // Inspect input at 1 ms resolution during button activity, render at 20 fps.
+        for (int t = press; t < measure + 44000;) {
+            now_ms = origin + t;
+            if (t < target + 80) {
+                down = t < target + 10;
+                buttons_loop();
+                auto event = buttons_get_event();
+                if (event == BTN_LEFT_LONG) {
+                    assert(t == target && engine_get_state() == STATE_TREND_DISPLAY);
+                    ++fires;
+                    // LEFT_LONG
+                } else assert(event == BTN_NONE);
+            }
+            if (next && t == measure) {
+                engine_right_button_action();
+                if (user_mode != desired) ++wrong;
+            }
+            engine_loop();
+            if (t >= measure && engine_get_state() == desired && frame_level && (next || drawn_glucose == 110)) {
+                if (first < 0) first = t - measure;
+                if (frame_level == 255) {
+                    complete = t - measure;
+                    break;
+                }
+            }
+            const bool fine = t < target + 80 || (next && t >= measure - 50 && t < measure);
+            t = fine ? t + 1 : (t / 50 + 1) * 50;
+        }
+        assert(fires == 1 && complete >= 0 && first >= 0);
+        lit.push_back(first);
+        full.push_back(complete);
+        if (first > 1300) ++missed;
+    }
+    printf("%s n=%zu wrong=%d first>1300=%d", next ? "next" : "reset", lit.size(), wrong, missed);
+    for (auto *values : {&lit, &full}) {
+        std::sort(values->begin(), values->end());
+        printf(" %s p50/p95/max=%d/%d/%d", values == &lit ? "lit" : "full",
+               values->at(values->size()/2), values->at(values->size()*95/100), values->back());
+    }
+    puts("");
+}
+
+int main() {
+    replay(false);
+    replay(true);
+}

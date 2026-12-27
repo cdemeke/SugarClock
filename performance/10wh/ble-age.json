@@ -1,0 +1,12 @@
+{
+  "wifi": "connected", "trial": "idle", "trial_detail": "", "network_saved": true,
+  "configuration_saved": true, "internet_dns": 1, "provider_reachable": 1,
+  "data_received": true, "data_age_ms": 95000, "provider_fetching": false,
+  "provider_http": 200, "provider_failures": 0, "free_heap": 147123,
+  "min_heap": 73402, "largest_block": 48128, "bonds": 1, "pairing_open": false,
+  "ota": {
+    "state": "idle", "progress": 0, "current_version": "0.3.7", "available_version": "",
+    "error": "", "deferral": "", "pending_verification": false,
+    "request_pending": false, "request_failed": false
+  }
+}
