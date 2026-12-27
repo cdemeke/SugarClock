@@ -5,17 +5,18 @@ Run from the repository root with Node and the #239 and #313 commits available.
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 
-def replay(revision):
+def replay(revision, script):
     print(revision, flush=True)
     with tempfile.TemporaryDirectory() as checkout:
         files = ['data/www', 'web/i18n', 'tests/i18n_harness.cjs', 'tests/test_dashboard_polling.py']
         archive = subprocess.check_output(['git', 'archive', revision, *files])
         subprocess.run(['tar', '-xf', '-'], input=archive, cwd=checkout, check=True)
         harness = runpy.run_path(str(Path(checkout) / files[-1]))['HARNESS']
-        script = SCRIPT.replace('/* harness */', harness)
+        script = script.replace('/* harness */', harness)
         subprocess.run(['node'], input=script, text=True, check=True, cwd=checkout)
 
 
@@ -96,6 +97,67 @@ async function one(phase, rtt, old, sleep, body) {
 """
 
 
+LOSS_SCRIPT = r"""
+async function one(phase, rtt, losses) {
+  /* harness */
+  const api = '/api/status';
+  load('display.html');
+  await answer(api, status(1));
+  await advance(100);
+  document.hidden = true;
+  events.visibilitychange();
+  await advance(59900 + phase);
+  assert.equal(pending(api).length, 0);
+
+  const start = now;
+  let first, count = 0;
+  document.hidden = false;
+  events.visibilitychange();
+  // Keep periodic polls on their original five-second grid. Time out after
+  // two missed replies plus one more heartbeat and its response.
+  const end = start + 12500;
+  while (now < end) {
+    assert.ok(pending(api).length <= 1);
+    for (const req of pending(api)) {
+      if (req.sent) continue;
+      req.sent = true;
+      const drop = ++count <= losses;
+      context.setTimeout(() => {
+        if (drop) req.fail(new TypeError('network'));
+        else req.reply({...status(3), glucose: 123});
+      }, rtt);
+    }
+    const next = Math.min(end, ...Array.from(timers.values(), t => t.at));
+    await advance(next - now);
+    if (first === undefined && value() === '123') first = now - start;
+  }
+  assert.ok(Number.isFinite(first));
+  if (!losses) assert.equal(first, rtt);
+  return {first, count};
+}
+
+(async () => {
+  for (const rtt of [20, 50, 100, 300]) {
+    for (const losses of [0, 1, 2]) {
+      const waits = [];
+      let reads = 0;
+      for (let phase = 0; phase < 5000; phase += 100) {
+        const {first, count} = await one(phase, rtt, losses);
+        waits.push(first);
+        reads += count;
+      }
+      waits.sort((a, b) => a - b);
+      console.log({rtt, losses, p50: (waits[24] + waits[25]) / 2, p95: waits[47], reads});
+    }
+  }
+})().catch(e => {console.error(e); process.exit(1)});
+"""
+
+
 if __name__ == '__main__':
-    for revision in ['46d90459', 'e74245e3']:
-        replay(revision)
+    losses = sys.argv[1:2] == ['--losses']
+    revisions = sys.argv[2:] if losses else sys.argv[1:]
+    if losses and not revisions:
+        raise SystemExit('Pass one or more dashboard revisions after --losses')
+    for revision in revisions or ['46d90459', 'e74245e3']:
+        replay(revision, LOSS_SCRIPT if losses else SCRIPT)
