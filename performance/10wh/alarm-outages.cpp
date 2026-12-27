@@ -107,8 +107,35 @@ static void rollover(bool fixed) {
     }
 }
 
+// The fixture assigns network contention in 20-second windows. Keep the
+// same seed and boot time on both sides so the occupied windows match.
+static void busyOutage(double contention) {
+    int earlier = 0, later = 0, both = 0, newer = 0;
+    double mostEarly = 0;
+    for (int i = 0; i < 10000; ++i) {
+        World w = scenario(i, 300, 300, true);
+        w.contention = contention;
+        const Result fixed = run(w, w.outageFrom + 3600000, true);
+        const Result adaptive = run(w, w.outageFrom + 3600000, false);
+        if (!fixed.soundingBefore || !adaptive.soundingBefore ||
+            fixed.silentAt == NEVER || adaptive.silentAt == NEVER) continue;
+        ++both;
+        const double advanceBy = fixed.silentAt - adaptive.silentAt;
+        if (advanceBy > 1100) {
+            ++earlier;
+            mostEarly = max(mostEarly, advanceBy);
+            if (fixed.lastTimestamp > adaptive.lastTimestamp) ++newer;
+        }
+        if (advanceBy < -1100) ++later;
+    }
+    printf("interval=300 cadence=300 prior=1 busy=%.0f%% both=%d earlier=%d "
+           "earlier_by_max=%.2fs earlier_with_newer_fixed_reading=%d later=%d\n",
+           contention * 100, both, earlier, mostEarly / 1000, newer, later);
+}
+
 int main() {
     cfg.stale_timeout_min = 20;
+    for (double busy : {0.03, 0.10}) busyOutage(busy);
     for (bool fixed : {true, false}) rollover(fixed);
     for (int interval : {60, 300})
         for (int cadence : {60, 300})
