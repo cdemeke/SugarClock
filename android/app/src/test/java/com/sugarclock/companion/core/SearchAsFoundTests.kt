@@ -387,6 +387,78 @@ class SearchAsFoundTests {
         }
     }
 
+    private enum class AfterBluetooth { STAY, SUSPEND, MOVE, MOVE_DURING_CHECK, WRONG_CLOCK }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun bluetoothWinnerChecksWiFiOnceAfterTheCancelledGreetingDrains() = runTest {
+        for (action in AfterBluetooth.entries) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val finishCheck = CompletableDeferred<Unit>()
+            val clock = Session(mac = if (action == AfterBluetooth.WRONG_CLOCK) bedroomMac else kitchenMac) { index ->
+                if (index == 2) {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { release.await() }
+                }
+                if (index == 3 && action == AfterBluetooth.MOVE_DURING_CHECK) finishCheck.await()
+            }
+            val network = LocalClockNetwork(clock, Lan(host to kitchenMac), hosts = { listOf(host) })
+            val clocks = coordinator(
+                backgroundScope, network, savedClock(kitchen, host, peripheral),
+                bluetoothOn = true, bluetoothClock = kitchen, bluetoothGate = started,
+            )
+            fun moveClock() = clocks.rememberLocalHosts(listOf(LocalClockCandidate("10.0.0.8", kitchen, "0.3.9")))
+            try {
+                backgroundScope.launch { clocks.connect(peripheral) }
+                while (!network.searched.value) yield()
+                runCurrent()
+                assertEquals(ClockLink.Bluetooth, clocks.state.value.activeLink)
+                assertTrue(clocks.state.value.canSend)
+                assertEquals(2, clock.paths.size)
+
+                if (action == AfterBluetooth.SUSPEND) clocks.suspend()
+                if (action == AfterBluetooth.MOVE) moveClock()
+                release.complete(Unit)
+                runCurrent()
+                if (action == AfterBluetooth.MOVE_DURING_CHECK) {
+                    assertEquals(3, clock.paths.size)
+                    moveClock()
+                    finishCheck.complete(Unit)
+                    runCurrent()
+                }
+
+                when (action) {
+                    AfterBluetooth.STAY -> {
+                        assertEquals(ClockLink.LocalNetwork(host), clocks.state.value.activeLink)
+                        assertTrue(clocks.state.value.canSend)
+                        // One fresh reachability check and the normal verified reconnect.
+                        val reference = Session(reset = false)
+                        val direct = LocalClockNetwork(reference, hosts = { emptyList() })
+                        direct.connect(host, expecting = kitchen)
+                        coordinator(backgroundScope, direct, savedClock(kitchen, host, peripheral)).connect(peripheral)
+                        assertEquals(reference.paths, clock.paths.drop(2))
+                    }
+                    AfterBluetooth.SUSPEND -> {
+                        assertNull(clocks.state.value.activeLink)
+                        assertEquals(2, clock.paths.size)
+                    }
+                    else -> {
+                        assertEquals(ClockLink.Bluetooth, clocks.state.value.activeLink)
+                        assertTrue(clocks.state.value.canSend)
+                        if (action == AfterBluetooth.MOVE) assertEquals(2, clock.paths.size)
+                        if (action == AfterBluetooth.WRONG_CLOCK) assertEquals(3, clock.paths.size)
+                    }
+                }
+            } finally {
+                release.complete(Unit)
+                finishCheck.complete(Unit)
+                clocks.suspend()
+                runCurrent()
+            }
+        }
+    }
+
     @Test
     fun aMovedClockWinsTheBluetoothRaceAsSoonAsTheSearchFindsIt() = bounded { scope ->
         val lan = Lan("10.0.1.8" to bedroomMac, "10.0.1.9" to kitchenMac)

@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -326,8 +327,9 @@ class ClockCoordinator(
         get() = field?.takeIf { it.isActive }
     /** Addresses a search has put in [state] but not yet in storage. Saving writes the whole library. */
     private var hostsUnsaved = false
-    private val rediscoveryGreetings = mutableSetOf<String>()
+    private val rediscoveryGreetings = mutableMapOf<String, Job>()
     private var upgradeCheck: Job? = null
+        get() = field?.takeIf { it.isActive }
     private var lastUpgradeMs: Long? = null
     private var selectionRequest: String = UUID.randomUUID().toString()
     private var healthJob: Job? = null
@@ -780,6 +782,7 @@ class ClockCoordinator(
     }
 
     private fun launchConnection(id: String) {
+        upgradeCheck?.cancel()
         val addingNewClock = _state.value.clocks.none { it.peripheral == id }
         _state.update {
             it.copy(
@@ -1068,7 +1071,8 @@ class ClockCoordinator(
         // A blocking HTTP read may outlive cancellation. Let Bluetooth finish without joining
         // that read. Only the waiter in this race can adopt the result.
         val greeting = scope.async {
-            if (!rediscoveryGreetings.add(match.host)) return@async null
+            if (match.host in rediscoveryGreetings) return@async null
+            rediscoveryGreetings[match.host] = coroutineContext.job
             try {
                 net.connect(match.host, expecting = match.identity)
             } finally {
@@ -1139,28 +1143,27 @@ class ClockCoordinator(
         val clock = s.selected ?: return
         val host = clock.host ?: return
         if (upgradeCheck != null || s.activeLink != ClockLink.Bluetooth) return
-        // Bluetooth won while this address was still being greeted. Don't probe it twice.
-        if (host in rediscoveryGreetings) return
         val last = lastUpgradeMs
         if (last != null && nowMs() - last < 60_000L) return
+        val session = client ?: return
+        fun sameSession(): Boolean {
+            val cur = _state.value
+            return foreground && client === session && transport.connected && cur.activeLink == ClockLink.Bluetooth &&
+                cur.selected?.id == clock.id && cur.selected.host == host && cur.sessionReady
+        }
         upgradeCheck = scope.launch {
-            try {
-                val reachable = net.connect(host, expecting = clock.id) != null
-                if (!isActive) return@launch
-                val cur = _state.value
-                if (reachable && cur.selected?.id == clock.id && cur.activeLink == ClockLink.Bluetooth &&
-                    cur.sessionReady && !cur.busy && pendingSave == null &&
-                    settingsUpdateJob == null && updateMonitor == null
-                ) {
-                    lastUpgradeMs = nowMs()
-                    client = null
-                    closeLink()
-                    _state.update { it.copy(sessionReady = false) }
-                    startReconnect()
-                }
-            } finally {
-                upgradeCheck = null
-            }
+            // Bluetooth can win while a cancelled HTTP read is still draining. Only this
+            // background check waits for it, then verifies the address with a fresh hello.
+            rediscoveryGreetings[host]?.join()
+            if (!sameSession() || net.connect(host, expecting = clock.id) == null) return@launch
+            if (!isActive || !sameSession() || _state.value.busy || pendingSave != null ||
+                settingsUpdateJob != null || updateMonitor != null
+            ) return@launch
+            lastUpgradeMs = nowMs()
+            client = null
+            closeLink()
+            _state.update { it.copy(sessionReady = false) }
+            startReconnect()
         }
     }
 
