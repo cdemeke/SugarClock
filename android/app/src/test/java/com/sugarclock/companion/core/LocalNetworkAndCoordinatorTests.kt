@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -191,6 +192,126 @@ class LocalNetworkAndCoordinatorTests {
         assertNull(prefs.getString("clocks.v1"))
         assertEquals(unknown, model.state.value.clocks.single())
         assertEquals(ClockAvailability.Checking, model.state.value.availability[saved.id])
+    }
+
+    @Test
+    fun interruptedAvailabilityRetriesOnceAndKeepsTheNextCooldown() = runTest {
+        var now = 0L
+        var sweeps = 0
+        val arrivals = List(2) { CompletableDeferred<Unit>() }
+        val releases = List(2) { CompletableDeferred<Unit>() }
+        val http = StubLocalHTTP { request ->
+            val index = sweeps - 1
+            if (index < 2) {
+                arrivals[index].complete(Unit)
+                releases[index].awaitHttpReply()
+            }
+            available(request)
+        }
+        val moved = "192.0.2.2"
+        val net = LocalClockNetwork(http, http, hosts = { sweeps++; listOf(moved) }, nowMs = { now })
+        val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+        model.applyPreviewState { it.copy(clocks = listOf(saved.copy(host = null))) }
+
+        for (index in 0..1) {
+            val poll = launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            assertEquals(index + 1, sweeps)
+            arrivals[index].await()
+            model.suspend()
+            model.resume()
+            now += 1_000
+            val retryWhileDraining = net.shouldSweep()
+            releases[index].complete(Unit)
+            assertFalse(retryWhileDraining)
+            poll.join()
+            assertFalse(poll.isCancelled)
+            assertNull(model.state.value.clocks.single().host)
+            assertEquals(index == 0, net.shouldSweep())
+        }
+
+        repeat(8) {
+            model.suspend()
+            model.resume()
+            model.refreshAvailability()
+            now += 1_000
+        }
+        now = 1_000 + model.availabilitySweepIntervalMs - 1
+        model.refreshAvailability()
+        assertEquals(2, sweeps)
+        now++
+        model.refreshAvailability()
+        assertEquals(3, sweeps)
+        assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+    }
+
+    @Test
+    fun interruptedReconnectCanSearchAgainButACompletedMissStillThrottles() = runTest {
+        // Wi-Fi runs in its own search job when it races Bluetooth.
+        for (bluetooth in listOf(false, true)) {
+            var now = 0L
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val http = StubLocalHTTP {
+                started.complete(Unit)
+                release.awaitHttpReply()
+                throw ClockError.Timeout
+            }
+            val net = LocalClockNetwork(http, http, hosts = { listOf("192.0.2.2") }, nowMs = { now })
+            val model = ClockCoordinator(
+                StubConnectionTransport(powered = bluetooth), net, scope = backgroundScope, nowMs = { now },
+            )
+            val unknown = saved.copy(host = null)
+            model.applyPreviewState { it.copy(clocks = listOf(unknown), selected = unknown) }
+            model.resume()
+            started.await()
+            model.suspend()
+            release.complete(Unit)
+            net.searching.first { !it }
+            assertFalse(net.shouldSweep(999))
+            now = 1_000
+            assertTrue(net.shouldSweep())
+            model.resume()
+            testScheduler.runCurrent()
+            net.searching.first { !it }
+            assertEquals(2, http.requests.size)
+            model.suspend()
+            assertFalse(net.shouldSweep(now + 29_999))
+            assertTrue(net.shouldSweep(now + 30_000))
+        }
+    }
+
+    @Test
+    fun manualDiscoveryKeepsItsCooldownAcrossAnOlderCancellation() = runTest {
+        for (manualFirst in listOf(true, false)) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val http = StubLocalHTTP {
+                started.complete(Unit)
+                release.awaitHttpReply()
+                throw ClockError.Timeout
+            }
+            var now = 0L
+            var sweeps = 0
+            val net = LocalClockNetwork(http, http, hosts = {
+                if (++sweeps == 1) listOf("192.0.2.2") else emptyList()
+            }, nowMs = { now })
+            val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+            model.applyPreviewState { it.copy(clocks = listOf(saved.copy(host = null))) }
+            val old = launch { model.refreshAvailability() }
+            started.await()
+            if (manualFirst) net.discover()
+            model.suspend()
+            model.resume()
+            if (!manualFirst) net.discover()
+            release.complete(Unit)
+            old.join()
+            now = 29_999
+            model.refreshAvailability()
+            assertEquals(2, sweeps)
+            assertFalse(net.shouldSweep())
+            assertTrue(net.shouldSweep(30_000))
+        }
     }
 
     @Test

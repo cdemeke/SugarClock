@@ -745,6 +745,11 @@ class ClockCoordinator(
 
     fun suspend() {
         foreground = false
+        localNetwork?.let { net ->
+            if (net.interruptForBackground(availabilityJob)) lastAvailabilitySweepMs = null
+            net.interruptForBackground(reconnectJob)
+            net.interruptForBackground(hostSearch)
+        }
         availabilityJob?.cancel()
         automaticReconnect = false
         healthJob?.cancel()
