@@ -680,14 +680,20 @@ void wifi_loop() {
         phone_recent = false;
     }
 
+    // During a look the wait may still be to begin, once the timeout of the normal
+    // attempt before it is over. Unguarded, that would read as overdue.
+    bool wait_ahead = retry_wait_start_ms - millis() <= WIFI_CONNECT_TIMEOUT_MS;
+    bool wait_over = !wait_ahead && millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS;
+
     // Looks share the radio with the portal, scans, and a phone using Bluetooth
-    // or being paired. All of those come first: they end a look that is still
-    // running and has not joined, but never a normal attempt.
+    // or being paired. All of those come first, and so does a normal attempt that
+    // is due: they end a look that is still running and has not joined, but never
+    // a normal attempt.
     bool radio_needed = portal_up || scan_running || phone_recent;
     bool no_result = !router_missing && !assoc_done &&
         (last_disconnect_reason == 0 || last_disconnect_reason == WIFI_REASON_ASSOC_LEAVE ||
          last_disconnect_reason == WIFI_REASON_NO_AP_FOUND);    // late, from the attempt before
-    if (radio_needed && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
+    if ((radio_needed || wait_over) && attempt_is_look && state == WIFI_ST_CONNECTING && no_result) {
         WiFi.disconnect(false);
         router_missing = true;
     }
@@ -700,11 +706,7 @@ void wifi_loop() {
         status_str = portal_up ? "SETUP AP" : "RECONNECTING";
     }
 
-    // A look that could not even start leaves the wait still to begin, once the
-    // normal attempt's timeout is over. Unguarded, that would read as overdue.
-    bool wait_ahead = retry_wait_start_ms - millis() <= WIFI_CONNECT_TIMEOUT_MS;
-    bool retry_due = state != WIFI_ST_CONNECTING &&
-        (retry_now || (!wait_ahead && millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS));
+    bool retry_due = state != WIFI_ST_CONNECTING && (retry_now || wait_over);
 
     // Router not on the air: look again soon, between the normal retries. Never
     // once the setup portal is due, even if something else keeps it closed.

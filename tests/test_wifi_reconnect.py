@@ -183,19 +183,36 @@ class WifiReconnectTests(unittest.TestCase):
                 log = self.simulate(*BOOT_AND_FIRST_DROP, "slow:%d" % slow, "mark", "router:0", "run:300000")
                 opened = self.times(log, "portal_up")
                 self.assertTimes(opened, [120000])
-                self.assertEqual(self.times(log, "join_stopped"), opened)
-                # A 12 s look at 75 s holds the normal attempt at 85 s back by 2 s
-                late = 2000 if slow == 12000 else 0
-                self.assertTimes([ms for ms in self.times(log, "attempt") if ms > 119000],
-                                 [ms + late for ms in NORMAL[3:-1]])
+                # A 12 s look at 75 s also makes way for the normal attempt at 85 s
+                self.assertTimes(self.times(log, "join_stopped"), [85000] * (slow == 12000) + opened)
+                self.assertTimes([ms for ms in self.times(log, "attempt") if ms > 119000], NORMAL[3:-1])
+
+    def test_slow_look_never_delays_a_normal_attempt(self):
+        # A look has 1 s left before the normal attempt at 55 s after this boot, or
+        # 10 s before the one at 85 s after a drop. The times match #153's.
+        for clock in ([], ["clock:%d" % (WRAP - 50000)]):
+            log = self.simulate(*clock, "router:0", "slow:12000", "mark", "boot", "run:240000")
+            begins = self.times(log, "attempt")
+            for normal in (1400, 56400, 111400, 166400, 221500):
+                self.assertTrue(any(abs(ms - normal) <= 150 for ms in begins), (normal, begins))
+        for clock in ([], ["clock:%d" % (WRAP - 120000 - 80000)]):
+            # A look still joining makes way too, and the normal attempt joins.
+            log = self.simulate(*clock, *BOOT_AND_FIRST_DROP, "mark", "router:0", "run:74000", "router:1",
+                                "join:12000", "run:40000")
+            self.assertTimes(self.times(log, "attempt")[-2:], [75000, 85000])
+            self.assertTimes(self.times(log, "connected"), [97000])
+            # One that has joined and waits for an address does not.
+            log = self.simulate(*clock, *BOOT_AND_FIRST_DROP, "mark", "router:0", "run:74000", "router:1",
+                                "fault:-1", "run:20000")
+            self.assertEqual(self.times(log, "join_stopped"), [])
 
     def test_late_result_of_the_attempt_before_does_not_end_a_new_one(self):
         # The driver reports from another task, so "not found" can arrive just
         # after the next attempt has started. That attempt finds the router and
         # joins slowly; dropping it would start another.
-        look = ["run:14000", "router:1", "join:20000", "run:1100"]
+        look = ["run:14000", "router:1", "join:14000", "run:1100"]
         normal = ["run:29000", "router:1", "join:20000", "run:1100"]
-        for steps, begins, ends in ((look, [0, 15000], 35000), (normal, [0, 15000, 30000], 50000)):
+        for steps, begins, ends in ((look, [0, 15000], 29000), (normal, [0, 15000, 30000], 50000)):
             # The last case reports while the attempt is being set up
             for late in (["run:0", "late"], ["run:100", "late"], ["run:300", "late"], None):
                 with self.subTest(begins=begins, late=late):
