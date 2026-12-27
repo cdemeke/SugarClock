@@ -91,7 +91,8 @@ void display_clear() {}
 void display_show() {}
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
-void display_draw_text(const char*, int, int, uint16_t) {}
+static int drawn_text_x;
+void display_draw_text(const char*, int x, int, uint16_t) { drawn_text_x = x; }
 void display_draw_pixel(int, int, uint16_t) {}
 void display_draw_time(int, int, bool, bool, uint16_t) {}
 void display_draw_trend(int, int, int, uint16_t color) { trend_color = color; }

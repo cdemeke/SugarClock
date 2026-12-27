@@ -34,6 +34,7 @@ static DisplayState user_mode = STATE_GLUCOSE_DISPLAY;
 // Weather was the requested startup screen but had no reading yet at boot.
 static bool weather_startup_pending = false;
 static char message_buf[128] = "";
+static bool message_scroll_pending = true;
 static char connection_info_buf[96] = "";
 static bool connection_info_visible = false;
 static unsigned long connection_info_expires_ms = 0;
@@ -507,9 +508,8 @@ static DisplayState evaluate_state() {
     }
 
     // Check for server message
-    if (reading.valid && strlen(reading.message) > 0) {
-        strncpy(message_buf, reading.message, sizeof(message_buf) - 1);
-        message_buf[sizeof(message_buf) - 1] = '\0';
+    if (reading.valid && reading.message[0]) {
+        engine_set_message(reading.message);
         return STATE_MESSAGE_DISPLAY;
     }
 
@@ -523,8 +523,10 @@ static DisplayState evaluate_state() {
 
 static void render_state(DisplayState state) {
     AppConfig& cfg = config_get();
-    display_set_brightness(effective_brightness());
+    const uint8_t brightness = effective_brightness();
+    display_set_brightness(brightness);
     display_set_transition_level(transition_level);
+    if (state != STATE_MESSAGE_DISPLAY) message_scroll_pending = true;
 
     switch (state) {
         case STATE_BOOT: {
@@ -823,16 +825,26 @@ static void render_state(DisplayState state) {
 
         case STATE_MESSAGE_DISPLAY: {
             display_clear();
-            int len = strlen(message_buf);
-            if (len <= 5) {
-                int x = (MATRIX_WIDTH - len * 6) / 2;
-                display_draw_text(message_buf, x, 0, display_color(255, 255, 255));
-            } else {
-                int total_w = len * 6;
-                int offset = (millis() / 100) % (total_w + MATRIX_WIDTH);
-                display_draw_text(message_buf, MATRIX_WIDTH - offset, 0,
-                                  display_color(255, 255, 255));
+            const int width = strlen(message_buf) * 6;
+            int x = (MATRIX_WIDTH - width) / 2;
+            if (width > MATRIX_WIDTH) {
+                // Wait through black fade frames, including rounding at low brightness.
+                // With LEDs explicitly off, keep scrolling for the live display.
+                static uint32_t started_ms;
+                const uint32_t now = millis();
+                if (message_scroll_pending) {
+                    started_ms = now;
+                    message_scroll_pending = !transition_level ||
+                                             (brightness && brightness * transition_level < 128);
+                }
+                // Hold the opening once, then keep the 100 ms step and full gap between laps.
+                constexpr uint32_t hold_ms = 400;
+                const uint32_t elapsed = now - started_ms;
+                const uint32_t steps = elapsed > hold_ms ? (elapsed - hold_ms) / 100 : 0;
+                const int offset = (MATRIX_WIDTH + steps) % (width + MATRIX_WIDTH);
+                x = MATRIX_WIDTH - offset;
             }
+            display_draw_text(message_buf, x, 0, display_color(255, 255, 255));
             display_show();
             break;
         }
@@ -1131,8 +1143,11 @@ void engine_clear_force() {
 }
 
 void engine_set_message(const char* msg) {
-    strncpy(message_buf, msg ? msg : "", sizeof(message_buf) - 1);
+    if (!msg) msg = "";
+    if (strncmp(message_buf, msg, sizeof(message_buf) - 1) == 0) return;
+    strncpy(message_buf, msg, sizeof(message_buf) - 1);
     message_buf[sizeof(message_buf) - 1] = '\0';
+    message_scroll_pending = true;
 }
 
 void engine_set_default_mode(DisplayState mode) {
