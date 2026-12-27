@@ -8,7 +8,7 @@ class GlucoseSwitchTests(unittest.TestCase):
     def test_production_display_and_alert_guards(self):
         source = (ROOT / 'src/glucose_engine.cpp').read_text()
         blocks = []
-        for start, end in [('void engine_rebuild_toggle_order()', '// Get color for glucose'),
+        for start, end in [('static bool align_toggle_index(', '// Get color for glucose'),
                            ('static bool alert_snooze_active()', '// Snooze alerts'),
                            ('static DisplayState evaluate_state()', 'static void render_state(')]:
             blocks.append(source[source.index(start):source.index(end)])
