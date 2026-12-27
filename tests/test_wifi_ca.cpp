@@ -184,8 +184,12 @@ static void test_profile_change(const std::string& scenario) {
     WifiTrialParams home{};
     strcpy(home.ssid, "Home");
     assert(wifi_trial_start(home));
+    // The scan may also finish on the pass that consumes the queued trial.
+    if (scenario == "personal-ready") WiFi.scan = 0;
+    if (scenario == "personal-scan-failed") WiFi.scan = WIFI_SCAN_FAILED;
     wifi_loop();
     assert(!releases && WiFi.last == "Home");
+    if (scenario != "borrowed") assert(WiFi.joins == 1 && !sets && !boot_connect_pending);
     if (scenario == "rollback") {
         now += 26000;
         wifi_loop();
@@ -266,7 +270,8 @@ int main(int argc, char** argv) {
         test_portal_switch(scenario == "portal-oom");
         return 0;
     }
-    if (scenario == "saved-change" || scenario == "personal" || scenario == "borrowed" ||
+    if (scenario == "saved-change" || scenario == "personal" || scenario == "personal-ready" ||
+        scenario == "personal-scan-failed" || scenario == "borrowed" ||
         scenario == "rollback" || scenario == "save-failed") {
         test_profile_change(scenario);
         return 0;
@@ -308,7 +313,8 @@ int main(int argc, char** argv) {
 
     if (scenario != "portal") strcpy(cfg.wifi_ssid, "Saved");
     const bool async_boot = scenario == "fragmented" || scenario == "early-miss";
-    if (scenario == "boot" || scenario == "restore" || async_boot) {
+    const bool restore = scenario == "restore" || scenario == "restore-ready";
+    if (scenario == "boot" || restore || async_boot) {
         cfg.wifi_security = 1;
         cfg.wifi_validate_ca = true;
     }
@@ -370,17 +376,18 @@ int main(int argc, char** argv) {
 
     WiFi.scan = -1;  // trial interrupts an asynchronous scan
     wifi_init();
-    assert(allocations == (scenario == "restore" ? 1 : 0));
+    assert(allocations == (restore ? 1 : 0));
     p.security = 1;
     p.validate_ca = true;
     assert(wifi_trial_start(p));
+    if (scenario == "restore-ready") WiFi.scan = 0;
     wifi_loop();
     assert(!trial_active && !boot_connect_pending && !enables && !clears && !saves);
     assert(wifi_trial_get_state() == WIFI_TRIAL_FAILED_CA_MEMORY);
     assert(!strcmp(wifi_trial_status_str(), "failed_auth") && strstr(wifi_trial_detail(), "memory"));
     if (scenario == "trial") {
         assert(WiFi.joins == 1 && WiFi.last == "Saved");
-    } else if (scenario == "restore") {
+    } else if (restore) {
         // Reservation, trial and immediate restore all lack memory.
         assert(allocations == 3 && !WiFi.joins && state == WIFI_ST_RETRY_WAIT);
         no_memory = false;

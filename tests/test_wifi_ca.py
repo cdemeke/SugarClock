@@ -21,6 +21,7 @@ class WifiCertificateTests(unittest.TestCase):
             for scenario in ("reload", "boot", "trial", "restore", "portal",
                              "boot-deadline", "drop-deadline", "fragmented", "early-miss",
                              "saved-change", "personal", "borrowed", "rollback", "save-failed",
-                             "portal-oom", "portal-switch"):
+                             "portal-oom", "portal-switch", "personal-ready", "personal-scan-failed",
+                             "restore-ready"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, scenario], check=True)

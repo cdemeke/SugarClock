@@ -575,15 +575,6 @@ static void scan_collect() {
     scan_running = false;
     scan_completed_ms = millis();
     Serial.printf("[WIFI] Scan complete: %d networks (%d raw)\n", scan_cache_count, n);
-
-    if (boot_connect_pending && config_has_wifi()) {
-        WifiTrialParams p;
-        params_from_config(p);
-        boot_connect_pending = false;
-        Serial.printf("[WIFI] Connecting to '%s' (%s)...\n", p.ssid,
-                      p.security == 1 ? "WPA2-Enterprise" : "personal/open");
-        start_attempt(p);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -600,12 +591,6 @@ void wifi_loop() {
         } else if (rc == WIFI_SCAN_FAILED) {
             scan_running = false;
             scan_failed = true;
-            if (boot_connect_pending && config_has_wifi()) {
-                WifiTrialParams p;
-                params_from_config(p);
-                boot_connect_pending = false;
-                start_attempt(p);
-            }
         }
     }
 
@@ -613,11 +598,10 @@ void wifi_loop() {
     // takes priority and must leave setup available if it fails.
     if (trial_requested && !trial_active) {
         portal_shutdown_at_ms = 0;
+        // Trial recovery owns the saved join, even if the scan just finished.
+        boot_connect_pending = false;
         trial_begin();
         if (state == WIFI_ST_RETRY_WAIT) {
-            // No association started. A canceled boot scan cannot resume the
-            // saved connection, so let trial recovery own the next attempt.
-            boot_connect_pending = false;
             trial_finish_failure(WIFI_TRIAL_FAILED_CA_MEMORY, 0);
         }
         return;
@@ -631,9 +615,17 @@ void wifi_loop() {
         portal_stop();
     }
 
-    // On boot, let the one-shot cache scan finish before beginning the saved
-    // association. This is the only automatic scan in normal operation.
-    if (boot_connect_pending) return;
+    // Only start the saved profile after a completed or failed boot scan
+    // when no queued trial has taken its place.
+    if (boot_connect_pending) {
+        if (scan_running || !config_has_wifi()) return;
+        WifiTrialParams p;
+        params_from_config(p);
+        boot_connect_pending = false;
+        Serial.printf("[WIFI] Connecting to '%s' (%s)...\n", p.ssid,
+                      p.security == 1 ? "WPA2-Enterprise" : "personal/open");
+        start_attempt(p);
+    }
 
     // --- Normal connection management ---
 
