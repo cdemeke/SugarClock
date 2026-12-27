@@ -222,8 +222,10 @@ class LocalNetworkAndCoordinatorTests {
             model.resume()
             now += 1_000
             val retryWhileDraining = net.shouldSweep()
+            val allowedAfterCooldownWhileDraining = net.shouldSweep(now + 30_000)
             releases[index].complete(Unit)
             assertFalse(retryWhileDraining)
+            assertFalse(allowedAfterCooldownWhileDraining)
             poll.join()
             assertFalse(poll.isCancelled)
             assertNull(model.state.value.clocks.single().host)
@@ -243,6 +245,36 @@ class LocalNetworkAndCoordinatorTests {
         model.refreshAvailability()
         assertEquals(3, sweeps)
         assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+    }
+
+    @Test
+    fun dismissingMyClocksAfterStopCannotBypassEitherCooldown() = runTest {
+        var now = 0L
+        var sweeps = 0
+        val started = List(2) { CompletableDeferred<Unit>() }
+        val http = StubLocalHTTP {
+            started[sweeps - 1].complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        val net = LocalClockNetwork(http, http, hosts = { sweeps++; listOf("192.0.2.2") }, nowMs = { now })
+        val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+        model.applyPreviewState { it.copy(clocks = listOf(saved.copy(host = null))) }
+
+        for (index in 0..1) {
+            model.resume()
+            val poll = launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            assertEquals(index + 1, sweeps)
+            started[index].await()
+            model.suspend()
+            poll.cancel()
+            poll.join()
+            assertFalse(net.shouldSweep(now + 999))
+            now += 1_000
+            assertEquals(index == 0, net.shouldSweep(now))
+        }
+        assertFalse(net.shouldSweep(30_999))
+        assertTrue(net.shouldSweep(31_000))
     }
 
     @Test

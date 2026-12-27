@@ -555,9 +555,9 @@ class LocalClockNetwork(
 
     private var lastSweepMs: Long? = null
     private var sweepOwner: Job? = null
-    private class ForegroundRetry(val afterMs: Long, val availability: Boolean)
-    private var retry: ForegroundRetry? = null
-    internal val canRetryAvailability: Boolean get() = retry?.availability == true
+    private class InterruptedSweep(val nextMs: Long, val normalMs: Long, val retryAvailability: Boolean)
+    private var interrupted: InterruptedSweep? = null
+    internal val canRetryAvailability: Boolean get() = interrupted?.retryAvailability == true
     private var lastRetryMs: Long? = null
     private var activeSearches = 0
 
@@ -578,26 +578,35 @@ class LocalClockNetwork(
     }
 
     fun shouldSweep(now: Long = nowMs()): Boolean {
+        interrupted?.let { return activeSearches == 0 && now >= it.nextMs }
         val last = lastSweepMs ?: return true
-        retry?.let { return activeSearches == 0 && now >= it.afterMs }
         return now - last >= minimumSweepIntervalMs
     }
 
     // Only the current automatic search can earn a retry. A manual search supersedes it.
     internal fun interruptForBackground(owner: Job?, availability: Boolean = false) {
-        if (owner == null || !owner.isActive || owner !== sweepOwner || activeSearches != 1) return
+        if (owner == null || !owner.isActive || owner !== sweepOwner) return
         val now = nowMs()
-        // Share one early retry per two minutes across reconnect and My Clocks.
-        if (lastRetryMs?.let { now - it < FOREGROUND_RETRY_INTERVAL_MS } == true) return
-        retry = ForegroundRetry(now + 1_000L, availability)
+        // Dismissing My Clocks can also cancel its search. Keep the background deadline
+        // even if navigation releases the ordinary cooldown for an opened clock.
+        val normalMs = (lastSweepMs ?: return) + minimumSweepIntervalMs
+        val lastRetry = lastRetryMs
+        val canRetry = activeSearches == 1 &&
+            (lastRetry == null || now - lastRetry >= FOREGROUND_RETRY_INTERVAL_MS)
+        interrupted = InterruptedSweep(
+            nextMs = if (canRetry) now + 1_000L else normalMs,
+            normalMs = normalMs,
+            retryAvailability = availability && canRetry,
+        )
     }
 
     internal suspend fun discoverAutomatically(earlyAvailability: Boolean = false): List<LocalClockCandidate> {
         coroutineContext.ensureActive()
         // A pending retry can outlive either cooldown. Charge only a search that bypasses one.
-        val now = nowMs()
-        val earlySweep = lastSweepMs?.let { now - it < minimumSweepIntervalMs } == true
-        if (retry != null && (earlySweep || earlyAvailability)) lastRetryMs = now
+        interrupted?.let {
+            val now = nowMs()
+            if (now < it.normalMs || earlyAvailability) lastRetryMs = now
+        }
         return discover()
     }
 
@@ -606,7 +615,7 @@ class LocalClockNetwork(
         val owner = coroutineContext[Job]
         sweepOwner = owner
         lastSweepMs = nowMs()
-        retry = null
+        interrupted = null
         activeSearches += 1
         _searching.value = true
         try {
