@@ -64,7 +64,8 @@ button:disabled { opacity: .55; cursor: wait; }
 .card p { overflow-wrap: anywhere; }
 summary { cursor: pointer; font-weight: 650; margin-bottom: 16px; }
 details form { margin-top: 24px; max-width: 600px; }
-.choice-list { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; padding: 12px; margin: 12px 0; }
+.choice-list { --choice-height: 320px; max-height: var(--choice-height); overflow: auto; border: 1px solid var(--line); border-radius: 7px; padding: 12px; margin: 12px 0; }
+#candidate-clocks.reserve-space { height: var(--choice-height); }
 .choice { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 9px; border-bottom: 1px solid var(--line); color: var(--text); }
 .choice input { width: auto; margin: 5px 0; }
 .choice small { display: block; color: var(--muted); }

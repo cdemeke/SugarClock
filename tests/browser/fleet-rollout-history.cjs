@@ -19,22 +19,26 @@ const latest = {...summary, percentage: 75, paused: true, target_count: 2, outco
   targets: [{installation_id: 'clock-bb', device_id: 8, status: 'failed', reason: 'download_failed'},
     {installation_id: 'clock-aa', status: 'boot_validated'}]};
 
-async function boot(t, rollouts = [summary]) {
+const desk = {id: 7, installation_id: 'clock-aa', friendly_name: '<Desk>', rollout_capable: true};
+async function boot(t, rollouts = [summary], devices = [desk], releases = []) {
   const {window} = new JSDOM('<script src="/static/i18n.js"></script>' + content,
     {url: 'https://fleet.invalid/admin/releases', runScripts: 'outside-only'});
   t.after(() => window.close());
   const {document} = window;
   const history = document.querySelector('#rollouts');
-  const api = {calls: [], rollouts, detail: latest};
+  const api = {calls: [], choices: [], devices, releases, rollouts, detail: latest};
   window.fleetCsrf = 'test';
   window.fetch = async (url, {method, body, headers}) => {
     const {pathname} = new URL(url, window.location);
     if (pathname === '/static/locales/es.json') return Response.json(JSON.parse(read('static/locales/es.json')));
-    if (pathname === '/admin/api/devices') return Response.json({devices: [
-      {id: 7, installation_id: 'clock-aa', friendly_name: '<Desk>'}]});
-    if (pathname === '/admin/api/releases') return Response.json({releases: []});
+    if (pathname === '/admin/api/devices' || pathname === '/admin/api/releases') {
+      api.choices.push([method, pathname]);
+      if (pathname === '/admin/api/devices') return Response.json({devices: await api.devices});
+      return Response.json({releases: await api.releases});
+    }
+    if (pathname === '/admin/api/releases/sync') return Response.json({imported: 1, unchanged: 0, errors: []});
     api.calls.push([method, url, body, headers['X-CSRF-Token']]);
-    if (method !== 'GET') return Response.json({});
+    if (method !== 'GET') return Response.json(await api.write || {});
     if (url === list) return Response.json({rollouts: await api.rollouts});
     if (url === single) return Response.json({rollout: await api.detail});
     throw Error('Unexpected request ' + url);
@@ -217,4 +221,169 @@ test('each control submits only the intended write and refreshes summaries', asy
       ['GET', list, undefined, undefined],
     ]);
   }
+});
+
+test('pause and refresh finish before a slow picker, which never replaces the new card', async t => {
+  const picker = Promise.withResolvers();
+  const {window, api, history, action} = await boot(t, [summary], picker.promise);
+  const {document} = window;
+  const candidates = document.querySelector('#candidate-clocks');
+  assert.deepEqual(api.choices, [['GET', '/admin/api/releases'], ['GET', '/admin/api/devices']]);
+  assert.deepEqual(api.calls, [['GET', list, undefined, undefined]]);
+  assert.ok(candidates.classList.contains('reserve-space'));
+  assert.equal(candidates.querySelector('input'), null);
+  const pause = action('Pause');
+  assert.equal(pause.disabled, false);
+  const write = Promise.withResolvers();
+  api.write = write.promise;
+  pause.click();
+  pause.click();
+  document.querySelector('#refresh').click();
+  await settle();
+  assert.equal(action('Pause').disabled, true);
+  action('Pause').click();
+  api.rollouts = [{...summary, paused: true}];
+  write.resolve({});
+  await settle();
+  assert.deepEqual(api.calls.slice(1), [
+    ['PATCH', single + '?include_targets=0', '{"paused":true}', 'test'],
+    ['GET', list, undefined, undefined], ['GET', list, undefined, undefined],
+  ]);
+  const resume = action('Resume');
+  assert.equal(resume.disabled, false);
+  const input = history.querySelector('input');
+  input.value = 83;
+  input.focus();
+  picker.resolve([desk]);
+  await settle();
+  assert.equal(action('Resume'), resume);
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, '83');
+  assert.equal(candidates.querySelector('input').value, desk.installation_id);
+  assert.equal(api.calls.length, 4);
+  assert.equal(api.choices.length, 2);
+});
+
+test('opened results use joined identities, enrich legacy rows in place and keep deleted clocks unlinked', async t => {
+  const picker = Promise.withResolvers();
+  const {api, detail, history, window} = await boot(t, [summary], picker.promise);
+  api.detail = {...latest, target_count: 3, targets: [
+    {...latest.targets[0], friendly_name: 'Office'}, latest.targets[1],
+    {installation_id: 'deleted-id', device_id: null, friendly_name: null, status: 'failed'}]};
+  await toggle(detail);
+  const [office, legacy, deleted] = detail.querySelectorAll('tbody a');
+  assert.equal(office.textContent, 'Office');
+  assert.equal(office.getAttribute('href'), '/admin/devices/8');
+  assert.equal(legacy.textContent, 'clock-aa');
+  assert.equal(legacy.hasAttribute('href'), false);
+  office.focus();
+  picker.resolve([desk, {...desk, installation_id: 'deleted-id'}, {...desk, installation_id: 'clock-bb'}]);
+  await settle();
+  assert.equal(window.document.activeElement, office);
+  assert.equal(office.textContent, 'Office');
+  assert.equal(history.querySelector('details[open]'), detail);
+  assert.equal(detail.querySelectorAll('tbody a')[1], legacy);
+  assert.equal(legacy.textContent, '<Desk>');
+  assert.equal(legacy.getAttribute('href'), '/admin/devices/7');
+  assert.equal(legacy.nextElementSibling.textContent, 'clock-aa');
+  assert.equal(deleted.hasAttribute('href'), false);
+  assert.equal(deleted.textContent, 'deleted-');
+  assert.equal(api.calls.length, 2);
+});
+
+test('a dropped picker or release list leaves history usable, and a later sync recovers independently', async t => {
+  for (const failed of ['devices', 'releases']) {
+    const drop = Promise.withResolvers();
+    const {api, window, action} = await boot(t, [summary],
+      failed === 'devices' ? drop.promise : [desk], failed === 'releases' ? drop.promise : []);
+    drop.reject(new Error('Offline'));
+    await settle();
+    const {document} = window;
+    const result = document.querySelector('#deployment-result');
+    assert.equal(result.textContent, 'Offline');
+    api.rollouts = [{...summary, paused: true}];
+    action('Pause').click();
+    await settle();
+    const resume = action('Resume');
+    assert.equal(resume.disabled, false);
+    api.devices = [desk];
+    api.releases = [];
+    document.querySelector('#sync').click();
+    await settle();
+    assert.equal(result.textContent, '');
+    assert.equal(document.querySelector('#candidate-clocks input').value, desk.installation_id);
+    assert.equal(action('Resume'), resume);
+    assert.equal(api.calls.length, 3);
+  }
+});
+
+test('a newer sync owns the first inventory even when startup settles late', async t => {
+  for (const staleFailure of [false, true]) {
+    const first = Promise.withResolvers();
+    const {api, window, detail} = await boot(t, [latest], first.promise);
+    const {document} = window;
+    api.devices = [desk];
+    document.querySelector('#sync').click();
+    await settle();
+    if (staleFailure) first.reject(new Error('Late failure'));
+    else first.resolve([]);
+    await settle();
+    assert.equal(document.querySelector('#deployment-result').textContent, '');
+    assert.equal(document.querySelector('#candidate-clocks input').value, desk.installation_id);
+    api.devices = [{...desk, friendly_name: 'New name'}];
+    document.querySelector('#sync').click();
+    await settle();
+    await toggle(detail);
+    assert.equal(detail.querySelectorAll('tbody a')[1].textContent, '<Desk>');
+    assert.equal(api.calls.length, 1);
+  }
+});
+
+test('a rejected action stays visible and retryable on a refreshed card', async t => {
+  const {window, api, action, history} = await boot(t);
+  const write = Promise.withResolvers();
+  api.write = write.promise;
+  action('Pause').click();
+  await window.loadRollouts();
+  assert.equal(action('Pause').disabled, true);
+  write.reject(new Error('Rejected'));
+  await settle();
+  assert.equal(action('Pause').disabled, false);
+  assert.equal(history.querySelector('.form-result').textContent, 'Rejected');
+  assert.equal(window.document.querySelector('#refresh').disabled, false);
+  assert.equal(api.calls.length, 3);
+});
+
+test('manual refresh cannot supersede the read confirming a write', async t => {
+  const {window, api, action} = await boot(t);
+  const confirming = Promise.withResolvers();
+  api.rollouts = confirming.promise;
+  action('Pause').click();
+  await settle();
+  const refresh = window.document.querySelector('#refresh');
+  refresh.click();
+  assert.equal(api.calls.length, 3);
+  confirming.resolve([{...summary, paused: true}]);
+  await settle();
+  assert.equal(refresh.disabled, false);
+  assert.equal(action('Resume').disabled, false);
+});
+
+test('failed history leaves the loaded picker intact through a retry', async t => {
+  const first = Promise.withResolvers();
+  const {window, history, api, action} = await boot(t, first.promise);
+  const {document} = window;
+  const checkbox = document.querySelector('#candidate-clocks input');
+  checkbox.click();
+  first.reject(new Error('History offline'));
+  await settle();
+  assert.equal(history.textContent, 'History offline');
+  api.rollouts = [summary];
+  document.querySelector('#refresh').click();
+  await settle();
+  assert.equal(action('Pause').disabled, false);
+  assert.equal(document.querySelector('#candidate-clocks input:checked'), checkbox);
+  assert.equal(document.querySelector('#candidate-clocks').classList.contains('reserve-space'), false);
+  assert.equal(api.choices.length, 2);
+  assert.equal(api.calls.length, 2);
 });

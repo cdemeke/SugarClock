@@ -41,6 +41,18 @@ kind.addEventListener('change',()=>{const stable=kind.value==='stable';document.
 releaseSelect.addEventListener('change',fillCandidates);
 document.querySelector('#candidate-search').addEventListener('input',filterCandidates);
 document.querySelector('#deployment-form').addEventListener('submit',event=>{event.preventDefault();const result=document.querySelector('#deployment-result');fleet.action(event.submitter,result,async()=>{const body={release_id:Number(releaseSelect.value),kind:kind.value};if(body.kind==='candidate'){body.installation_ids=[...candidateList.querySelectorAll('input:checked')].map(input=>input.value);if(!body.installation_ids.length)throw new Error('Select at least one test clock.');}else body.percentage=Number(document.querySelector('#initial-percentage').value);await fleet.request('/admin/api/rollouts?include_targets=0',body);I18n.text(result, 'Deployment created. Clocks receive offers at their next check-in.');await loadRollouts();});});
+// A card keeps the first inventory it sees, even across later GitHub syncs.
+let deviceByInstall=new Map(), choicesReady=false;
+const pendingLinks=new Map();
+function identifyClock(link,target,device){
+ const shortId=target.installation_id.slice(0,8);
+ // The detail response joins the device. Only older responses need picker data.
+ const id=target.device_id===undefined ? device?.id : target.device_id;
+ const name=target.friendly_name===undefined&&id!==null ? device?.friendly_name : target.friendly_name;
+ if(id)link.href=`/admin/devices/${id}`;
+ link.textContent=name||shortId;
+ if(name&&!link.nextElementSibling)link.after(fleet.element('small',shortId));
+}
 function renderClockResults(targets,deviceByInstall){
  const wrapper=fleet.element('div',null,'table-wrap');
  // Keep the live status updates concise, even for thousands of rows.
@@ -53,13 +65,13 @@ function renderClockResults(targets,deviceByInstall){
  const body=fleet.element('tbody');
  for(const target of targets){
   const row=fleet.element('tr');
-  const device=deviceByInstall.get(target.installation_id);
-  const deviceId=target.device_id??device?.id;
   const cell=fleet.element('td');
-  const link=fleet.element('a',device?.friendly_name || target.installation_id.slice(0,8));
-  if(deviceId)link.href=`/admin/devices/${deviceId}`;
+  const link=fleet.element('a');
   cell.append(link);
-  if(device?.friendly_name)cell.append(fleet.element('small',target.installation_id.slice(0,8)));
+  identifyClock(link,target,deviceByInstall.get(target.installation_id));
+  if(!choicesReady&&target.device_id!==null&&(target.device_id===undefined||target.friendly_name===undefined)){
+   pendingLinks.set(link,target);
+  }
   row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));
   body.append(row);
  }
@@ -115,6 +127,7 @@ function clockResults(summary,deviceByInstall,updateSummary){
  detail.addEventListener('toggle',showResults);
  return detail;
 }
+const pendingActions=new Map();
 function renderRollout(rollout,deviceByInstall){
  const card=fleet.element('section',null,'card rollout');
  const heading=fleet.element('div',null,'heading');
@@ -131,7 +144,21 @@ function renderRollout(rollout,deviceByInstall){
  const url=`/admin/api/rollouts/${rollout.id}`;
  function action(label,callback,style='secondary'){
   const button=fleet.element('button',I18n.message(label),style);
-  button.addEventListener('click',()=>fleet.action(button,output,callback));
+  // A manual refresh may replace this button while the write is in flight.
+  const key=url+' '+label;
+  const pending=pendingActions.get(key);
+  if(pending){
+   button.disabled=true;
+   pending.catch(error=>I18n.text(output,error.message,false)).finally(()=>{button.disabled=false;});
+  }
+  button.addEventListener('click',()=>{
+   if(!button.isConnected||pendingActions.has(key))return;
+   fleet.action(button,output,async()=>{
+    const saving=callback();
+    pendingActions.set(key,saving);
+    try{await saving;}finally{pendingActions.delete(key);}
+   });
+  });
   return button;
  }
  let percent,label,expand;
@@ -196,26 +223,62 @@ function renderRollout(rollout,deviceByInstall){
  card.append(clockResults(rollout,deviceByInstall,updateSummary));
  return card;
 }
+const refresh=document.querySelector('#refresh');
 let historyRequest=0;
 async function loadRollouts(){
  const request=++historyRequest;
+ // Don't supersede the refresh confirming a write with another manual GET.
+ if(pendingActions.size)refresh.disabled=true;
  const target=document.querySelector('#rollouts');
  try{
   const data=await fleet.request('/admin/api/rollouts?include_targets=0',undefined,'GET');
   if(request!==historyRequest)return;
   if(!Array.isArray(data.rollouts))throw new Error('Unexpected response');
+  pendingLinks.clear();
   target.replaceChildren();
   if(!data.rollouts.length){
    target.append(fleet.element('p',I18n.message('No deployments yet. Start with a candidate on your own clocks.'),'empty'));
    return;
   }
-  // A later release sync can replace devices before any of these cards open.
-  const deviceByInstall=new Map(devices.map(item=>[item.installation_id,item]));
+  // Reserve space before exposing controls so a slow picker cannot move them.
+  if(!choicesReady)candidateList.classList.add('reserve-space');
   for(const rollout of data.rollouts)target.append(renderRollout(rollout,deviceByInstall));
- }catch(error){if(request===historyRequest)I18n.text(target,error.message,false);}
+ }catch(error){
+  if(request!==historyRequest)return;
+  pendingLinks.clear();
+  I18n.text(target,error.message,false);
+ }finally{
+  if(request===historyRequest)refresh.disabled=false;
+ }
 }
-document.querySelector('#refresh').addEventListener('click',loadRollouts);
+refresh.addEventListener('click',loadRollouts);
 document.querySelector('#sync').addEventListener('click',event=>fleet.action(event.currentTarget,document.querySelector('#sync-result'),async()=>{const data=await fleet.request('/admin/api/releases/sync',{});I18n.text(document.querySelector('#sync-result'), I18n.message("Imported {0}; unchanged {1}; errors {2}.", [data.imported, data.unchanged, data.errors.length]));await loadChoices();}));
-async function loadChoices(){const [releaseData,deviceData]=await Promise.all([fleet.request('/admin/api/releases',undefined,'GET'),fleet.request('/admin/api/devices',undefined,'GET')]);releases=releaseData.releases;devices=deviceData.devices;fillReleases();}
-(async()=>{try{await loadChoices();await loadRollouts();}catch(error){I18n.text(document.querySelector('#deployment-result'), error.message, false);}})();
+let choicesRequest=0;
+async function loadChoices(){
+ const request=++choicesRequest;
+ let releaseData,deviceData;
+ try{
+  [releaseData,deviceData]=await Promise.all([fleet.request('/admin/api/releases',undefined,'GET'),fleet.request('/admin/api/devices',undefined,'GET')]);
+ }catch(error){
+  if(request===choicesRequest)throw error;
+  return;
+ }
+ if(request!==choicesRequest)return;
+ if(!Array.isArray(releaseData.releases)||!Array.isArray(deviceData.devices))throw new Error('Unexpected response');
+ releases=releaseData.releases;
+ devices=deviceData.devices;
+ if(choicesReady)deviceByInstall=new Map();
+ for(const device of devices)deviceByInstall.set(device.installation_id,device);
+ for(const [link,target] of pendingLinks)identifyClock(link,target,deviceByInstall.get(target.installation_id));
+ pendingLinks.clear();
+ if(!choicesReady)I18n.text(document.querySelector('#deployment-result'),'',false);
+ choicesReady=true;
+ fillReleases();
+}
+loadChoices().catch(error=>{
+ releaseSelect.replaceChildren(new Option('—',''));
+ candidateList.replaceChildren();
+ I18n.text(document.querySelector('#deployment-result'),error.message,false);
+});
+loadRollouts();
 </script>{% endblock %}
