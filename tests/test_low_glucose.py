@@ -96,7 +96,7 @@ int main() {
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const nodes={}; const buttons=[{},{}]; let toast='';
 const context={I18n:require('./tests/i18n_harness.cjs'),document:{getElementById:id=>nodes[id]||(nodes[id]={}),querySelectorAll:()=>buttons},
-    showToast:msg=>{toast=msg;},friendlyMode:x=>x,setTimeout:()=>{},liveDisplay:{refresh(){}}};
+    showToast:msg=>{toast=msg;},friendlyMode:x=>x,AbortController,performance,clearTimeout,setTimeout:()=>{},liveDisplay:{refresh(){}}};
 vm.createContext(context);
 const display=fs.readFileSync(process.argv[1],'utf8');
 vm.runInContext(display.slice(display.indexOf('let glucoseDisplayLocked'),display.indexOf('let readingUnits')),context);

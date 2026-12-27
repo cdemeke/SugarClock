@@ -14,7 +14,7 @@ const frame = (seq, mode, status = 200) => ({
 });
 
 function dashboard() {
-    let now = 0, id = 0;
+    let now = 0, id = 0, sleep = 0;
     const timers = new Map(), listeners = [], frames = [], posts = [], statuses = [], paints = [];
     const buttons = [{}, {}], nodes = {};
     const node = () => ({dataset:{}, style:{}, setAttribute(){}, getAttribute(){}});
@@ -24,13 +24,14 @@ function dashboard() {
         addEventListener(name, callback) { if (name === 'visibilitychange') listeners.push(callback); }
     };
     const context = vm.createContext({
-        document, AbortController, performance:{now:() => now}, I18n:require('./i18n_harness.cjs'),
+        document, AbortController, performance:{now:() => now}, Date:{now:() => now + sleep},
+        I18n:require('./i18n_harness.cjs'),
         MatrixDisplay:{draw:(_, rgb) => paints.push(rgb[0])},
         setInterval(){}, setTimeout(fn, ms) {timers.set(++id, {fn, at:now + ms}); return id;},
         clearTimeout:key => timers.delete(key),
         fetch:(url, options = {}) => new Promise((resolve, reject) => {
             const request = {...options, url, resolve, reject,
-                json:(data, ok = true) => resolve({ok, json:async () => data})};
+                json:(data, ok = true) => resolve({ok, status:ok ? 200 : 400, json:async () => data})};
             if (url === '/api/display/frame') frames.push(request);
             else if (url === '/api/status') statuses.push(request);
             else if (url === '/api/config') request.json({});
@@ -42,7 +43,10 @@ function dashboard() {
     vm.runInContext(page, context);
     return {
         frames, posts, statuses, paints, nodes, buttons, change:context.changeDisplay,
-        title:() => nodes['display-state'].textContent,
+        sleep(ms) {sleep += ms;},
+        refresh:context.refresh,
+        feedback:() => nodes['display-control-status'].textContent,
+        title:() => nodes['display-state']?.textContent,
         sequence:() => nodes['live-display'].dataset.frameSequence,
         hide(hidden) {document.hidden = hidden; listeners.forEach(fn => fn());},
         async advance(ms) {
@@ -190,4 +194,215 @@ test('the next poll still runs if due before the 200 ms refresh', async () => {
     await settle();
     assert.equal(d.sequence(), '2');
     assert.deepEqual(d.paints, [0, 1, 2]);
+});
+
+const reading = locked => ({
+    valid:true, glucose:locked ? 63 : 118, use_mmol:false, glucose_display_locked:locked,
+    data_age_sec:2, delta:1, trend:'Flat'
+});
+const uncertain = 'Display change unconfirmed. Check the clock.';
+
+for (const wait of [20, 300, 3000, 9999]) {
+    test('an ordinary reply at ' + wait + ' ms releases both buttons immediately', async () => {
+        const d = dashboard();
+        const change = d.change('prev');
+        await d.advance(wait);
+        assert.ok(d.buttons.every(b => b.disabled));
+        d.posts[0].json({mode:'TIME', locked:false});
+        await change;
+        assert.ok(d.buttons.every(b => !b.disabled));
+        assert.equal(d.feedback(), 'Clock display changed');
+        await d.advance(10000);
+        assert.ok(!d.posts[0].signal.aborted);
+        assert.equal(d.posts.length, 1);
+    });
+}
+
+for (const stall of ['headers', 'body']) {
+    test('one deadline covers stalled ' + stall + ' even if abort is ignored', async () => {
+        const d = dashboard();
+        const change = d.change('next');
+        const old = d.posts[0];
+        assert.equal(old.redirect, 'error');
+        let finish = () => old.json({mode:'DATE', locked:true});
+        if (stall === 'body') {
+            await d.advance(9000);
+            old.resolve({ok:true, json:() => new Promise(resolve => {
+                finish = () => resolve({mode:'DATE', locked:false});
+            })});
+        }
+        await d.advance(stall === 'body' ? 999 : 9999);
+        assert.ok(d.buttons.every(b => b.disabled));
+        assert.ok(!old.signal.aborted);
+        await d.change('prev');
+        assert.equal(d.posts.length, 1);
+        await d.advance(1);
+        await change;
+        assert.ok(old.signal.aborted);
+        assert.ok(d.buttons.every(b => !b.disabled));
+        assert.equal(d.feedback(), uncertain);
+        assert.equal(d.posts.length, 1);
+
+        const next = d.change('prev');
+        assert.deepEqual(d.posts.map(p => p.url), ['/api/display/next', '/api/display/prev']);
+        if (stall === 'headers') {
+            finish();
+            await settle();
+            assert.equal(d.feedback(), 'Changing display…');
+            assert.ok(d.buttons.every(b => b.disabled));
+            assert.ok(!d.posts[1].signal.aborted);
+        }
+        d.posts[1].json({mode:'WEATHER', locked:false});
+        await next;
+        await d.advance(200);
+        assert.equal(d.statuses.length, 2); // One shared refresh for back-to-back changes.
+        d.frames.at(-1).resolve(frame(7, 'WEATHER'));
+        d.statuses.at(-1).json(reading(true));
+        await settle();
+        if (stall === 'body') finish();
+        d.frames[0].resolve(frame(1, 'DATE'));
+        d.statuses[0].json(reading(false));
+        await d.advance(500);
+        assert.equal(d.title(), 'Weather');
+        assert.deepEqual(d.paints, [0, 7]);
+        assert.equal(d.nodes['glucose-value'].textContent, '63');
+        assert.match(d.feedback(), /locked/);
+        assert.ok(d.buttons.every(b => b.disabled));
+        assert.equal(d.posts.length, 2);
+    });
+}
+
+test('the clock can lock during a stall, a drop or a delayed success', async () => {
+    for (const outcome of ['stall', 'drop', 'success']) {
+        const d = dashboard();
+        d.statuses[0].json(reading(false));
+        await settle();
+        const change = d.change('next');
+        await d.advance(5000);
+        d.refresh();
+        d.statuses.at(-1).json(reading(true));
+        await settle();
+        assert.match(d.feedback(), /locked/);
+        if (outcome === 'success') d.posts[0].json({mode:'TIME', locked:false});
+        if (outcome === 'drop') d.posts[0].reject(new TypeError('offline'));
+        await d.advance(5000);
+        await change;
+        await d.change('prev');
+        assert.equal(d.posts.length, 1);
+        assert.ok(d.buttons.every(b => b.disabled));
+        assert.match(d.feedback(), /locked/);
+        assert.equal(d.nodes['glucose-value'].textContent, '63');
+        d.refresh();
+        d.statuses.at(-1).json(reading(false));
+        await settle();
+        assert.ok(d.buttons.every(b => !b.disabled));
+    }
+});
+
+test('409 with a stuck body still locks and a pre-command GET cannot undo it', async () => {
+    const d = dashboard();
+    const change = d.change('prev');
+    d.posts[0].resolve({ok:false, status:409, json:() => new Promise(()=>{})});
+    await d.advance(10000);
+    await change;
+    d.statuses[0].json(reading(false));
+    await settle();
+    assert.match(d.feedback(), /locked/);
+    assert.ok(d.buttons.every(b => b.disabled));
+    d.refresh();
+    d.statuses.at(-1).json({valid:false});
+    await settle();
+    assert.ok(d.buttons.every(b => b.disabled));
+    d.refresh();
+    d.statuses.at(-1).json(reading(false));
+    await settle();
+    assert.ok(d.buttons.every(b => !b.disabled));
+});
+
+test('a drop reports uncertainty immediately and never retries the write', async () => {
+    const d = dashboard();
+    const change = d.change('prev');
+    await d.advance(50);
+    d.posts[0].reject(new TypeError('offline'));
+    await change;
+    assert.ok(d.buttons.every(b => !b.disabled));
+    assert.equal(d.feedback(), uncertain);
+    await d.advance(30000);
+    assert.equal(d.posts.length, 1);
+    assert.equal(d.feedback(), uncertain);
+});
+
+test('a hidden timeout releases the command without polling or replaying it', async () => {
+    const d = dashboard();
+    const change = d.change('next');
+    d.hide(true);
+    await d.advance(15000);
+    await change;
+    assert.equal(d.statuses.length, 1);
+    assert.equal(d.frames.length, 1);
+    assert.equal(d.feedback(), uncertain);
+    d.hide(false);
+    await settle();
+    assert.equal(d.statuses.length, 2);
+    assert.equal(d.frames.length, 2);
+    assert.equal(d.posts.length, 1);
+    assert.ok(d.buttons.every(b => !b.disabled));
+});
+
+test('sleep counts even when the timer has not run and a reply arrives first', async () => {
+    for (const reply of [true, false]) {
+        const d = dashboard();
+        const change = d.change('next');
+        d.hide(true);
+        d.sleep(60000);
+        if (reply) d.posts[0].json({mode:'WEATHER', locked:false});
+        else d.hide(false);
+        await settle();
+        assert.ok(d.buttons.every(b => !b.disabled));
+        await change;
+        assert.ok(d.posts[0].signal.aborted);
+        assert.equal(d.feedback(), uncertain);
+        assert.notEqual(d.title(), 'Weather');
+        assert.equal(d.posts.length, 1);
+    }
+});
+
+test('a newer status can release the 409 lock while its body is still pending', async () => {
+    const d = dashboard();
+    d.statuses[0].json(reading(false));
+    await settle();
+    const change = d.change('next');
+    d.posts[0].resolve({ok:false, status:409, json:() => new Promise(()=>{})});
+    await d.advance(5000);
+    assert.match(d.feedback(), /locked/);
+    d.refresh();
+    d.statuses.at(-1).json(reading(false));
+    await settle();
+    assert.ok(d.buttons.every(b => b.disabled)); // Still waiting for the command.
+    await d.advance(5000);
+    await change;
+    assert.ok(d.buttons.every(b => !b.disabled));
+    assert.equal(d.feedback(), 'Unable to change display');
+});
+
+test('timeout alone retires older reads and asks for current pixels and status', async () => {
+    const d = dashboard();
+    d.change('prev');
+    await d.advance(10200);
+    assert.equal(d.frames.length, 2);
+    assert.equal(d.statuses.length, 2);
+    d.frames[1].resolve(frame(9, 'WEATHER'));
+    d.statuses[1].json(reading(false));
+    await settle();
+    d.frames[0].resolve(frame(1, 'TIME'));
+    d.statuses[0].reject(new Error('stale GET'));
+    d.posts[0].resolve({ok:false, status:409, json:async () => ({locked:true})});
+    await settle();
+    assert.deepEqual(d.paints, [0, 9]);
+    assert.equal(d.title(), 'Weather');
+    assert.equal(d.nodes['glucose-value'].textContent, '118');
+    assert.ok(d.buttons.every(b => !b.disabled));
+    assert.equal(d.feedback(), uncertain);
+    assert.ok(require('../web/i18n/sources.json').device.includes(uncertain));
+    assert.equal(d.posts.length, 1);
 });
