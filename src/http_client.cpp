@@ -550,14 +550,19 @@ void http_loop() {
     if(cfg.data_source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
     if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
+    // Tick zero shares the previous tick's stamp. Wait the extra millisecond
+    // for either stamp so Libre never retries before its 15 s minimum.
+    if(last_poll_ms==UINT32_MAX) ++interval_ms;
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
-       last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
+       last_poll_ms && uint32_t(millis()-last_poll_ms)<interval_ms)) return;
     // Libre requires network time. An early scheduled worker would consume
     // a poll interval before it can send a request. Keep manual tests responsive.
     if(!force && polling_source==3 && !time_is_network_synced()) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
-    last_poll_ms=millis();fetch_running=true;
+    last_poll_ms=millis();
+    if(!last_poll_ms) last_poll_ms=UINT32_MAX; // Zero means no poll yet.
+    fetch_running=true;
     fetch_wifi_generation=wifi_connection_generation();
     if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(cfg.data_source)),1,nullptr)!=pdPASS) {
         if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60);

@@ -124,6 +124,17 @@ int main() {
   libreAttempted=false;ever_received=true;
   assert(!libre_fetch_glucose() && last_poll_ms==now);
   failure_count=0;
+  // SNTP may arrive on the first tick after millis() wraps. Publishing that
+  // reply must not queue another worker or shorten Libre's 15 s retry gate.
+  config.poll_interval_sec=15;
+  fetch_running=false;lease=false;configuration_changed=true;networkTime=false;
+  now=UINT32_MAX;http_loop();assert(!fetch_running && !lease);
+  ++now;networkTime=true;http_loop();assert(fetch_running && lease);
+  fetch_running=false;fetch_complete=true;ble_release_network();
+  now=210;http_loop();assert(!fetch_running && !lease);
+  now=14999;http_loop();assert(!fetch_running && !lease);
+  ++now;http_loop();assert(fetch_running && lease);
+  config.poll_interval_sec=60;
   config.data_source=0;networkTime=true;
  }
  fetch_running=false;lease=false;
