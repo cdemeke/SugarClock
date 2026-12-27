@@ -1,0 +1,95 @@
+package com.sugarclock.companion.core
+
+import java.net.ServerSocket
+import java.net.SocketException
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import org.junit.Test
+
+// Run on the host JVM. HttpURLConnection can retry before it throws to the client.
+class OpenBench {
+    private val replies = mapOf(
+        "/api/debug" to """{"hello":1,"mac":"56:34:12:EF:CD:AB","hardware":"ulanzi-tc001-esp32-4mb","firmware_version":"0.3.6","device_name":"Desk"}""",
+        "/api/config" to """{"brightness":77,"wifi_ssid":"Desk","configuration_saved":true}""",
+        "/api/status" to File("src/test/resources/open-status.json").readText()
+    )
+
+    @Test fun openSavedClock() = runBlocking {
+        for (ms in listOf(10L, 30L, 100L, 300L)) {
+            val cases = buildList {
+                add("healthy" to 0)
+                for (loss in listOf("config", "status")) {
+                    for (n in if (ms == 30L) 1..3 else 2..2) add(loss to n)
+                }
+            }
+            cases.map { (loss, count) ->
+                async {
+                    val samples = List(3) { measure(ms, loss, count) }
+                    val median = samples.map { it.first }.sorted()[1]
+                    println("OPEN $ms $loss $count ms=$median GETs=${samples.map { it.second }.toSet()}")
+                }
+            }.awaitAll()
+        }
+    }
+
+    private suspend fun measure(ms: Long, loss: String, failures: Int) = coroutineScope {
+        val server = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
+        val total = AtomicInteger()
+        val lost = AtomicInteger()
+        var gotConfig = false
+        val worker = launch(Dispatchers.IO) {
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept()
+                } catch (e: SocketException) {
+                    if (server.isClosed) break else throw e
+                }
+                socket.use {
+                    it.soTimeout = 5000
+                    val reader = it.getInputStream().bufferedReader()
+                    val path = reader.readLine().split(" ")[1]
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    total.incrementAndGet()
+                    Thread.sleep(ms)
+                    if (path == "/api/config") gotConfig = true
+                    if (gotConfig && path == "/api/$loss" && lost.get() < failures) {
+                        lost.incrementAndGet()
+                        return@use
+                    }
+                    val data = replies.getValue(path).toByteArray()
+                    val headers = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+                        "Content-Length: ${data.size}\r\n\r\n"
+                    it.getOutputStream().write(headers.toByteArray() + data)
+                }
+            }
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val transport = HttpUrlLocalHTTP()
+            val http = object : LocalHTTP {
+                override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                    val url = URL(request.url)
+                    check(url.host == "192.0.2.1" && request.method == "GET" && url.path in replies)
+                    return transport.send(request.copy(url = "http://127.0.0.1:${server.localPort}${url.path}"))
+                }
+            }
+            val desk = SavedClock("ABCDEF123456", "AA:BB:CC:DD:EE:01", "Desk", "192.0.2.1")
+            val network = LocalClockNetwork(http, http, hosts = { emptyList() })
+            val model = ClockCoordinator(StubConnectionTransport(), localNetwork = network, scope = scope)
+            model.applyPreviewState { it.copy(clocks = listOf(desk), selected = desk) }
+            val start = System.nanoTime()
+            withTimeout(30_000) { model.connect(desk.peripheral) }
+            val elapsed = (System.nanoTime() - start) / 1_000_000
+            check(model.state.value.canSend && model.state.value.selected?.id == desk.id)
+            check(lost.get() == failures)
+            elapsed to total.get()
+        } finally {
+            scope.cancel()
+            server.close()
+            worker.join()
+        }
+    }
+}
