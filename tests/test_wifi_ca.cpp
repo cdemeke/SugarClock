@@ -111,6 +111,50 @@ void release(void* block) {
 #undef free
 #undef malloc
 
+static void test_portal_switch(bool low_memory) {
+    wifi_init();
+    WiFi.stations = 1;
+    WifiTrialParams home{}, office{};
+    strcpy(home.ssid, "Home");
+    strcpy(office.ssid, "Office");
+    office.security = 1;
+    office.validate_ca = true;
+    assert(wifi_trial_start(home));
+    wifi_loop();
+    WiFi.connected = true;
+    wifi_loop();
+    assert(saves == 1 && portal_up);
+
+    // A new trial can arrive during the previous success grace period,
+    // including on the pass that would have shut down the setup AP.
+    now += low_memory ? 9000 : 10000;
+    no_memory = low_memory;
+    assert(wifi_trial_start(office));
+    wifi_loop();
+    now += 1001;
+    wifi_loop();
+    assert(portal_up && saves == 1 && !strcmp(cfg.wifi_ssid, "Home"));
+    if (low_memory) {
+        assert(trial_state == WIFI_TRIAL_FAILED_CA_MEMORY && WiFi.joins == 1 && !sets);
+        now += 30001;
+        wifi_loop();
+        assert(portal_up && WiFi.joins == 1);
+        no_memory = false;
+        assert(wifi_trial_start(office));
+        wifi_loop();
+    }
+    assert(trial_active && sets == 1 && WiFi.last == "Office");
+    WiFi.connected = true;
+    wifi_loop();
+    assert(saves == 2 && cfg.wifi_security == 1);
+    now += 9999;
+    wifi_loop();
+    assert(portal_up);
+    ++now;
+    wifi_loop();
+    assert(!portal_up);
+}
+
 static void test_profile_change(const std::string& scenario) {
     strcpy(cfg.wifi_ssid, "Office");
     cfg.wifi_security = 1;
@@ -218,6 +262,10 @@ static void test_retry_deadline(bool boot) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     std::string scenario = argv[1];
+    if (scenario == "portal-oom" || scenario == "portal-switch") {
+        test_portal_switch(scenario == "portal-oom");
+        return 0;
+    }
     if (scenario == "saved-change" || scenario == "personal" || scenario == "borrowed" ||
         scenario == "rollback" || scenario == "save-failed") {
         test_profile_change(scenario);

@@ -609,13 +609,10 @@ void wifi_loop() {
         }
     }
 
-    // Deferred AP teardown after a successful trial
-    if (portal_up && portal_shutdown_at_ms != 0 && (long)(millis() - portal_shutdown_at_ms) >= 0) {
-        portal_stop();
-    }
-
-    // Portal-requested trial takes priority over the retry loop
+    // Deferred AP teardown belongs to the previous connection. A new trial
+    // takes priority and must leave setup available if it fails.
     if (trial_requested && !trial_active) {
+        portal_shutdown_at_ms = 0;
         trial_begin();
         if (state == WIFI_ST_RETRY_WAIT) {
             // No association started. A canceled boot scan cannot resume the
@@ -628,6 +625,10 @@ void wifi_loop() {
     if (trial_active) {
         trial_loop();
         return;
+    }
+
+    if (portal_up && portal_shutdown_at_ms != 0 && (long)(millis() - portal_shutdown_at_ms) >= 0) {
+        portal_stop();
     }
 
     // On boot, let the one-shot cache scan finish before beginning the saved
