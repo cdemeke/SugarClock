@@ -2,7 +2,9 @@ package com.sugarclock.companion.core
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -20,9 +22,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 data class SavedClock(
     val id: String,
@@ -279,6 +285,7 @@ class ClockCoordinator(
     loadSaved: Boolean = true,
     private val retryDelayMs: Long = 2_000L,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val retryTime: TimeSource = TimeSource.Monotonic,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val _state = MutableStateFlow(ClockState())
@@ -294,6 +301,7 @@ class ClockCoordinator(
     private var pendingSave: PendingSave? = null
     private var draftClockId: String? = null
     private var submittedSettingsDraft: SettingsDraft? = null
+    private var sleepingRetry: CompletableDeferred<Job>? = null
     private var settingsUpdateJob: Job? = null
     private var settingsUpdateId: String = UUID.randomUUID().toString()
     private var lastAvailabilitySweepMs: Long? = null
@@ -574,6 +582,7 @@ class ClockCoordinator(
         val initial = _state.value
         val clock = initial.selected ?: return
         if (!initial.canRequestSettingsUpdate) return
+        val sleepingAtTap = sleepingRetry
         val submitted = initial.settingsDraft
         val requestId = UUID.randomUUID().toString()
         settingsUpdateId = requestId
@@ -586,7 +595,10 @@ class ClockCoordinator(
         automaticReconnect = true
         startReconnect()
 
-        val job = scope.launch {
+        // Install the waiting job's cleanup before signalling the sleeper. Otherwise an
+        // immediate Cancel can prevent the job from starting and leave the UI in WAITING.
+        val start = if (sleepingAtTap != null) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT
+        val job = scope.launch(start = start) {
             var ownsBusy = false
             val deadlineJob = scope.launch {
                 delay(timeoutMs.coerceIn(0L, 90_000L))
@@ -723,6 +735,7 @@ class ClockCoordinator(
             }
         }
         settingsUpdateJob = job
+        sleepingAtTap?.complete(job)
         job.join()
     }
 
@@ -760,6 +773,44 @@ class ClockCoordinator(
         launchConnection(selected.peripheral)
     }
 
+    // Each retry loop owns its failure count. Only one can be sleeping at a time:
+    // the outer loop awaits establish(), which may itself race Bluetooth against Wi-Fi.
+    private inner class ReconnectBackoff {
+        var failures = 0
+            private set
+        private var scheduledRetry: TimeMark? = null
+
+        fun recordFailure() {
+            // A quick miss on Send leaves the scheduled attempt and its backoff intact.
+            // If the radio ran past that deadline, count it as the scheduled attempt.
+            if (scheduledRetry?.hasNotPassedNow() == true) return
+            scheduledRetry = null
+            failures = minOf(failures + 1, 5)
+        }
+
+        suspend fun awaitRetry() {
+            scheduledRetry?.let { deadline ->
+                scheduledRetry = null
+                delay(-deadline.elapsedNow())
+                return
+            }
+
+            val waitMs = SessionPolicy.retryDelayMs(afterFailures = failures, baseMs = retryDelayMs)
+            val deadline = retryTime.markNow() + waitMs.milliseconds
+            val wake = CompletableDeferred<Job>()
+            sleepingRetry = wake
+            val send = try {
+                withTimeoutOrNull(waitMs) { wake.await() }
+            } finally {
+                sleepingRetry = null
+            }
+            if (send != null && deadline.hasNotPassedNow()) {
+                if (send.isActive) scheduledRetry = deadline
+                else delay(-deadline.elapsedNow())
+            }
+        }
+    }
+
     private fun launchConnection(id: String) {
         val addingNewClock = _state.value.clocks.none { it.peripheral == id }
         _state.update {
@@ -772,20 +823,20 @@ class ClockCoordinator(
             )
         }
         reconnectJob = scope.launch {
-            var failures = 0
+            val backoff = ReconnectBackoff()
             try {
                 while (isActive) {
                     try {
                         coroutineContext.ensureActive()
                         if (!foreground) throw CancellationException()
-                        if (failures > 0) {
+                        if (backoff.failures > 0) {
                             val waitingText = if (transport.isPoweredOn || localNetwork == null) {
                                 "Waiting for clock…"
                             } else {
                                 "Waiting for clock on Wi-Fi…"
                             }
                             _state.update { it.copy(connectionState = waitingText) }
-                            delay(SessionPolicy.retryDelayMs(afterFailures = failures, baseMs = retryDelayMs))
+                            backoff.awaitRetry()
                         }
                         establish(id)
                         _state.update {
@@ -825,8 +876,8 @@ class ClockCoordinator(
                             }
                             return@launch
                         }
-                        failures = minOf(failures + 1, 5)
-                        if (addingNewClock && failures >= SessionPolicy.NEW_CLOCK_MAXIMUM_ATTEMPTS) {
+                        backoff.recordFailure()
+                        if (addingNewClock && backoff.failures >= SessionPolicy.NEW_CLOCK_MAXIMUM_ATTEMPTS) {
                             automaticReconnect = false
                             pendingLocalClocks.remove(id)
                             val errMsg = if (LocalClockIdentity.isLocalOnly(id)) {
@@ -839,7 +890,7 @@ class ClockCoordinator(
                             }
                             return@launch
                         }
-                        if (failures == 3 && localNetwork != null) {
+                        if (backoff.failures == 3 && localNetwork != null) {
                             _state.update {
                                 it.copy(
                                     message = "Still looking for your clock. Check that it’s powered on and that your phone is on the same Wi-Fi, or nearby with Bluetooth on."
@@ -942,7 +993,7 @@ class ClockCoordinator(
         val interval = localWatchIntervalMs
         val route = coroutineScope {
             val bleDeferred = async {
-                var failures = 0
+                val backoff = ReconnectBackoff()
                 while (isActive) {
                     try {
                         return@async connectBluetooth(id)
@@ -952,8 +1003,8 @@ class ClockCoordinator(
                         transport.close()
                         _state.update { it.copy(connectionState = "Looking for your clock on Wi-Fi…") }
                         if (!canRetryConnection(e) && transport.isPoweredOn) return@async null
-                        failures = minOf(failures + 1, 5)
-                        delay(SessionPolicy.retryDelayMs(afterFailures = failures, baseMs = retryDelayMs))
+                        backoff.recordFailure()
+                        backoff.awaitRetry()
                     }
                 }
                 null
