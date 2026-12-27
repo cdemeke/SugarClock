@@ -126,6 +126,10 @@ def run(a, b, n, h):
         orig, oc, db = open_app(a, d + "/original")
         with orig.app_context():
             conn = db.get_db()
+            stat4 = conn.execute(
+                "SELECT sqlite_compileoption_used('ENABLE_STAT4')"
+            ).fetchone()[0]
+            print("SQLite", sqlite3.sqlite_version, "STAT4", bool(stat4), flush=True)
             create(conn, n, h)
             copy = sqlite3.connect(d + "/copy")
             conn.backup(copy)
