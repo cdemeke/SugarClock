@@ -291,12 +291,16 @@ static bool schedule_download_retry() {
 }
 
 static bool download_retry_waiting(const char* id) {
-    Preferences prefs;
-    if (!prefs.begin(FLEET_NAMESPACE, true)) return false;
-    char target[37] = "";
-    prefs.getString("dl_target", target, sizeof(target));
-    const uint32_t retry_at = strcmp(target, id) == 0 ? prefs.getUInt("dl_retry_at", 0) : 0;
-    prefs.end();
+    uint32_t retry_at = 0;
+    {
+        DisplayFlashGuard display_guard;  // Released before ConfigGuard below.
+        Preferences prefs;
+        if (!prefs.begin(FLEET_NAMESPACE, true)) return false;
+        char target[37] = "";
+        prefs.getString("dl_target", target, sizeof(target));
+        if (strcmp(target, id) == 0) retry_at = prefs.getUInt("dl_retry_at", 0);
+        prefs.end();
+    }
     if (!retry_at) return false;
     const uint32_t now = static_cast<uint32_t>(time(nullptr));
     if (fleet_download_retry_waiting(now, retry_at,

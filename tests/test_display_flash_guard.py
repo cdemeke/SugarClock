@@ -41,6 +41,15 @@ class DisplayFlashGuardTests(unittest.TestCase):
         self.assertNotEqual(bond_idx, -1)
         self.assertIn('DisplayFlashGuard', ble_src[bond_idx:bond_idx + 280])
 
+    def test_download_retry_check_releases_the_display_before_locking_config(self):
+        fleet_src = (ROOT / 'src/fleet_manager.cpp').read_text()
+        body = fleet_src.split('static bool download_retry_waiting(', 1)[1].split('\n}\n', 1)[0]
+        flash, config = body.split('\n    }\n', 1)
+        self.assertLess(flash.index('DisplayFlashGuard'), flash.index('prefs.begin('))
+        self.assertNotIn('ConfigGuard guard', flash)
+        self.assertIn('ConfigGuard guard', config)
+        self.assertNotIn('prefs.', config)
+
     def test_i2s_dma_buffer_count_increased_above_two(self):
         ini = (ROOT / 'platformio.ini').read_text()
         match = re.search(r'-DFASTLED_ESP32_I2S_NUM_DMA_BUFFERS=(\d+)', ini)
