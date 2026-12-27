@@ -485,7 +485,9 @@ static void publish_result() {
 static void fetch_worker(void* parameter) {
  int source=int(reinterpret_cast<intptr_t>(parameter));
  Serial.printf("[GLUCOSE MEM] start free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
- if(source==1) {
+ if(configuration_changed) {
+  Serial.println("[GLUCOSE] Source changed before request started");
+ } else if(source==1) {
   bool ok=dexcom_fetch_glucose();
   uint32_t seconds=dexcom_schedule.complete(millis(),uint32_t(time(nullptr)),
       current_reading.timestamp,ok,dexcom_fallback_seconds);
@@ -541,9 +543,16 @@ void http_loop() {
     const bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
     if(configuration_changed.exchange(false)) {http_init();}
-    else if(complete && config_snapshot().glucose_enabled) {publish_result();++fetch_generation;}
+    else if(complete && config_snapshot().glucose_enabled) {
+        publish_result();
+        // A source change suppresses publication and stays set until the next pass.
+        if(!configuration_changed) ++fetch_generation;
+    }
     if(http_paused) return;
     AppConfig cfg=config_snapshot();
+    // A settings save can finish while the snapshot waits for the config lock.
+    // Let the next pass reset the session before using the new provider.
+    if(configuration_changed) return;
     polling_source=cfg.data_source;
     if(!cfg.glucose_enabled) {force_requested=false;return;}
     bool force=force_requested.exchange(false);

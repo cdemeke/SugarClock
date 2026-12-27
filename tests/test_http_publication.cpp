@@ -19,23 +19,32 @@ int polling_source=0;
 scnet::DexcomSchedule dexcom_schedule;
 unsigned long millis() {return 1000;}
 struct AppConfig {bool glucose_enabled=true;int data_source=0,poll_interval_sec=60;} cfg;
-AppConfig config_snapshot() {return cfg;}
-bool wifi_is_connected() {return false;}
-bool time_is_network_synced() {return false;}
+bool switchOnSnapshot=false,connected=false;
+AppConfig config_snapshot() {
+    if(switchOnSnapshot) {
+        switchOnSnapshot=false;
+        cfg.data_source=cfg.data_source==3 ? 0 : 3;
+        http_configuration_changed();
+    }
+    return cfg;
+}
+bool wifi_is_connected() {return connected;}
+bool time_is_network_synced() {return connected;}
 bool config_has_server() {return true;}
-bool ble_acquire_network() {return false;}
+bool ble_acquire_network() {return true;}
 void ble_release_network() {}
 uint32_t wifi_connection_generation() {return 1;}
 void fetch_worker(void*) {}
 constexpr int pdPASS=1;
-int xTaskCreate(void (*)(void*),const char*,int,void*,int,void*) {return 0;}
+unsigned jobs=0;
+int xTaskCreate(void (*)(void*),const char*,int,void*,int,void*) {++jobs;return pdPASS;}
 void demo_generate() {}
 void http_init();
 #include "http_publication.inc"
 void http_init() {
     current_reading={};current_reading.force_mode=-1;
     memset(history_buf,0,sizeof(history_buf));history_count=history_write_idx=0;
-    current_delta=0;ever_received=false;last_response_code=0;last_success_ms=0;
+    current_delta=0;ever_received=false;last_response_code=0;last_success_ms=0;last_poll_ms=0;
     publish_result();
 }
 int main() {
@@ -55,4 +64,19 @@ int main() {
     assert(!configuration_changed && !published.reading.valid && fetch_generation==0);
     current_reading.glucose=110;current_reading.valid=true;ever_received=true;
     fetch_complete=true;http_loop();assert(published.reading.glucose==110 && fetch_generation==1);
+
+    // Wi-Fi and network time arrive as a settings save switches to Libre.
+    // Reset the old session before dispatching the first trusted request.
+    connected=true;switchOnSnapshot=true;http_loop();
+    assert(configuration_changed && !published.reading.valid && !jobs);
+    http_loop();assert(!configuration_changed && fetch_running && jobs==1 && polling_source==3);
+    // A save can also land while the completed request checks glucose_enabled.
+    // A discarded reply must not signal a completion to diagnostics.
+    current_reading.glucose=121;current_reading.valid=true;
+    fetch_running=false;fetch_complete=true;switchOnSnapshot=true;http_loop();
+    assert(configuration_changed && !published.reading.valid && fetch_generation==1 && jobs==1);
+    http_loop();assert(!configuration_changed && fetch_running && jobs==2 && polling_source==0);
+    current_reading.glucose=132;current_reading.valid=true;
+    fetch_running=false;fetch_complete=true;http_loop();
+    assert(published.reading.glucose==132 && fetch_generation==2 && jobs==2);
 }
