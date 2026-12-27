@@ -85,16 +85,14 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -104,6 +102,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sugarclock.companion.core.AndroidBluetoothTransport
@@ -1900,17 +1899,18 @@ private fun RecapRow(label: String, value: String) {
 private fun RadarRings() {
     val transition = rememberInfiniteTransition(label = "radar")
     val p0 by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "r0")
-    val p1 = (p0 + 0.33f) % 1f
-    val p2 = (p0 + 0.66f) % 1f
     Box(contentAlignment = Alignment.Center) {
-        for (p in listOf(p0, p1, p2)) {
-            val scale = 0.62f + p * 0.76f
-            val alpha = (1f - p) * 0.85f
+        for (shift in listOf(0f, 0.33f, 0.66f)) {
             Box(
                 modifier = Modifier
                     .size(210.dp)
-                    .scale(scale)
-                    .alpha(alpha)
+                    // Read p0 only in the layer so each tick skips recomposition.
+                    .graphicsLayer {
+                        val p = if (shift == 0f) p0 else (p0 + shift) % 1f
+                        scaleX = 0.62f + p * 0.76f
+                        scaleY = scaleX
+                        alpha = (1f - p) * 0.85f
+                    }
                     .border(1.5.dp, Color.White.copy(alpha = 0.25f), CircleShape),
             )
         }
@@ -1946,15 +1946,24 @@ private fun SparkleOverlay(dense: Boolean) {
 
     Box(contentAlignment = Alignment.Center) {
         for (s in specs) {
-            val wave = sin(t + s.phase)
-            val cosW = cos(t + s.phase)
-            val twinkle = 0.5f + 0.5f * sin(t * 2f + s.phase)
             Box(
                 modifier = Modifier
-                    .offset(x = (s.x + cosW * 3.5f).dp, y = (s.y + wave * 5f).dp)
-                    .scale(0.78f + 0.35f * twinkle)
-                    .alpha(0.6f + 0.4f * twinkle)
-                    .rotate(wave * 16f)
+                    // Read t only in placement and the layers so each tick skips recomposition.
+                    .offset {
+                        IntOffset(
+                            x = (s.x + cos(t + s.phase) * 3.5f).dp.roundToPx(),
+                            y = (s.y + sin(t + s.phase) * 5f).dp.roundToPx(),
+                        )
+                    }
+                    .graphicsLayer {
+                        val twinkle = 0.5f + 0.5f * sin(t * 2f + s.phase)
+                        scaleX = 0.78f + 0.35f * twinkle
+                        scaleY = scaleX
+                        alpha = 0.6f + 0.4f * twinkle
+                        clip = alpha != 1f
+                    }
+                    // A second layer, because the clip above must not rotate with the sparkle.
+                    .graphicsLayer { rotationZ = sin(t + s.phase) * 16f }
                     .size(s.size.dp),
             ) {
                 if (s.star) {
