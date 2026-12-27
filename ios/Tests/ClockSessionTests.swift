@@ -2490,3 +2490,63 @@ extension LocalNetworkSessionTests {
         XCTAssertEqual(calls.filter {$0.hasSuffix("/api/config")}.count,4)
     }
 }
+
+/// A request already on the wire can deliver its response after suspension.
+@MainActor private final class DelayedJoinHTTP:LocalHTTP {
+    let server=FakeClockServer(["192.0.2.1":.init(mac:FakeClockServer.officeMAC)])
+    var hold:String?
+    var pending:CheckedContinuation<Void,Never>?
+    var posts:Int {server.requests.filter {$0.hasSuffix("/api/wifi/connect")}.count}
+    func send(_ request:URLRequest) async throws -> (Data,Int) {
+        let response=try await server.send(request)
+        if request.url?.path==hold {
+            hold=nil
+            await withCheckedContinuation {pending=$0}
+        }
+        return response
+    }
+}
+
+extension LocalNetworkSessionTests {
+    func testSuspendedLANJoinDiscardsLateIdentityAndReadbackBeforeSameSSIDRetry() async throws {
+        for (path,polling) in [("/api/debug",false),("/api/wifi/connect",false),
+                               ("/api/config",false),("/api/status",false),
+                               ("/api/config",true),("/api/status",true)] {
+            let http=DelayedJoinHTTP()
+            let network=LocalClockNetwork(http:http,probeHTTP:http,hosts:{[]})
+            let model=ClockModel(enableBluetooth:false,loadSaved:false,
+                                 preferences:UserDefaults(suiteName:UUID().uuidString)!,localNetwork:network)
+            let clock=SavedClock(id:office,peripheral:UUID(),nickname:"Office",host:"192.0.2.1")
+            model.clocks=[clock]
+            await model.connect(clock.peripheral)
+            defer {model.suspend()}
+            let patch:[String:Any]=["wifi_ssid":"Home","wifi_password":"fixture"]
+            let initial=polling ? await model.startWiFiTrial(patch):nil
+            if polling {XCTAssertNotNil(initial)}
+            http.hold=path
+            let old=Task {
+                if let initial {return await model.waitForWiFiTrial(initial) {_ in} == .joined}
+                return await model.startWiFiTrial(patch) != nil
+            }
+            await settle {http.pending != nil}
+            let posts=http.posts
+            let settings=model.lastSettingsRefresh,status=model.lastStatusRefresh
+            model.suspend()
+            // Cover both late delivery while backgrounded and immediate foregrounding.
+            if path=="/api/debug" {model.resume()}
+            http.pending?.resume()
+            let stale=await old.value
+            XCTAssertFalse(stale,path)
+            XCTAssertEqual(http.posts,posts,path)
+            if path != "/api/debug" {
+                XCTAssertEqual(model.lastSettingsRefresh,settings,path)
+                XCTAssertEqual(model.lastStatusRefresh,status,path)
+                model.resume()
+            }
+            await settle {model.canSend}
+            let fresh=await model.startWiFiTrial(patch)
+            XCTAssertNotNil(fresh,path)
+            XCTAssertEqual(http.posts,posts+1,path)
+        }
+    }
+}

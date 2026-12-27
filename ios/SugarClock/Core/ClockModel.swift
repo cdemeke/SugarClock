@@ -224,8 +224,9 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     private var wifiTrial:WiFiTrial?
     private var client:ClockRequesting? {
-        didSet {wifiTrial=nil}
+        didSet {lanTrialRequest?.cancel();wifiTrial=nil}
     }
+    private var lanTrialRequest:Task<Void,Error>?
     private let transport:ClockConnectionTransport
     private let preferences:UserDefaults
     private let retryDelay:UInt64
@@ -1042,6 +1043,27 @@ private struct EstablishedRoute:@unchecked Sendable {
             return false
         }
     }
+    // Closing Bluetooth interrupts its requests. LAN requests are independent:
+    // cancel the in-flight Join on session loss, even during the identity GET
+    // that precedes the credential POST. The caller still owns the busy flag.
+    private func runTrialRequest(on client:ClockRequesting,
+                                 _ action:@escaping @MainActor () async throws -> Void) async throws {
+        try Task.checkCancellation()
+        guard self.client === client else {return}
+        guard activeLink?.host != nil else {try await action();return}
+        let request=Task {
+            try Task.checkCancellation()
+            try await action()
+        }
+        lanTrialRequest=request
+        defer {lanTrialRequest=nil}
+        let result=await withTaskCancellationHandler {
+            await request.result
+        } onCancel: {request.cancel()}
+        // A disconnected session no longer owns error reporting or reconnects.
+        if self.client === client {try result.get()}
+    }
+
     /// Bind onboarding to a fresh acknowledgement on this client. Never keep the credential patch.
     @discardableResult func startWiFiTrial(_ patch:[String:Any]) async -> UUID? {
         guard canSend, !Task.isCancelled, let client, let clock=selected, let ssid=patch["wifi_ssid"] as? String, !ssid.isEmpty else {return nil}
@@ -1054,7 +1076,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         if bluetooth {cancelLocalUpgrade()}
         wifiTrial=nil
         operationTitle="Updating clock…"
-        await perform {
+        let submit:@MainActor () async throws -> Void = {
             try Task.checkCancellation()
             var fields:[String:Any]=["patch":patch]
             if bluetooth {fields["trial_only"]=true}
@@ -1072,6 +1094,7 @@ private struct EstablishedRoute:@unchecked Sendable {
             guard !Task.isCancelled, self.client === client, self.sessionReady, self.linkConnected else {return}
             self.wifiTrial=trial
         }
+        await perform {try await self.runTrialRequest(on:client,submit)}
         return wifiTrial?.id==id && !Task.isCancelled ? id:nil
     }
 
@@ -1169,7 +1192,7 @@ private struct EstablishedRoute:@unchecked Sendable {
 
                 // Legacy BLE and LAN may finish before we ever see association.
                 // Only an idle result on the same SSID needs observed progress.
-                try await refreshLegacyTrial(trial,client:client)
+                try await runTrialRequest(on:client) {try await self.refreshLegacyTrial(trial,client:client)}
                 guard currentTrial(trial) else {break}
                 let state=(status["trial"] as? String ?? "").lowercased()
                 if state.hasPrefix("failed") {return .failed(status["trial_detail"] as? String ?? "")}
