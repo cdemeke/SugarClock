@@ -33,7 +33,8 @@ const context=vm.createContext({console,document,localStorage:{getItem(){},setIt
     setTimeout:(fn,ms)=>{timers.set(++id,{fn,at:now+ms});return id;},clearTimeout:key=>timers.delete(key),
     setInterval:(fn,ms)=>{timers.set(++id,{fn,at:now+ms,every:ms});return id;},
     fetch:(url,options={})=>new Promise((resolve,reject)=>{
-        const request={url,at:now,done:false,
+        const request={url,options,at:now,done:false,
+            respond(response){request.done=true;resolve(response);},
             reply(body){request.done=true;resolve({ok:true,json:async()=>body});},
             fail(){request.done=true;reject(new Error('network'));}};
         requests.push(request);
@@ -152,5 +153,65 @@ class DashboardPollingTests(unittest.TestCase):
             assert.equal(peak,1);
             while(!pending('/api/debug').length)await advance(500);
             await answer('/api/debug',{failure_count:2});
+            assert.equal(nodes['fail-count'].textContent,'2');
+        ''')
+
+    def test_diagnostics_return_replaces_stalled_get_even_if_abort_is_ignored(self):
+        self.run_page('debug.html', r'''
+            await answer('/api/debug',{failure_count:1});
+            await advance(1520);
+            const old=requests[1];old.fail=()=>{};
+            document.hidden=true;events.visibilitychange();await advance(5);
+            document.hidden=false;events.visibilitychange();
+            assert.ok(old.options.signal.aborted);
+            assert.deepEqual(requests.map(r=>r.at),[0,1500,1525]);
+            old.reply({failure_count:9});await settle();
+            assert.equal(nodes['fail-count'].textContent,'1');
+            await advance(1475); // The stale completion must not release the new read.
+            assert.equal(requests.length,3);
+            await answer('/api/debug',{failure_count:2});
+            assert.equal(nodes['fail-count'].textContent,'2');
+        ''')
+
+    def test_diagnostics_hidden_and_late_json_never_replace_fresh_values(self):
+        self.run_page('debug.html', r'''
+            await answer('/api/debug',{failure_count:1});await advance(1500);
+            let finish;
+            requests[1].respond({ok:true,json:()=>new Promise(resolve=>finish=resolve)});
+            await settle();
+            document.hidden=true;events.visibilitychange();await advance(2000);
+            assert.equal(requests.length,2);
+            document.hidden=false;events.visibilitychange();
+            await answer('/api/debug',{failure_count:2});
+            finish({failure_count:9});await settle();
+            assert.equal(nodes['fail-count'].textContent,'2');
+            await advance(1000);
+            document.hidden=true;events.visibilitychange();
+            await answer('/api/debug',{failure_count:10});
+            assert.equal(nodes['fail-count'].textContent,'2');
+        ''')
+
+    def test_diagnostics_fast_returns_do_not_burst_or_shift_the_interval(self):
+        self.run_page('debug.html', r'''
+            await advance(25);
+            for(let i=0;i<45;i++){
+                document.hidden=true;events.visibilitychange();
+                document.hidden=false;events.visibilitychange();
+                if(pending('/api/debug').length)await answer('/api/debug',{failure_count:i});
+                await advance(100);
+            }
+            assert.deepEqual(requests.map(r=>r.at),[0,25,1500,3000,4500]);
+        ''')
+
+    def test_diagnostics_timeout_frees_the_slot_without_abort_controller(self):
+        self.run_page('debug.html', r'''
+            await answer('/api/debug',{failure_count:1});
+            context.AbortController=undefined;
+            await advance(5999);
+            assert.deepEqual(requests.map(r=>r.at),[0,1500]);
+            await advance(1501);
+            assert.equal(requests.length,3);
+            requests[2].reply({failure_count:2});await settle();
+            requests[1].reply({failure_count:9});await settle();
             assert.equal(nodes['fail-count'].textContent,'2');
         ''')

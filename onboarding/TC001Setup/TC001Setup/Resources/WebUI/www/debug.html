@@ -127,12 +127,39 @@
             el.style.color = val === 0 ? 'var(--red)' : val === 1 ? 'var(--green)' : '';
         }
 
-        let refreshing=false;
+        const DEBUG_TIMEOUT_MS=4500;
+        let current=null, resumeCoolingDown=false;
+
+        // A fetch or JSON body may still settle after cancellation.
+        function cancelRead(read){
+            if(current!==read)return;
+            current=null;
+            clearTimeout(read.timeout);
+            if(read.controller)read.controller.abort();
+        }
+
         async function refresh(){
-            if(document.hidden||refreshing)return;
-            refreshing=true;
-            const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4500);
-            try{const r=await fetch('/api/debug',{signal:controller.signal});const d=await r.json();
+            if(document.hidden||current)return;
+            const controller=typeof AbortController==='function'?new AbortController():null;
+            const read={controller,stale:false};
+            const obsolete=()=>current!==read||read.stale||document.hidden;
+            current=read;
+            read.timeout=setTimeout(()=>cancelRead(read),DEBUG_TIMEOUT_MS);
+            try{
+                const response=await fetch('/api/debug',controller?{signal:controller.signal}:{});
+                if(obsolete())return;
+                const data=await response.json();
+                if(!obsolete())renderDiagnostics(data);
+            }catch(e){}
+            finally{
+                if(current===read){
+                    clearTimeout(read.timeout);
+                    current=null;
+                }
+            }
+        }
+
+        function renderDiagnostics(d){
             I18n.text(document.getElementById('http-code'), d.last_http_code ?? '--', false);I18n.text(document.getElementById('fail-count'), d.failure_count ?? 0, false);
             I18n.text(document.getElementById('ever-received'), d.ever_received ? 'Yes' : 'No');
             const age=d.data_age_ms;I18n.text(document.getElementById('data-age'), !Number.isFinite(age)||age<0 ? 'Never' : (age/1000).toFixed(1)+'s', !Number.isFinite(age)||age<0);
@@ -150,12 +177,21 @@
             updateBtn('btn-middle', d.btn_middle_raw);
             updateBtn('btn-right', d.btn_right_raw);
             I18n.text(document.getElementById('user-mode'), d.user_mode || '--', false);
-            }catch(e){}
-            finally{clearTimeout(timeout);refreshing=false;}
         }
 
         refresh(); setInterval(refresh, 1500);
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+        document.addEventListener('visibilitychange',()=>{
+            if(document.hidden){
+                if(current)current.stale=true;
+                return;
+            }
+            // Allow one extra read per timeout window. Regular polls stay on schedule.
+            if(resumeCoolingDown)return;
+            resumeCoolingDown=true;
+            setTimeout(()=>{resumeCoolingDown=false;},DEBUG_TIMEOUT_MS);
+            if(current)cancelRead(current);
+            refresh();
+        });
 
         function toggleTheme(){
             const d=document.documentElement;
