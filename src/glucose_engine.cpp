@@ -303,12 +303,13 @@ static void check_alerts() {
     const AlarmStyle style = cfg.alarm_style >= 0 && cfg.alarm_style < ALARM_STYLE_COUNT
         ? (AlarmStyle)cfg.alarm_style : ALARM_STYLE_STEADY;
     const uint16_t hz = cfg.alarm_hz >= 200 && cfg.alarm_hz <= 8000 ? cfg.alarm_hz : ALARM_DEFAULT_HZ;
-    // Warnings and no-data alarms can start with unchanged pixels. Urgent
-    // alarms already force a transfer on the first flash edge.
+    // Starting a warning or no-data alarm and snoozing between pulses can
+    // leave pixels unchanged. Urgent onset already forces the first flash.
     static AlarmKind previous_alarm = ALARM_NONE;
     const AlarmKind alarm = select_alarm();
     buzzer_set_alarm(alarm, hz, style);
-    if (alarm != previous_alarm && (alarm == ALARM_WARNING || alarm == ALARM_TECHNICAL)) {
+    if (alarm != previous_alarm && (alarm == ALARM_WARNING || alarm == ALARM_TECHNICAL ||
+                                    (alarm == ALARM_NONE && alert_snoozed))) {
         display_show(/*force=*/true);
     }
     previous_alarm = alarm;

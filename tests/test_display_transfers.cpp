@@ -70,6 +70,55 @@ static void test_panel_reset() {
     assert(buzzer_active_alarm() == ALARM_TECHNICAL);
 }
 
+static void test_night_snooze() {
+    cfg.night_mode_enabled = true;
+    cfg.night_start_hour = 10; // Fixture clock is noon.
+    cfg.night_end_hour = 14;
+    cfg.night_brightness = 1;
+    cfg.alert_enabled = true;
+    cfg.alert_high = 250;
+    cfg.alert_low = 70;
+    cfg.alert_snooze_min = 1;
+    reading.glucose = 254;
+    for (int i = 0; i < 8; ++i) frame(50);
+    assert(buzzer_active_alarm() == ALARM_WARNING);
+    frame(600); // Start a fresh periodic interval.
+    const auto panel = FastLED;
+    assert(panel.brightness == 1);
+    frame(500);
+    for (auto& pixel : FastLED.last) pixel = {};
+    assert(memcmp(panel.last, FastLED.last, sizeof(panel.last)) != 0);
+    engine_snooze_alerts();
+    assert(FastLED.shows == panel.shows); // Wait for composition.
+    frame(50);
+    assert(buzzer_active_alarm() == ALARM_NONE);
+    assert(FastLED.shows == panel.shows + 1 && FastLED.brightness == 1);
+    assert(memcmp(panel.last, FastLED.last, sizeof(panel.last)) == 0);
+    // Another silent reset after snooze must still recover at the old deadline.
+    for (auto& pixel : FastLED.last) pixel = {};
+    frame(50);
+    assert(FastLED.shows == panel.shows + 2);
+    assert(memcmp(panel.last, FastLED.last, sizeof(panel.last)) == 0);
+    frame(50);
+    assert(FastLED.shows == panel.shows + 2);
+
+    // At zero brightness only an urgent pulse should light the panel.
+    cfg.night_brightness = 0;
+    reading.glucose = 57;
+    frame(60000); // Snooze expires.
+    assert(buzzer_active_alarm() == ALARM_URGENT && FastLED.brightness == 0);
+    alarm_output_on = true;
+    frame(1);
+    assert(FastLED.brightness == 200);
+    engine_snooze_alerts();
+    alarm_output_on = false;
+    frame(1);
+    assert(FastLED.brightness == 0);
+    cfg.night_mode_enabled = false;
+    frame(50);
+    assert(FastLED.brightness == 40);
+}
+
 static void test_lost_flash(int losses) {
     cfg.glucose_only_when_low = true;
     cfg.alert_enabled = true;
@@ -159,6 +208,10 @@ int main(int argc, char** argv) {
     frame(600);
     if (!strcmp(mode, "panel-reset")) {
         test_panel_reset();
+        return 0;
+    }
+    if (!strcmp(mode, "night-snooze")) {
+        test_night_snooze();
         return 0;
     }
     if (!strcmp(mode, "lost-flash")) {

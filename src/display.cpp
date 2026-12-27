@@ -108,13 +108,13 @@ void display_begin_frame() {
     frame_forced = false;
 }
 
-static void commit_frame(bool force);
+static void commit_frame(bool direct);
 
 void display_end_frame() {
     composing_frame = false;
     if (frame_pending) {
         frame_pending = false;
-        commit_frame(frame_forced);
+        commit_frame(/*direct=*/false);
     }
 }
 
@@ -130,10 +130,10 @@ void display_show(bool force) {
         frame_forced |= force;
         return;
     }
-    commit_frame(true);
+    commit_frame(/*direct=*/true);
 }
 
-static void update_leds(bool force) {
+static void update_leds(bool direct) {
     static uint8_t last_brightness = 0;
     static uint32_t last_refresh_ms = 0;
     // Count attempts for the current change. Zero means periodic refresh only.
@@ -150,12 +150,15 @@ static void update_leds(bool force) {
     // just before a scheduled render, even at the same brightness.
     const uint32_t elapsed = uint32_t(millis() - last_refresh_ms);
     const bool periodic = elapsed >= refresh_ms;
-    const bool refresh = force || attempts == 1 || periodic;
+    const bool refresh = direct || attempts == 1 || periodic;
     const bool retry = attempts >= 2 && (frame_has_glucose || elapsed >= retry_gap_ms);
+    // An unchanged forced frame (e.g. snooze) is an extra opportunity to
+    // restore a blank panel. Keep the next periodic refresh on schedule.
+    const bool send = refresh || retry || frame_forced;
     bool changed = output_brightness != last_brightness;
     // Pairing can redraw every loop. At the same brightness an already corrected
     // image is unchanged by applying the floor again.
-    if (!refresh && !retry && !changed && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
+    if (!send && !changed && memcmp(leds, output_leds, sizeof(leds)) == 0) return;
 
     const uint8_t minimum = output_brightness == 0 ? 0 :
         (256u + output_brightness) / (output_brightness + 1u);
@@ -179,7 +182,7 @@ static void update_leds(bool force) {
             changed = true;
         }
     }
-    if (!refresh && !retry && !changed) return;
+    if (!send && !changed) return;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreTakeRecursive(display_hw_mutex, portMAX_DELAY);
 #endif
@@ -197,8 +200,8 @@ static void update_leds(bool force) {
 #endif
 }
 
-static void commit_frame(bool force) {
-    update_leds(force);
+static void commit_frame(bool direct) {
+    update_leds(direct);
     // Viewers need the raw frame even when its corrected LED output was identical.
     static_assert(MATRIX_WIDTH == 32 && MATRIX_HEIGHT == 8, "Update DisplayFrame dimensions");
     const uint32_t now = static_cast<uint32_t>(millis());
