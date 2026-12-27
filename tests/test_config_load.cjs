@@ -116,11 +116,29 @@ function typeCity(w, get) {
     get('weather_city').dispatchEvent(new w.Event('input'));
 }
 
+function hideBriefly(w) {
+    let hidden = true;
+    Object.defineProperty(w.document, 'hidden', { get: () => hidden });
+    w.document.dispatchEvent(new w.Event('visibilitychange'));
+    w.setTimeout(() => {
+        hidden = false;
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+    }, 400);
+}
+
+const submit = (w, get) => get('config-form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+const stopSound = (w, get) => get('alarm-stop-btn').click();
+const pausePreview = (w, get) => get('ambient-preview-pause').click();
+const slowOpening = { delay: 300, bodyDelay: 350 };
+
 if (process.argv[2]) {
     test('opening read replay at 50 ms per GET', async () => {
         for (const steps of [[brokenBody], [stall], [bodyStall], [brokenBody, brokenBody],
             [stall, stall], [bodyStall, bodyStall], [{ delay: 12000 }], [{ bodyDelay: 11950 }]]) {
             console.log(JSON.stringify({ steps, ...await replay(steps) }));
+        }
+        for (const at of [20, 120, 500]) {
+            console.log(JSON.stringify({ hiddenAt: at, ...await replay([slowOpening], { at, act: hideBriefly }) }));
         }
         for (const at of [120, 13000, 17000]) {
             const result = await replay([{ bodyDelay: 44950 }], { at, act: typeCity });
@@ -217,7 +235,60 @@ if (process.argv[2]) {
         }
     });
 
-    test('stop before dispatch and after headers on edits, button actions, submit or hiding', async () => {
+    test('hiding or a non-edit action keeps an untouched first GET but vetoes recovery', async () => {
+        for (const act of [hideBriefly, pausePreview, stopSound, submit]) {
+            const writes = act === stopSound ? [['POST', '/api/test/sound/stop']] : [];
+            for (const at of [20, 120, 500]) {
+                const r = await replay([slowOpening], { at, act });
+                assert.deepEqual(r.reads, [0]);
+                assert.deepEqual(r.writes, writes);
+                assert.equal(r.aborted, 0);
+                assert.equal(r.loaded, 650);
+                assert.equal(r.brightness, '151');
+                assert.equal(r.ssid, 'Saved');
+            }
+            for (const [steps, at, reads] of [
+                [[{ ...slowOpening, bodyError: true }], 20, [0]],
+                [[drop], 60, [0]],
+                [[bodyStall], 500, [0]],
+                [[drop, { bodyDelay: 750, ignoreAbort: true }], 275, [0, 200]]
+            ]) {
+                const r = await replay(steps, { at, act });
+                assert.deepEqual(r.reads, reads);
+                assert.deepEqual(r.writes, writes);
+                assert.equal(r.loaded, null);
+            }
+        }
+        for (const edit of [typeCity, (w, get) => { get('weather_city').value = 'Typed'; }]) {
+            const r = await replay([{ ...slowOpening, ignoreAbort: true }], { act(w, get) {
+                hideBriefly(w);
+                w.setTimeout(() => edit(w, get), 450);
+            } });
+            assert.equal(r.city, 'Typed');
+            assert.equal(r.loaded, null);
+        }
+    });
+
+    test('save cannot write defaults before population or after failure, and a failed save is never retried', async () => {
+        for (const steps of [[slowOpening], [drop, drop], [{ invalid: true }], [{ data: {} }]]) {
+            const r = await replay(steps, { at: 400, act: submit });
+            assert.deepEqual(r.writes, []);
+        }
+        const edited = await replay([{ ...slowOpening, ignoreAbort: true }], { act(w, get) {
+            typeCity(w, get);
+            w.setTimeout(() => submit(w, get), 1000);
+        } });
+        assert.equal(edited.city, 'Typed');
+        assert.deepEqual(edited.writes, []);
+        assert.equal(edited.toast, 'Failed to load config');
+        for (const steps of [[], [drop]]) {
+            const r = await replay(steps, { at: 400, act: submit });
+            assert.deepEqual(r.writes, [['POST', '/api/config']]);
+            assert.equal(r.toast, 'Network error');
+        }
+    });
+
+    test('stop before dispatch and after headers on edits, reset or pagehide', async () => {
         assert.deepEqual((await replay([drop], { hidden: true })).reads, [0]);
         const interrupted = await replay([drop, { bodyDelay: 500 }], {
             at: 275, act: (w, get) => get('weather_city').dispatchEvent(new w.Event('change'))
@@ -237,12 +308,9 @@ if (process.argv[2]) {
                 [(w, get) => { get('data_source').value = '1'; }],
                 [(w, get) => get('auto_brightness').dispatchEvent(new w.Event('change'))],
                 [(w, get) => get('brightness-increase').click(), { brightness: '41' }],
-                [(w, get) => get('alarm-stop-btn').click(), { writes: [['POST', '/api/test/sound/stop']] }],
-                [(w, get) => get('config-form').dispatchEvent(new w.Event('submit', { cancelable: true })),
-                    { writes: [['POST', '/api/config']], toast: 'Network error' }],
+                [(w, get) => get('wifi-join-btn').click()],
                 [w => w.dispatchEvent(new w.Event('pagehide'))],
-                [(w, get) => get('config-form').reset()],
-                [w => { Object.defineProperty(w.document, 'hidden', { value: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); }]
+                [(w, get) => get('config-form').reset()]
             ]) {
                 const r = await replay(steps, { at, act });
                 assert.deepEqual(r.reads, reads);

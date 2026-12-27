@@ -161,8 +161,8 @@
                                 <div id="wifi-ca-state" class="wifi-ca-state"><span data-i18n="No certificate uploaded — the clock will trust whatever the network presents, the same thing your phone does when you tap “Trust”.">No certificate uploaded &mdash; the clock will trust whatever the network presents, the same thing your phone does when you tap &ldquo;Trust&rdquo;.</span></div>
                                 <textarea id="wifi_ca_pem" rows="4" placeholder="-----BEGIN CERTIFICATE-----" spellcheck="false" data-i18n-placeholder="-----BEGIN CERTIFICATE-----"></textarea>
                                 <div class="btn-group" style="margin-top:8px">
-                                    <button type="button" class="btn btn-outline btn-sm" onclick="uploadCa()"><span data-i18n="Upload certificate">Upload certificate</span></button>
-                                    <button type="button" class="btn btn-outline btn-sm" onclick="deleteCa()"><span data-i18n="Remove">Remove</span></button>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="uploadCa()" data-config-edit><span data-i18n="Upload certificate">Upload certificate</span></button>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="deleteCa()" data-config-edit><span data-i18n="Remove">Remove</span></button>
                                 </div>
                                 <div class="hint"><span data-i18n="Optional. With a certificate loaded, the clock checks the network&#x27;s identity before sending your password.">Optional. With a certificate loaded, the clock checks the network's identity before sending your password.</span></div>
                             </div>
@@ -170,7 +170,7 @@
                     </div>
 
                     <div class="btn-group" style="margin-top:18px">
-                        <button type="button" class="btn btn-primary" id="wifi-join-btn" onclick="joinNetwork()"><span data-i18n="Join this network">Join this network</span></button>
+                        <button type="button" class="btn btn-primary" id="wifi-join-btn" data-config-edit onclick="joinNetwork()"><span data-i18n="Join this network">Join this network</span></button>
                     </div>
                     <div class="hint"><span data-i18n="The clock tries the network first and only saves the details once the join succeeds.">The clock tries the network first and only saves the details once the join succeeds.</span></div>
 
@@ -199,8 +199,8 @@
                     <input class="brightness-slider" type="range" id="brightness" min="1" max="255" step="1" value="40" aria-valuetext="15.7 percent" aria-describedby="brightness-help brightness-mode-hint">
                     <div class="brightness-scale" aria-hidden="true"><span>0.4% · <span data-i18n="Minimum">Minimum</span></span><span>100%</span></div>
                     <div class="brightness-fine-controls" role="group" aria-label="Fine brightness adjustment" data-i18n-aria-label="Fine brightness adjustment">
-                        <button type="button" class="btn btn-outline" id="brightness-decrease" aria-label="Decrease brightness one step" data-i18n-aria-label="Decrease brightness one step">− <span data-i18n="Dimmer">Dimmer</span></button>
-                        <button type="button" class="btn btn-outline" id="brightness-increase" aria-label="Increase brightness one step" data-i18n-aria-label="Increase brightness one step">+ <span data-i18n="Brighter">Brighter</span></button>
+                        <button type="button" class="btn btn-outline" id="brightness-decrease" data-config-edit aria-label="Decrease brightness one step" data-i18n-aria-label="Decrease brightness one step">− <span data-i18n="Dimmer">Dimmer</span></button>
+                        <button type="button" class="btn btn-outline" id="brightness-increase" data-config-edit aria-label="Increase brightness one step" data-i18n-aria-label="Increase brightness one step">+ <span data-i18n="Brighter">Brighter</span></button>
                     </div>
                     <div class="hint" id="brightness-help"><span data-i18n="Use Dimmer and Brighter for small adjustments. Minimum is not an off setting; if numbers are hard to see, increase brightness.">Use Dimmer and Brighter for small adjustments. Minimum is not an off setting; if numbers are hard to see, increase brightness.</span></div>
                     <div class="hint" id="brightness-mode-hint"><span data-i18n="Manual brightness.">Manual brightness.</span></div>
@@ -976,7 +976,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                     <p class="card-intro" style="margin:-8px 0 16px; ">
                         <span data-i18n="Erase all settings and restore factory defaults. The device will restart and show SETUP.">Erase all settings and restore factory defaults. The device will restart and show SETUP.</span>
                     </p>
-                    <button type="button" class="btn btn-danger" id="factory-reset-btn"><span data-i18n="Factory Reset">Factory Reset</span></button>
+                    <button type="button" class="btn btn-danger" id="factory-reset-btn" data-config-edit><span data-i18n="Factory Reset">Factory Reset</span></button>
                 </div>
             </div>
 
@@ -1504,12 +1504,18 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         async function fetchConfig(opening) {
             const start = performance.now();
             const form = document.getElementById('config-form');
-            const startedVisible = !document.hidden;
-            const recoverable = opening && startedVisible && typeof AbortController === 'function';
-            let controller, cancelled = false;
+            const recoverable = opening && !document.hidden && typeof AbortController === 'function';
+            let controller, cancelled = false, retrying = false, retryBlocked = false;
             function cancel(event) {
-                if (event.type === 'click' && !event.target.closest('button')) return;
+                const button = event.type === 'click' && event.target.closest('button');
+                if (event.type === 'click' && !button) return;
                 if (event.type === 'visibilitychange' && !document.hidden) return;
+
+                // Hiding or using a preview must not strand an untouched form at
+                // its defaults. A submit before population is also a no-op.
+                retryBlocked = true;
+                if (!retrying && (event.type === 'visibilitychange' || event.type === 'submit' ||
+                    (button && !button.hasAttribute('data-config-edit')))) return;
                 cancelled = true;
                 controller?.abort();
             }
@@ -1520,7 +1526,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 document[method]('visibilitychange', cancel, true);
                 window[method]('pagehide', cancel, true);
             }
-            const untouched = () => !cancelled && (!startedVisible || !document.hidden) && configFormUntouched(form);
+            const untouched = () => !cancelled && configFormUntouched(form);
+            const canRetry = () => recoverable && !retryBlocked && !document.hidden;
 
             let readingBody = false;
             async function read(signal) {
@@ -1563,22 +1570,23 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                     // can fail later, but malformed JSON and HTTP errors are final.
                     const dropped = error instanceof TypeError && (readingBody || performance.now() - start <= 1000);
                     const timedOut = controller?.signal.aborted && (error.name === 'AbortError' || error instanceof TypeError);
-                    if (!recoverable || cancelled || (!dropped && !timedOut)) throw error;
+                    if (!canRetry() || (!dropped && !timedOut)) throw error;
                     await new Promise(resolve => setTimeout(resolve, 150));
-                    if (!untouched()) throw error;
+                    if (!canRetry() || !untouched()) throw error;
+                    retrying = true;
                     c = await attempt(true);
                     if (!Number.isFinite(c?.brightness) || !Number.isFinite(c?.poll_interval)) {
                         throw new Error('Invalid config');
                     }
                 }
-                if (opening && !untouched()) throw new Error('Stale config');
+                if (opening && (!untouched() || (retrying && !canRetry()))) throw new Error('Stale config');
                 return c;
             } finally {
                 if (opening) listen('removeEventListener');
             }
         }
 
-        let configLoading = false;
+        let configLoading = false, configLoaded = false;
         async function loadConfig(opening = false) {
             if (configLoading) return;
             configLoading = true;
@@ -1722,6 +1730,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
                 // Apply toggle card collapse state after values are loaded
                 setupToggleCards();
+                configLoaded = Number.isFinite(c.brightness) && Number.isFinite(c.poll_interval);
             } catch (e) {
                 if (!document.getElementById('toast').classList.contains('show')) {
                     showToast('Failed to load config', 'error');
@@ -1733,6 +1742,11 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
         document.getElementById('config-form').addEventListener('submit', async function(e) {
             e.preventDefault();
+            // Save serializes the whole form, including fields the user never edited.
+            if (!configLoaded) {
+                showToast(configLoading ? 'Loading…' : 'Failed to load config', 'error');
+                return;
+            }
             const poll = parseInt(document.getElementById('poll_interval').value);
             if (poll < 15) { showToast('Poll interval must be >= 15s', 'error'); return; }
             const alertMode = parseInt(document.getElementById('alert_mode').value);
