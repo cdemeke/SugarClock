@@ -9,6 +9,28 @@ final class LocalSettingsStoreTests:XCTestCase {
         ["key":"dexcom_password","type":"secret","max_length":100]]
     private var settings:[String:Any] {["brightness":40,"use_mmol":true,"thresh_low":77,"dexcom_password_configured":true]}
 
+    func testClockIDValidationUsesUTF8ByteLimits() {
+        let ascii=String(repeating:"A",count:128)
+        let multibyte=String(repeating:"é",count:64)
+        for id in ["A",ascii,multibyte] {
+            XCTAssertNoThrow(try LocalSettingsCodec.validateID(id))
+        }
+        for id in ["",ascii+"A",multibyte+"A"] {
+            XCTAssertThrowsError(try LocalSettingsCodec.validateID(id)) {error in
+                guard case LocalSettingsStoreError.invalidData=error else {return XCTFail("Wrong error")}
+            }
+        }
+    }
+
+    func testClockIDValidationAllowsUnicodeAlphanumericsAndSpecificPunctuation() {
+        XCTAssertNoThrow(try LocalSettingsCodec.validateID("Clock-1_東京.é:٣"))
+        for id in ["clock/1","clock 1","clock+1","clock🕐","clock–1"] {
+            XCTAssertThrowsError(try LocalSettingsCodec.validateID(id),id) {error in
+                guard case LocalSettingsStoreError.invalidData=error else {return XCTFail("Wrong error")}
+            }
+        }
+    }
+
     func testRelaunchRestoresExactTextUnitsBaselineAndPendingSecret() throws {
         let store=MemoryLocalSettingsStore()
         var draft=SettingsDraft(settings:settings,fields:fields)

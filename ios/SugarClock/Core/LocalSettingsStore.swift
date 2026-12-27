@@ -92,9 +92,11 @@ public enum LocalSettingsStoreError:LocalizedError {
 enum LocalSettingsCodec {
     static let maximumBytes=128*1024
     static let maximumJSONBytes=32*1024
+    private static let allowedIDCharacters=CharacterSet.alphanumerics.union(CharacterSet(charactersIn:"-_.:"))
     struct Envelope:Codable {let version:Int;let snapshot:LocalSettingsSnapshot}
     static func validateID(_ id:String) throws {
-        guard !id.isEmpty,id.utf8.count<=128,id.unicodeScalars.allSatisfy({CharacterSet.alphanumerics.union(CharacterSet(charactersIn:"-_.:")).contains($0)}) else {throw LocalSettingsStoreError.invalidData}
+        guard !id.isEmpty,id.utf8.count<=128,
+              id.unicodeScalars.allSatisfy({allowedIDCharacters.contains($0)}) else {throw LocalSettingsStoreError.invalidData}
     }
     static func encode(_ snapshot:LocalSettingsSnapshot) throws ->Data {
         let safe=try snapshot.normalized()
