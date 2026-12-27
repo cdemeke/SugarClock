@@ -5,7 +5,11 @@ private actor StatusHTTP: LocalHTTP {
     private(set) var paths: [String] = []
     private(set) var timeouts: [TimeInterval] = []
     private var losses: Set<Int> = []
-    func drop(_ indices: Set<Int>) { losses = indices }
+    private var lossDelay: Duration = .zero
+    func drop(_ indices: Set<Int>, after delay: Duration = .zero) {
+        losses = indices
+        lossDelay = delay
+    }
 
     let replies: [Data]
     let error: URLError.Code?
@@ -36,7 +40,10 @@ private actor StatusHTTP: LocalHTTP {
         timeouts.append(request.timeoutInterval)
         if let error { throw URLError(error) }
         if index == slowAt { try? await Task.sleep(nanoseconds: 2_000_000_000) } // Even a late success must be discarded.
-        if losses.contains(index) { throw URLError(.networkConnectionLost) }
+        if losses.contains(index) {
+            if lossDelay > .zero { try await Task.sleep(for: lossDelay) }
+            throw URLError(.networkConnectionLost)
+        }
         return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), index == partialAt ? 206 : 200)
     }
 }
@@ -64,10 +71,10 @@ private actor StatusHTTP: LocalHTTP {
     private let hello = #"{"firmware_version":"0.3.6","hardware":"test","device_name":"Desk","glucose":90}"#
     private let config = #"{"brightness":42,"configuration_saved":true}"#
 
-    private func savedModel(_ http: StatusHTTP) -> ClockModel {
+    private func savedModel(_ http: StatusHTTP, retryDelay: UInt64 = 2_000_000_000) -> ClockModel {
         let model = ClockModel(enableBluetooth: false, loadSaved: false,
                                preferences: UserDefaults(suiteName: "Reconnect." + UUID().uuidString)!,
-                               localNetwork: LocalClockNetwork(http: http, probeHTTP: http, hosts: { [] }))
+                               retryDelay: retryDelay, localNetwork: LocalClockNetwork(http: http, probeHTTP: http, hosts: { [] }))
         let clock = SavedClock(id: "ABCDEF123456", peripheral: UUID(), nickname: "Desk", host: "192.0.2.1")
         model.clocks = [clock]
         model.selected = clock
@@ -95,6 +102,32 @@ private actor StatusHTTP: LocalHTTP {
         }
         let calls = await http.paths
         XCTAssertEqual(calls, route + route)
+    }
+
+    func testCoordinatorBackoffDoesNotRenewOpeningRetry() async throws {
+        let body = try fixture
+        // Two dropped statuses on the first attempt. The next loss after
+        // backoff must go straight to another greeting, even on a new client.
+        let http = StatusHTTP([debug, hello, debug, config, "", config, "",
+                               debug, hello, debug, config, "",
+                               debug, hello, debug, config, body,
+                               debug, hello, debug, "", config, body],
+                              greetings: [1, 8, 13, 18])
+        await http.drop([4, 6, 11, 20])
+        let model = savedModel(http, retryDelay: 1_000_000)
+        defer { model.suspend() }
+        let route = ["/api/debug", "/api/status", "/api/debug", "/api/config", "/api/status"]
+        await model.connect(model.clocks[0].peripheral)
+        XCTAssertTrue(model.canSend)
+        let first = await http.paths
+        XCTAssertEqual(first, route + ["/api/config", "/api/status"] + route + route)
+
+        // A new connection gets a fresh budget.
+        model.stopReconnecting()
+        await model.connect(model.clocks[0].peripheral)
+        XCTAssertTrue(model.canSend)
+        let all = await http.paths
+        XCTAssertEqual(all, first + Array(route.prefix(4)) + ["/api/config", "/api/status"])
     }
 
     func testOpeningLossRestartsWithFreshSettingsAndSchema() async throws {
@@ -136,6 +169,19 @@ private actor StatusHTTP: LocalHTTP {
             } catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
             let count = await http.paths.count
             XCTAssertEqual(count, replies.count)
+        }
+    }
+
+    func testLateOpeningLossReturnsToCoordinatorWithoutRetry() async throws {
+        for lost in [0, 1] {
+            let http = StatusHTTP([config, ""])
+            await http.drop([lost], after: .milliseconds(550))
+            do {
+                _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Published after loss") }
+                XCTFail("Accepted late loss")
+            } catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
+            let paths = await http.paths
+            XCTAssertEqual(paths, Array(["/api/config", "/api/status"].prefix(lost + 1)))
         }
     }
 

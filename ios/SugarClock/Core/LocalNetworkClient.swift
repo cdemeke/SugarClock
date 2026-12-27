@@ -310,13 +310,13 @@ public enum LocalClockSchema {
     // The greeting has already pinned the host. Keep config private until the
     // very next read verifies it (in-band MAC, or debug on legacy firmware).
     // Derive both outputs from this response, never a previous lastConfig.
-    func reconnect(firmware: String, onSettings: (SettingsRead) throws -> Void) async throws
+    func reconnect(firmware: String, allowRetry: Bool = true, onSettings: (SettingsRead) throws -> Void) async throws
         -> (status: [String: Any], fields: [[String: Any]]) {
         let start = ContinuousClock.now
         do {
             return try await readOpening(.first, firmware: firmware, onSettings: onSettings)
         } catch is OpeningLoss {
-            guard start.duration(to: .now) < .milliseconds(500) else { throw ClockError.disconnected }
+            guard allowRetry, start.duration(to: .now) < .milliseconds(500) else { throw ClockError.disconnected }
             // A lost status leaves config unverified. Discard both and spend
             // the one retry on a fresh pair, still pinned to the same greeting.
             return try await readOpening(.retry, firmware: firmware, onSettings: onSettings)

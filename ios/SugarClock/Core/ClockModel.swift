@@ -468,7 +468,9 @@ private struct EstablishedRoute:@unchecked Sendable {
                         self.connectionState=self.transport.isPoweredOn || self.localNetwork==nil ? "Waiting for clock…":"Waiting for clock on Wi-Fi…"
                         try await Task.sleep(nanoseconds:SessionPolicy.retryDelay(afterFailures:failures,base:self.retryDelay))
                     }
-                    try await self.establish(id)
+                    // Only the first attempt can retry a dropped opening read.
+                    // Backoff creates fresh clients, but must not renew that budget.
+                    try await self.establish(id,allowOpeningRetry:failures==0)
                     self.connectionState="Connected";self.sessionReady=true
                     self.message=self.unconfirmedChange ? "Reconnected. Review the saved settings before retrying your change." : ""
                     self.preferLocalNetwork()
@@ -563,9 +565,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         launchConnection(id)
         await reconnectTask?.value
     }
-    private func establish(_ id:UUID) async throws {
+    private func establish(_ id:UUID,allowOpeningRetry:Bool=false) async throws {
         if let (local,greeting)=try await connectToKnownLocalHost(id) {
-            try await adopt(local,greeting:greeting,peripheral:id,link:.localNetwork(local.host))
+            try await adopt(local,greeting:greeting,peripheral:id,link:.localNetwork(local.host),allowOpeningRetry:allowOpeningRetry)
             return
         }
         // A clock added over Wi-Fi has no Bluetooth identity to connect to.
@@ -576,13 +578,13 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let localNetwork,hasLocalIdentity else {
             guard bluetoothPossible else {throw ClockError.timeout}
             let route=try await connectBluetooth(id)
-            try await adopt(route.client,greeting:route.greeting,peripheral:id,link:route.link)
+            try await adopt(route.client,greeting:route.greeting,peripheral:id,link:route.link,allowOpeningRetry:allowOpeningRetry)
             return
         }
         guard bluetoothPossible else {
             connectionState="Looking for your clock on Wi-Fi…"
             guard let (local,greeting)=try await searchLocalNetwork(id,network:localNetwork) else {throw ClockError.timeout}
-            try await adopt(local,greeting:greeting,peripheral:id,link:.localNetwork(local.host))
+            try await adopt(local,greeting:greeting,peripheral:id,link:.localNetwork(local.host),allowOpeningRetry:allowOpeningRetry)
             return
         }
         // A pending Bluetooth connection can wait up to a minute for a clock that
@@ -629,7 +631,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         try Task.checkCancellation()
         if route.link.host != nil {transport.close()}
-        try await adopt(route.client,greeting:route.greeting,peripheral:id,link:route.link)
+        try await adopt(route.client,greeting:route.greeting,peripheral:id,link:route.link,allowOpeningRetry:allowOpeningRetry)
     }
     private func connectBluetooth(_ id:UUID) async throws -> EstablishedRoute {
         connectionState="Connecting over Bluetooth…"
@@ -696,7 +698,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let match=found.first(where:{$0.identity==expected}) else {return nil}
         return await network.connect(host:match.host,expecting:expected)
     }
-    private func adopt(_ next:ClockRequesting,greeting:[String:Any],peripheral id:UUID,link:ClockLink) async throws {
+    private func adopt(_ next:ClockRequesting,greeting:[String:Any],peripheral id:UUID,link:ClockLink,allowOpeningRetry:Bool) async throws {
         guard let identity=greeting["device_id"] as? String,
               let caps=greeting["capabilities"] as? [String],caps.contains("settings.patch") else {
             throw ClockError.unavailable("This clock needs companion-compatible firmware.")
@@ -717,7 +719,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         connectionState="Loading settings…"
         if reconnecting,pendingSave==nil,clocks.count==1,clocks.first?.peripheral==id,
            let wifi=next as? LocalNetworkClockClient,let firmware=greeting["firmware"] as? String {
-            try await reconnectWiFi(wifi,clock:identity,firmware:firmware)
+            try await reconnectWiFi(wifi,clock:identity,firmware:firmware,allowOpeningRetry:allowOpeningRetry)
         } else {
             try await refreshSettings()
             // Preserve timestamped status on a reconnect within the same BLE boot.
@@ -840,9 +842,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         fields=loaded;schemaIdentity=identity
         if let identity {cache.store(loaded,identity:identity)}
     }
-    private func reconnectWiFi(_ wifi:LocalNetworkClockClient,clock:String,firmware:String) async throws {
+    private func reconnectWiFi(_ wifi:LocalNetworkClockClient,clock:String,firmware:String,allowOpeningRetry:Bool) async throws {
         refreshingSettings=true;defer {refreshingSettings=false}
-        let read=try await wifi.reconnect(firmware:firmware) { settings in
+        let read=try await wifi.reconnect(firmware:firmware,allowRetry:allowOpeningRetry) { settings in
             guard client === wifi,selected?.id==clock else {throw ClockError.disconnected}
             applySettings(settings.values,saved:settings.saved,reported:settings.durabilityReported)
         }
