@@ -31,7 +31,7 @@ async def trial(binary, status, delay, loss, failures):
             assert method == "GET" and path in data
             paths.append(path)
             await asyncio.sleep(delay / 1000)
-            if dropped < failures and path == "/api/" + loss and "/api/config" in paths:
+            if dropped < failures and path == "/api/" + loss and (loss == "debug" or "/api/config" in paths):
                 dropped += 1
                 return  # Close before sending headers.
             body = json.dumps(data[path]).encode()
@@ -46,7 +46,8 @@ async def trial(binary, status, delay, loss, failures):
 
     async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        proc = await asyncio.create_subprocess_exec(binary, str(port), stdout=asyncio.subprocess.PIPE)
+        flags = ["--hello"] if hello else []
+        proc = await asyncio.create_subprocess_exec(binary, str(port), *flags, stdout=asyncio.subprocess.PIPE)
         try:
             output, _ = await asyncio.wait_for(proc.communicate(), 30)
         finally:
@@ -73,7 +74,7 @@ async def main(revisions):
             sources = sorted((root / "ios/SugarClock/Core").glob("*.swift"))
             subprocess.run(["swiftc", "-whole-module-optimization", *sources, DRIVER, "-o", binary], check=True)
             for delay in (10, 30, 100, 300):
-                for loss in ("healthy", "config", "status"):
+                for loss in (("healthy", "debug") if hello else ("healthy", "config", "status")):
                     for failures in ([0] if loss == "healthy" else ([1, 2, 3, 4] if delay == 30 else [3])):
                         runs = (trial(binary, status, delay, loss, failures) for _ in range(3))
                         times, counts = zip(*await asyncio.gather(*runs))
@@ -82,6 +83,9 @@ async def main(revisions):
 
 
 if __name__ == "__main__":
+    hello = sys.argv[1:2] == ["--hello"]
+    if hello:
+        del sys.argv[1]
     if len(sys.argv) < 2:
         sys.exit("Supply one or more revisions or fixture directories")
     asyncio.run(main(sys.argv[1:]))

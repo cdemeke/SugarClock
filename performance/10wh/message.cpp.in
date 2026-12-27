@@ -1,0 +1,81 @@
+// Measure visibility of each 5-pixel glyph on the 32-pixel display.
+#include <algorithm>
+#include <random>
+#include <vector>
+
+static void runMessages(int length, int period, bool replacement, bool busy) {
+    std::mt19937 random(29);
+    std::vector<int> first, full;
+    int completed = 0;
+    const int lap = 100 * (6 * length + MATRIX_WIDTH);
+    for (int i = 0; i < 3000; ++i) {
+        cfg = {};
+        cfg.glucose_enabled = cfg.time_display_enabled = cfg.auto_cycle_enabled = true;
+        cfg.auto_cycle_sec = 10;
+        cfg.stale_timeout_min = 20;
+        cfg.poll_interval_sec = period;
+        cfg.thresh_low = 80;
+        cfg.thresh_urgent_low = 65;
+        cfg.thresh_high = 180;
+        cfg.thresh_urgent_high = 250;
+        cfg.brightness = 40;
+        reading = {};
+        reading.glucose = 110;
+        reading.force_mode = -1;
+        reading.valid = connected = ever_received = true;
+        now_ms += 10000;
+        last_cycle_ms = last_render_ms = last_seen_glucose = 0;
+        engine_init();
+        tick(5000);
+        settle();
+        if (replacement) {
+            memset(reading.message, 'X', length);
+            settle();
+        }
+        // Pair uptime, next frame and missed frames between revisions.
+        now_ms += lap - now_ms % lap + random() % lap;
+        const int untilFrame = random() % 50;
+        std::mt19937 frames(129 + i);
+        for (int j = 0; j < length; ++j) reading.message[j] = 'A' + j % 26;
+        int next = 0, opening = -1;
+        for (int elapsed = untilFrame, step = 50; elapsed < 3 * lap + 2000;) {
+            textX = -1000;
+            tick(step);
+            if (engine_get_state() == STATE_MESSAGE_DISPLAY &&
+                (brightness * frame_level + 127) / 255 > 0) {
+                if (opening < 0 && textX >= 0 && textX + 29 <= MATRIX_WIDTH) opening = elapsed;
+                while (next < length) {
+                    const int x = textX + next * 6;
+                    if (x < 0 || x + 5 > MATRIX_WIDTH) break;
+                    ++next;
+                }
+                if (next == length) {
+                    full.push_back(elapsed);
+                    completed += elapsed < period * 1000;
+                    break;
+                }
+            }
+            step = busy && frames() % 10 == 0 ? 100 : 50;
+            elapsed += step;
+        }
+        assert(next == length && opening >= 0);
+        first.push_back(opening);
+    }
+    printf("len=%d period=%d replace=%d busy=%d completed=%d/%zu", length,period,
+           replacement,busy,completed,first.size());
+    for (auto* v : {&first, &full}) {
+        std::sort(v->begin(), v->end());
+        printf(" %s p50/p95=%d/%d", v == &first ? "first" : "full",
+               v->at(v->size()/2), v->at(v->size()*95/100));
+    }
+    puts("");
+}
+
+int main() {
+    runMessages(5, 15, false, false);
+    runMessages(20, 15, false, false);
+    runMessages(42, 30, false, false);
+    runMessages(42, 30, true, false);
+    runMessages(80, 60, false, true);
+    runMessages(127, 60, true, true);
+}

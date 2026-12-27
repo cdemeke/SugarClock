@@ -16,7 +16,7 @@ def git(*args):
 
 def prepare(root):
     for rev, files in [("411036ea", ["include", "src/wifi_manager.cpp"]),
-                       ("27fb75d7", ["tests/wifi_stubs", "tests/test_wifi_reconnect.cpp"])]:
+                       ("17c59213", ["tests/wifi_stubs", "tests/test_wifi_reconnect.cpp"])]:
         subprocess.run(["tar", "-xf", "-"], cwd=root, check=True,
                        input=git("archive", rev, *files))
 
@@ -61,7 +61,7 @@ bool improv_is_active(){return false;}
 
 def combine(root):
     # Keep release recovery policy, #153's immediate retry and #221's extra looks.
-    for rev, name in [("27fb75d7", "changes"), ("72a761a9", "base")]:
+    for rev, name in [("17c59213", "changes"), ("72a761a9", "base")]:
         (root / name).write_bytes(git("show", rev + ":src/wifi_manager.cpp"))
     merge = subprocess.run(["git", "merge-file", "-p", "--diff3", "changes", "base",
                             "src/wifi_manager.cpp"], cwd=root, capture_output=True, text=True)

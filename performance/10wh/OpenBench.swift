@@ -22,7 +22,8 @@ private struct LoopbackClock: LocalHTTP {
         defer { prefs.removePersistentDomain(forName: suite) }
         let model = ClockModel(enableBluetooth: false, loadSaved: false,
                                preferences: prefs, localNetwork: network)
-        let id = UUID()
+        let id = CommandLine.arguments.contains("--hello")
+            ? LocalClockIdentity.peripheralID(for: "ABCDEF123456")! : UUID()
         model.clocks = [SavedClock(id: "ABCDEF123456", peripheral: id, nickname: "Desk", host: "192.0.2.1")]
         let start = DispatchTime.now().uptimeNanoseconds
         await model.connect(id)

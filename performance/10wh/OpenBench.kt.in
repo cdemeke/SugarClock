@@ -11,6 +11,7 @@ import org.junit.Test
 
 // Run on the host JVM. HttpURLConnection can retry before it throws to the client.
 class OpenBench {
+    private val greeting = System.getenv("SUGARCLOCK_BENCH_HELLO") == "1"
     private val replies = mapOf(
         "/api/debug" to """{"hello":1,"mac":"56:34:12:EF:CD:AB","hardware":"ulanzi-tc001-esp32-4mb","firmware_version":"0.3.6","device_name":"Desk"}""",
         "/api/config" to """{"brightness":77,"wifi_ssid":"Desk","configuration_saved":true}""",
@@ -21,7 +22,7 @@ class OpenBench {
         for (ms in listOf(10L, 30L, 100L, 300L)) {
             val cases = buildList {
                 add("healthy" to 0)
-                for (loss in listOf("config", "status")) {
+                for (loss in if (greeting) listOf("debug") else listOf("config", "status")) {
                     for (n in if (ms == 30L) 1..3 else 2..2) add(loss to n)
                 }
             }
@@ -55,7 +56,7 @@ class OpenBench {
                     total.incrementAndGet()
                     Thread.sleep(ms)
                     if (path == "/api/config") gotConfig = true
-                    if (gotConfig && path == "/api/$loss" && lost.get() < failures) {
+                    if ((gotConfig || greeting) && path == "/api/$loss" && lost.get() < failures) {
                         lost.incrementAndGet()
                         return@use
                     }
@@ -76,7 +77,9 @@ class OpenBench {
                     return transport.send(request.copy(url = "http://127.0.0.1:${server.localPort}${url.path}"))
                 }
             }
-            val desk = SavedClock("ABCDEF123456", "AA:BB:CC:DD:EE:01", "Desk", "192.0.2.1")
+            val id = "ABCDEF123456"
+            val peripheral = if (greeting) LocalClockIdentity.peripheralIdFor(id)!! else "AA:BB:CC:DD:EE:01"
+            val desk = SavedClock(id, peripheral, "Desk", "192.0.2.1")
             val network = LocalClockNetwork(http, http, hosts = { emptyList() })
             val model = ClockCoordinator(StubConnectionTransport(), localNetwork = network, scope = scope)
             model.applyPreviewState { it.copy(clocks = listOf(desk), selected = desk) }

@@ -4,6 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+if [[ "${1:-}" == --hello ]]; then
+    export SUGARCLOCK_BENCH_HELLO=1
+    shift
+fi
 : "${1:?Pass one or more revisions or fixture directories}"
 for revision in "$@"; do
     echo "Testing $revision"
