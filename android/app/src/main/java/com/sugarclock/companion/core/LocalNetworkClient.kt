@@ -1,6 +1,7 @@
 package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,15 +13,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 data class LocalHttpRequest(
     val method: String,
@@ -37,14 +44,39 @@ data class LocalHttpResponse(
 )
 
 interface LocalHTTP {
+    // On config/status GETs, report EOF or socket loss only before a response
+    // code. Setup failures and broken bodies must not look like a lost GET.
     suspend fun send(request: LocalHttpRequest): LocalHttpResponse
 }
 
-class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
+// Classify on the IO dispatcher, before coroutine stack recovery can wrap the cause.
+private class DroppedResponse(cause: IOException) : IOException(cause)
+
+private fun IOException.isDroppedResponse(): Boolean = when (javaClass) {
+    DroppedResponse::class.java -> true
+    IOException::class.java -> cause is EOFException
+    EOFException::class.java, SocketException::class.java -> cause !is IOException
+    else -> false
+}
+
+// A setup error or broken body (including an HTTP error body) is not a lost GET.
+private fun IOException.statusFailure(awaitingStatus: Boolean): Exception = when {
+    this is SocketTimeoutException -> this
+    awaitingStatus && isDroppedResponse() -> DroppedResponse(this)
+    else -> ClockError.Disconnected
+}
+
+class HttpUrlLocalHTTP(
+    private val defaultTimeoutMs: Int = 6_000,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+) : LocalHTTP {
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse =
-        withContext(Dispatchers.IO) {
-            val conn = (URL(request.url).openConnection() as HttpURLConnection)
+        withContext(dispatcher) {
+            var conn: HttpURLConnection? = null
+            var awaitingStatus = false
             try {
+                conn = openConnection(URL(request.url))
                 conn.requestMethod = request.method
                 conn.connectTimeout = request.timeoutMs.coerceAtLeast(500)
                 conn.readTimeout = (request.timeoutMs * 2).coerceAtLeast(1_000)
@@ -62,7 +94,9 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                     conn.setFixedLengthStreamingMode(payload.size)
                     conn.outputStream.use { it.write(payload) }
                 }
+                awaitingStatus = true
                 val code = conn.responseCode
+                awaitingStatus = false
                 val stream = if (code in 200..399) conn.inputStream else conn.errorStream
                 val data = if (stream != null) {
                     stream.use { input ->
@@ -85,8 +119,13 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                     }
                 }
                 LocalHttpResponse(statusCode = code, body = data, headers = respHeaders)
+            } catch (e: IOException) {
+                if (request.method == "GET" &&
+                    ("X-SugarClock-Status" in request.headers || request.url.endsWith("/api/config"))
+                ) throw e.statusFailure(awaitingStatus)
+                throw e
             } finally {
-                conn.disconnect()
+                conn?.disconnect()
             }
         }
 }
@@ -233,6 +272,38 @@ object LocalClockSchema {
     fun colorFromHex(hex: String): Int? {
         if (hex.length != 7 || !hex.startsWith("#")) return null
         return hex.substring(1).toIntOrNull(16)
+    }
+}
+
+// Only the initial pinned config and verifying status share this allowance.
+// A failed recovery spends part of the normal reconnect delay, never another turn.
+internal class ReconnectRetry(private val time: TimeSource) {
+    private var started: TimeMark? = null
+    var elapsedMs: Long = 0L
+        private set
+
+    suspend fun send(http: LocalHTTP, request: LocalHttpRequest): LocalHttpResponse {
+        if (request.method != "GET") return http.send(request)
+        if (started == null) {
+            val sent = time.markNow()
+            try {
+                return http.send(request)
+            } catch (e: IOException) {
+                coroutineContext.ensureActive()
+                if (!e.isDroppedResponse() || sent.elapsedNow().inWholeMilliseconds >= 500) throw e
+                started = time.markNow()
+            }
+        }
+        // The adapter allows 500 ms to connect and 1 s per read. Bound the
+        // verification GET too if config needed the retry.
+        val recovery = checkNotNull(started)
+        return try {
+            withTimeoutOrNull(1_500L - recovery.elapsedNow().inWholeMilliseconds) {
+                http.send(request.copy(timeoutMs = 500))
+            } ?: throw ClockError.Timeout
+        } finally {
+            elapsedMs = recovery.elapsedNow().inWholeMilliseconds
+        }
     }
 }
 
@@ -401,14 +472,19 @@ class LocalNetworkClockClient(
     // The greeting has already pinned the host. Keep config private until the
     // very next read verifies it (in-band MAC, or debug on legacy firmware).
     // Derive both outputs from this response, never a previous lastConfig.
-    internal suspend fun reconnect(firmware: String, onSettings: (SettingsRead) -> Unit): ReconnectRead {
+    internal suspend fun reconnect(
+        firmware: String,
+        retry: ReconnectRetry? = null,
+        onSettings: (SettingsRead) -> Unit,
+    ): ReconnectRead {
         if (expectedIdentity == null || identityRejected) throw ClockError.Disconnected
-        val (code, config) = send("GET", "/api/config", strictJson = true)
+        val (code, config) = send("GET", "/api/config", strictJson = true, retry = retry)
         if (code != 200) throw ClockError.Disconnected
         val fields = LocalClockSchema.fieldsSupportedBy(config)
         if (fields.isEmpty()) throw ClockError.Malformed
-        val current = status(expectedFirmware = firmware) {
+        val current = status(expectedFirmware = firmware, retry = retry) {
             coroutineContext.ensureActive()
+            if (identityRejected) throw ClockError.Disconnected
             onSettings(settings(config))
         }
         coroutineContext.ensureActive()
@@ -434,9 +510,10 @@ class LocalNetworkClockClient(
 
     private suspend fun status(
         expectedFirmware: String? = null,
+        retry: ReconnectRetry? = null,
         verified: suspend () -> Unit = {},
     ): Map<String, Any?> {
-        val (code, clock) = send("GET", "/api/status", companionStatus = true)
+        val (code, clock) = send("GET", "/api/status", companionStatus = true, retry = retry)
         if (code != 200) throw ClockError.Disconnected
         val version = clock["firmware_version"] as? String
         if (expectedFirmware != null && version != null && version != expectedFirmware) throw ClockError.Disconnected
@@ -599,20 +676,20 @@ class LocalNetworkClockClient(
         body: Map<String, Any?>? = null,
         companionStatus: Boolean = false,
         strictJson: Boolean = companionStatus,
+        retry: ReconnectRetry? = null,
     ): Pair<Int, Map<String, Any?>> {
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
         val bodyBytes = body?.let { JsonCodec.encodeSorted(it).toByteArray(Charsets.UTF_8) }
         val response = try {
-            http.send(
-                LocalHttpRequest(
-                    method = method,
-                    url = url,
-                    headers = if (companionStatus) mapOf("X-SugarClock-Status" to "1", "Cache-Control" to "no-cache") else emptyMap(),
-                    body = bodyBytes,
-                    timeoutMs = requestTimeoutMs.toInt(),
-                )
+            val request = LocalHttpRequest(
+                method = method,
+                url = url,
+                headers = if (companionStatus) mapOf("X-SugarClock-Status" to "1", "Cache-Control" to "no-cache") else emptyMap(),
+                body = bodyBytes,
+                timeoutMs = requestTimeoutMs.toInt(),
             )
+            retry?.send(http, request) ?: http.send(request)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClockError) {

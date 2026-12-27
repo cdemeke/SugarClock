@@ -23,6 +23,7 @@ import kotlinx.coroutines.selects.select
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 data class SavedClock(
     val id: String,
@@ -279,6 +280,7 @@ class ClockCoordinator(
     loadSaved: Boolean = true,
     private val retryDelayMs: Long = 2_000L,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val retryTime: TimeSource = TimeSource.Monotonic,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val _state = MutableStateFlow(ClockState())
@@ -772,6 +774,7 @@ class ClockCoordinator(
             )
         }
         reconnectJob = scope.launch {
+            val retry = ReconnectRetry(retryTime)
             var failures = 0
             try {
                 while (isActive) {
@@ -785,9 +788,10 @@ class ClockCoordinator(
                                 "Waiting for clock on Wi-Fi…"
                             }
                             _state.update { it.copy(connectionState = waitingText) }
-                            delay(SessionPolicy.retryDelayMs(afterFailures = failures, baseMs = retryDelayMs))
+                            val backoff = SessionPolicy.retryDelayMs(afterFailures = failures, baseMs = retryDelayMs)
+                            delay(if (failures == 1) backoff - retry.elapsedMs else backoff)
                         }
-                        establish(id)
+                        establish(id, if (failures == 0) retry else null)
                         _state.update {
                             it.copy(
                                 connectionState = "Connected",
@@ -916,9 +920,9 @@ class ClockCoordinator(
         reconnectJob?.join()
     }
 
-    private suspend fun establish(id: String) {
+    private suspend fun establish(id: String, retry: ReconnectRetry? = null) {
         connectToKnownLocalHost(id)?.let { (local, greeting) ->
-            adopt(local, greeting, id, ClockLink.LocalNetwork(local.host))
+            adopt(local, greeting, id, ClockLink.LocalNetwork(local.host), retry)
             return
         }
         val bluetoothPossible = !LocalClockIdentity.isLocalOnly(id) && transport.isPoweredOn
@@ -1084,6 +1088,7 @@ class ClockCoordinator(
         greeting: Map<String, Any?>,
         peripheralId: String,
         link: ClockLink,
+        retry: ReconnectRetry? = null,
     ) {
         val identity = greeting["device_id"] as? String
         val caps = greeting["capabilities"].asStringListOrNull()
@@ -1124,7 +1129,7 @@ class ClockCoordinator(
         if (curBefore.reconnecting && pendingSave == null && curBefore.clocks.singleOrNull()?.peripheral == peripheralId &&
             next is LocalNetworkClockClient && firmware != null
         ) {
-            reconnectWiFi(next, identity, firmware)
+            reconnectWiFi(next, identity, firmware, retry)
         } else {
             refreshSettings()
             if (needsStatus) refreshStatus()
@@ -1287,10 +1292,12 @@ class ClockCoordinator(
         if (identity != null) cache.store(loaded, identity)
     }
 
-    private suspend fun reconnectWiFi(wifi: LocalNetworkClockClient, clock: String, firmware: String) {
+    private suspend fun reconnectWiFi(
+        wifi: LocalNetworkClockClient, clock: String, firmware: String, retry: ReconnectRetry?,
+    ) {
         _state.update { it.copy(refreshingSettings = true) }
         try {
-            val read = wifi.reconnect(firmware) { settings ->
+            val read = wifi.reconnect(firmware, retry) { settings ->
                 if (client !== wifi || _state.value.selected?.id != clock) throw ClockError.Disconnected
                 settingsDurable = settings.saved
                 settingsDurabilityReported = settings.durabilityReported

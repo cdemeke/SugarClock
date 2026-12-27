@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -15,6 +16,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.EOFException
+import java.io.IOException
+import java.net.SocketException
 
 private class StubLocalHTTP(
     private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
@@ -467,6 +471,7 @@ class LocalNetworkAndCoordinatorTests {
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SavedWiFiReconnectTests {
     private val fixture = generateSequence(java.io.File(".").absoluteFile) { it.parentFile }
         .map { java.io.File(it, "protocol/fixtures/companion-status.json") }.first { it.isFile }.readText()
@@ -481,7 +486,186 @@ class SavedWiFiReconnectTests {
         val prefs = MemoryPreferencesStore()
         prefs.putString("clocks.v1", JsonCodec.encodeSortedList(listOf(saved.toMap())))
         return ClockCoordinator(StubConnectionTransport(), LocalClockNetwork(http, http, { emptyList() }),
-            preferences = prefs, scope = backgroundScope)
+            preferences = prefs, scope = backgroundScope, retryTime = testScheduler.timeSource)
+    }
+
+    @Test fun oneLostConfigOrStatusCostsOneGetAndPublishesOnlyVerifiedSettings() = runTest {
+        for (lost in listOf("config", "full")) {
+            val start = testScheduler.currentTime
+            var dropped = false
+            val http = StubLocalHTTP { request ->
+                assertEquals("GET", request.method)
+                assertNull(request.body)
+                delay(30)
+                val body = when (val endpoint = request.endpoint()) {
+                    "debug" -> debug
+                    "status" -> hello
+                    else -> {
+                        if (endpoint == lost && !dropped) {
+                            dropped = true
+                            if (lost == "full") throw EOFException() else throw SocketException()
+                        }
+                        if (endpoint == "full") fixture else """{"brightness":77,"wifi_password":"test-only"}"""
+                    }
+                }
+                LocalHttpResponse(200, body.toByteArray())
+            }
+            val model = model(http)
+            model.connect(saved.peripheral)
+            val state = model.state.value
+            assertTrue(state.canSend)
+            assertEquals(180L, testScheduler.currentTime - start)
+            val pair = if (lost == "config") listOf("config", "config", "full") else listOf("config", "full", "full")
+            assertEquals(listOf("debug", "status", "debug") + pair, http.requests.map { it.endpoint() })
+            assertEquals(mapOf("brightness" to 77, "wifi_password_configured" to true), state.settings)
+            assertEquals(listOf("brightness"), state.fields.map { it["key"] })
+            assertEquals(112, state.status["glucose"])
+            model.suspend()
+        }
+    }
+
+    private fun LocalHttpRequest.endpoint() =
+        if (headers["X-SugarClock-Status"] == "1") "full" else url.substringAfterLast('/')
+
+    @Test fun persistentLossAndStalledRetryKeepTheOriginalBackoff() = runTest {
+        for (stall in listOf(false, true)) {
+            val start = testScheduler.currentTime
+            val attempts = mutableListOf<Long>()
+            val http = StubLocalHTTP { request ->
+                val body = when (request.endpoint()) {
+                    "debug" -> debug
+                    "status" -> hello
+                    else -> {
+                        attempts.add(testScheduler.currentTime - start)
+                        if (stall && attempts.size == 2) {
+                            assertEquals(500, request.timeoutMs)
+                            delay(10_000)
+                        }
+                        throw SocketException()
+                    }
+                }
+                LocalHttpResponse(200, body.toByteArray())
+            }
+            val model = model(http)
+            val job = launch { model.connect(saved.peripheral) }
+            delay(16_000)
+            assertEquals(listOf(0L, 0L, 2_000L, 6_000L, 14_000L), attempts)
+            assertFalse(model.state.value.canSend)
+            model.suspend()
+            job.join()
+        }
+    }
+
+    @Test fun failedVerificationCannotSpendASecondRetryOrPublish() = runTest {
+        for (failure in listOf("drop", "wrong", "version", "malformed", "http", "legacySwap")) {
+            var calls = 0
+            val http = StubLocalHTTP {
+                val body = when (++calls) {
+                    1 -> throw SocketException()
+                    2 -> config
+                    3 -> when (failure) {
+                        "drop" -> throw EOFException()
+                        "wrong" -> fixture.replace(mac, other)
+                        "version" -> fixture.replace("0.3.6", "0.3.7")
+                        "malformed" -> fixture.dropLast(8)
+                        "http" -> return@StubLocalHTTP LocalHttpResponse(503, fixture.toByteArray())
+                        else -> hello
+                    }
+                    else -> debug.replace(mac, other)
+                }
+                LocalHttpResponse(200, body.toByteArray())
+            }
+            val client = LocalNetworkClockClient(saved.host!!, http, saved.id)
+            try {
+                client.reconnect("0.3.6", ReconnectRetry(testScheduler.timeSource)) { fail("Unverified settings") }
+                fail(failure)
+            } catch (error: ClockError) {
+                assertEquals(if (failure == "malformed") ClockError.Malformed else ClockError.Disconnected, error)
+            }
+            assertEquals(if (failure == "legacySwap") 4 else 3, calls)
+        }
+    }
+
+    @Test fun backgroundDuringLossOrRetryNeverPublishes() = runTest {
+        for (stopAt in 1..2) {
+            val waiting = CompletableDeferred<Unit>()
+            var calls = 0
+            val http = StubLocalHTTP { request ->
+                val body = when (request.endpoint()) {
+                    "debug" -> debug
+                    "status" -> hello
+                    "config" -> config
+                    else -> {
+                        if (++calls == stopAt) {
+                            waiting.complete(Unit)
+                            runCatching { kotlinx.coroutines.awaitCancellation() }
+                        }
+                        if (calls == 1) throw EOFException()
+                        fixture
+                    }
+                }
+                LocalHttpResponse(200, body.toByteArray())
+            }
+            val model = model(http)
+            val job = launch { model.connect(saved.peripheral) }
+            waiting.await()
+            model.suspend()
+            job.join()
+            assertEquals(stopAt, calls)
+            assertNull(model.state.value.lastSettingsRefreshMs)
+            assertNull(model.state.value.lastStatusRefreshMs)
+            assertFalse(model.state.value.canSend)
+        }
+    }
+
+    @Test fun slowLossOrdinaryReadsAndWritesNeverRetryInline() = runTest {
+        for (operation in listOf("reconnect", "settings.get", "status.get", "settings.patch")) {
+            val http = StubLocalHTTP { request ->
+                if (request.endpoint() == "debug") return@StubLocalHTTP LocalHttpResponse(200, debug.toByteArray())
+                if (operation == "reconnect") delay(500)
+                throw SocketException()
+            }
+            val client = LocalNetworkClockClient(saved.host!!, http, saved.id)
+            try {
+                when (operation) {
+                    "reconnect" -> client.reconnect("0.3.6", ReconnectRetry(testScheduler.timeSource)) { fail() }
+                    "settings.patch" -> client.save(mapOf("brightness" to 32))
+                    else -> client.request(operation)
+                }
+                fail(operation)
+            } catch (e: ClockError) {
+                assertEquals(ClockError.Disconnected, e)
+            }
+            val methods = if (operation == "settings.patch") listOf("GET", "POST") else listOf("GET")
+            assertEquals(methods, http.requests.map { it.method })
+        }
+    }
+
+    @Test fun httpAdapterRequiresEarlyLossBeforeResponseCode() = runTest {
+        for ((code, error, expected) in listOf(
+            Triple(null, SocketException(), 2), Triple(null, IOException(EOFException()), 2),
+            Triple(null, java.net.ConnectException(), 1), Triple(null, java.net.SocketTimeoutException(), 1),
+            Triple(null, IOException(), 1), Triple(200, EOFException(), 1), Triple(503, SocketException(), 1),
+        )) {
+            var calls = 0
+            val http = HttpUrlLocalHTTP(dispatcher = StandardTestDispatcher(testScheduler), openConnection = { url ->
+                calls++
+                object : java.net.HttpURLConnection(url) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    override fun getResponseCode(): Int = code ?: throw error
+                    override fun getInputStream(): java.io.InputStream = throw error
+                    override fun getErrorStream(): java.io.InputStream = throw error
+                }
+            })
+            val client = LocalNetworkClockClient(saved.host!!, http, saved.id)
+            try {
+                client.reconnect("0.3.6", ReconnectRetry(testScheduler.timeSource)) { fail() }
+                fail()
+            } catch (_: ClockError) {}
+            assertEquals("HTTP $code, $error", expected, calls)
+        }
     }
 
     @Test fun reconnectUsesPostConfigReadingAndRebuildsFieldsOnEverySession() = runTest {
