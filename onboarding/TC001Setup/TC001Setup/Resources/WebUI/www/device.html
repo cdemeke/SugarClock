@@ -139,7 +139,7 @@
         const checkButton=document.getElementById('ota-check-btn');
         const installButton=document.getElementById('ota-install-btn');
         const autoUpdate=document.getElementById('ota-auto');
-        const fastFailureMs=500;
+        const fastFailureMs=500,otaPollMs=15000;
         let otaTimer,otaRead,pendingSince=null,posting=false;
         let scheduleRevision=0,scheduleToSave=null,protectScheduleUntil=0;
 
@@ -152,9 +152,9 @@
                 if(pendingSince===null)pendingSince=now;
                 const elapsed=now-pendingSince;
                 const slot=[500,1000,2000,4000,8000].find(ms=>ms>=elapsed+250);
-                if(elapsed<15000)return Math.max(250,(slot || 15000)-elapsed);
+                if(elapsed<otaPollMs)return Math.max(250,(slot || otaPollMs)-elapsed);
             }
-            return 15000;
+            return otaPollMs;
         }
 
         function stopOtaRead(){
@@ -170,7 +170,7 @@
             const timeout=setTimeout(()=>read.abort(),10000);
             const started=performance.now();
             const revision=scheduleToSave || started<protectScheduleUntil ? null : scheduleRevision;
-            let nextMs=15000,nextRetryUntil=0;
+            let nextMs=otaPollMs,nextRetryUntil=0;
             try{
                 let r;
                 try{
@@ -245,7 +245,7 @@
             let retryUntil=0;
             try{
                 await postOta(path);
-                if(path==='/api/ota/check')retryUntil=performance.now()+15000;
+                if(path==='/api/ota/check')retryUntil=performance.now()+otaPollMs;
                 showToast('Update request queued');
             }catch(e){
                 checkButton.disabled=installButton.disabled=false;
@@ -295,7 +295,19 @@
         document.getElementById('reset-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Factory reset? All settings erased.')))return;try{await fetch('/api/factory-reset',{method:'POST'});showToast('Resetting...');}catch(e){showToast('Failed','error');}});
         load();
         loadOta(performance.now()+fastFailureMs);
-        document.addEventListener('visibilitychange',()=>{if(document.hidden)stopOtaRead();else loadOta();});
+        let hiddenSince=document.hidden ? performance.now() : null;
+        document.addEventListener('visibilitychange',()=>{
+            const now=performance.now();
+            if(document.hidden){
+                hiddenSince=now;
+                stopOtaRead();
+            }else if(hiddenSince!==null){
+                // Only one continuous absence of a full polling interval earns a retry.
+                const retryUntil=now-hiddenSince>=otaPollMs ? now+fastFailureMs : 0;
+                hiddenSince=null;
+                loadOta(retryUntil);
+            }
+        });
 
         function toggleTheme(){
             const d=document.documentElement;

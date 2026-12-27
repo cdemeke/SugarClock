@@ -228,6 +228,57 @@ test('hiding cancels a scheduled recovery and ignores a late failure after resum
     assert.equal(ui.posts.length,0);
 });
 
+test('after a long absence only the first fast loss on return gets a recovery read', async()=>{
+    for (const [rtt,lost,visible] of [[50,0,50],[50,1,350],[300,1,850],[800,1,16600],[50,3,30450]]) {
+        const ui = page(({count,later})=>count===1 ? response(pending) :
+            new Promise((resolve,reject)=>later(()=>{
+                if(count<=lost+1)reject(new TypeError('connection lost'));
+                else resolve(response(done));
+            },rtt)));
+        await settle();
+        ui.hide(true);
+        await ui.advance(60000);
+        ui.hide(false);
+        await ui.advance(visible-1);
+        assert.equal(ui.node('ota-available').textContent,'None');
+        await ui.advance(1);
+        assert.equal(ui.node('ota-available').textContent,'v2');
+        await ui.advance(15000);
+        assert.equal(ui.gets.length,lost+3);
+        assert.equal(ui.gets.at(-1),60000+visible+15000);
+        assert.equal(ui.posts.length,0);
+        assert.equal(ui.peak(),1);
+    }
+});
+
+test('short hides never accumulate retry time or revive a canceled recovery', async()=>{
+    const ui = page(({count})=>{
+        if(count===1)return response(idle);
+        throw new TypeError('offline');
+    });
+    await settle();
+    const expected = [0];
+    let now = 0;
+    for (const [hidden,wait,retried] of [
+        [14999,300,false],[100,300,false],[15000,300,true],
+        [15000,100,false], // Hide again before the scheduled recovery.
+        [100,300,false],[100,300,false],[100,300,false],
+    ]) {
+        ui.hide(true);
+        await ui.advance(hidden);
+        now+=hidden;
+        ui.hide(false);
+        expected.push(now);
+        await ui.advance(wait);
+        if(retried)expected.push(now+250);
+        assert.deepEqual(ui.gets,expected);
+        now+=wait;
+    }
+    await ui.advance(15000);
+    assert.deepEqual(ui.gets,[...expected,expected.at(-1)+15000]);
+    assert.equal(ui.posts.length,0);
+});
+
 test('offline, HTTP errors and hung status reads back off and recover without writes', async()=>{
     const ui = page(({count,signal})=>{
         if (count===1) return response(pending);
