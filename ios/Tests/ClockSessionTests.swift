@@ -904,7 +904,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         }
     }
     func testForegroundHeartbeatDiscardsStaleGraceAndKeepsDeadline() async {
-        for mode in ["stall","failure","refresh","drop","switch","shrink","suspend","new command","cooldown"] {
+        for mode in ["stall","failure","refresh","drop","switch","shrink","suspend","new command","edit","cooldown"] {
             var now=ContinuousClock.now
             let (model,radio,_,id)=fixture(statusNow:{now})
             await model.connect(id)
@@ -932,6 +932,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
                 case "shrink":radio.packetLimit=20
                 case "suspend":model.suspend()
                 case "new command":await model.identifyClock()
+                case "edit":editBrightness(model,"99")
                 default:break
                 }
             }
@@ -942,6 +943,78 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
                 XCTAssertTrue(sent)
             }
             XCTAssertEqual(radio.operations.filter {$0=="status.get"}.count,["refresh","switch"].contains(mode) ? 1:0,mode)
+            model.suspend()
+        }
+    }
+    func testSlowStatusOrWarmReconnectRequiresAFastReadBeforeGrace() async {
+        for drop in [false,true] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
+            await model.connect(id)
+            if drop {
+                radio.close()
+                await settle {radio.attempts==2 && model.canSend}
+            } else {
+                radio.holdReadFor="status.get"
+                let read=Task {await model.checkConnection()}
+                await settle {radio.waiting != nil}
+                now += .seconds(2)
+                radio.holdReadFor=nil
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                await read.value
+            }
+            now += .seconds(20)
+            radio.operations=[]
+            radio.holdReadFor="identify"
+            let identify=Task {await model.identifyClock()}
+            await settle {radio.waiting != nil}
+            let next=await model.foregroundHeartbeat {_ in XCTFail("No fast status on this connection")}
+            XCTAssertEqual(next,.seconds(20))
+            let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+            let sent=await identify.value
+            XCTAssertTrue(sent)
+            XCTAssertEqual(radio.operations,["identify"])
+            now += next
+            _=await model.foregroundHeartbeat()
+            XCTAssertEqual(radio.operations,["identify","status.get"])
+            model.suspend()
+        }
+    }
+    func testUpdateDuringStalledGraceReadWaitsAndSendsOnceEvenAfterDrop() async {
+        for drop in [false,true] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
+            await model.connect(id)
+            now += .seconds(20)
+            radio.operations=[]
+            radio.holdReadFor="identify"
+            let identify=Task {await model.identifyClock()}
+            await settle {radio.waiting != nil}
+            let heartbeat=Task {
+                await model.foregroundHeartbeat {grace in
+                    radio.holdReadFor="status.get"
+                    let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                    _=await identify.value
+                    now += grace
+                }
+            }
+            await settle {model.checkingConnection && radio.waiting != nil}
+            let rejected=await model.identifyClock()
+            XCTAssertFalse(rejected)
+            editBrightness(model,"99")
+            XCTAssertTrue(model.canRequestSettingsUpdate)
+            let send=Task {await model.updateSettings(timeout:2,pollDelay:1_000_000)}
+            await settle {model.settingsUpdatePhase == .waiting}
+            XCTAssertEqual(radio.operations,["identify","status.get"])
+            radio.holdReadFor=nil
+            if drop {radio.close()} else {
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+            }
+            _=await heartbeat.value
+            await send.value
+            XCTAssertEqual(radio.operations.filter {$0=="settings.patch"}.count,1)
+            XCTAssertEqual(model.settings["brightness"] as? Int,99)
+            XCTAssertTrue(model.canSend)
             model.suspend()
         }
     }

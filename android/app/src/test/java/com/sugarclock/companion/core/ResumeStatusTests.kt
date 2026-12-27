@@ -24,6 +24,7 @@ private class ResumeRadio : ClockConnectionTransport {
     override val stateFlow = MutableStateFlow("Bluetooth ready")
     var boot: Long? = 1
     var identity = "clock-a"
+    var withSchema = false
     var failStatus = false
     var age = 95_000
     var hold: String? = null
@@ -46,8 +47,12 @@ private class ResumeRadio : ClockConnectionTransport {
         when (op) {
             "hello" -> reply.putAll(mapOf(
                 "device_id" to identity, "firmware" to "1", "hardware" to "tc001",
-                "boot_id" to boot, "capabilities" to listOf("settings.patch", "identify"),
+                "boot_id" to boot, "capabilities" to listOfNotNull("settings.patch", "identify", "schema".takeIf { withSchema }),
             ))
+            "schema.get" -> {
+                reply["fields"] = listOf(mapOf("key" to "brightness", "type" to "int"))
+                reply["more"] = false
+            }
             "settings.patch" -> reply["saved"] = true
             "settings.get" -> {
                 reply["settings"] = mapOf("brightness" to if ("settings.patch" in operations) 66 else 77)
@@ -199,6 +204,74 @@ class ResumeStatusTests {
         assertTrue(model.state.value.canSend)
         assertEquals(1, radio.operations.count { it == "status.get" })
         model.suspend()
+    }
+
+    @Test
+    fun slowOrReconnectedLinksAndPendingEditsKeepTheRegularTick() = runTest {
+        for (mode in listOf("slow", "reconnect", "edit")) {
+            val radio = ResumeRadio().apply { withSchema = true }
+            val model = coordinator(radio)
+            model.connect("AA:BB:CC:DD:EE:FF")
+            if (mode == "slow") {
+                radio.hold = "status.get"
+                val read = async { model.checkConnection() }
+                delay(2_000)
+                radio.release.complete(Unit)
+                read.await()
+            } else if (mode == "reconnect") {
+                model.stopReconnecting()
+                model.connect("AA:BB:CC:DD:EE:FF")
+            }
+            model.resume()
+            radio.operations.clear()
+            delay(19_950)
+            radio.hold = "identify"
+            radio.release = CompletableDeferred()
+            val command = async { model.identifyClock() }
+            delay(100)
+            radio.release.complete(Unit)
+            assertTrue(command.await())
+            if (mode == "edit") model.updateDraftInt(66, "brightness")
+            delay(19_949)
+            assertEquals(mode, listOf("identify"), radio.operations)
+            delay(2)
+            assertEquals(mode, listOf("identify", "status.get"), radio.operations)
+            model.suspend()
+        }
+    }
+
+    @Test
+    fun updateDuringStalledGraceReadWaitsAndSendsOnceEvenAfterDrop() = runTest {
+        for (drop in listOf(false, true)) {
+            val radio = ResumeRadio().apply { withSchema = true }
+            val model = beforeTick(radio)
+            radio.hold = "identify"
+            val identify = async { model.identifyClock() }
+            delay(100)
+            radio.release.complete(Unit)
+            assertTrue(identify.await())
+            radio.hold = "status.get"
+            radio.release = CompletableDeferred()
+            delay(800)
+            assertTrue(model.state.value.checkingConnection)
+            assertFalse(model.identifyClock())
+            model.updateDraftInt(66, "brightness")
+            assertTrue(model.state.value.canRequestSettingsUpdate)
+            val send = async { model.updateSettings() }
+            delay(2_500)
+            assertEquals(SettingsUpdatePhase.WAITING, model.state.value.settingsUpdatePhase)
+            assertEquals(listOf("identify", "status.get"), radio.operations)
+            radio.hold = null
+            if (drop) {
+                radio.close()
+                radio.release.completeExceptionally(ClockError.Disconnected)
+            } else radio.release.complete(Unit)
+            send.await()
+            assertEquals(1, radio.operations.count { it == "settings.patch" })
+            assertEquals(66, model.state.value.settings["brightness"].asIntOrNull())
+            assertTrue(model.state.value.canSend)
+            model.suspend()
+        }
     }
 
     @Test
