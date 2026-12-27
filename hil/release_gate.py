@@ -234,14 +234,18 @@ def evaluate_stable_soak(
     bad_config_rows = [
         row
         for row in rows
-        if "source" in row
+        if (
+            "source" in row
+            or "glucose_enabled" in row
+            or row.get("config_probe") == "ok"
+        )
         and (
             row.get("source") not in LIVE_DATA_SOURCES
             or row.get("glucose_enabled") is not True
         )
     ]
-    # Require continuous live-provider config coverage across the entire soak
-    # (no failed probes, no non-live source, and max gap <= 10 min between probes).
+    # Require continuous live-provider config coverage across the entire planned soak
+    # (no failed probes, no non-live source, and max gap <= 10 min from start_ts through deadline_ts).
     config_coverage_ok = False
     if (
         rows
@@ -250,15 +254,20 @@ def evaluate_stable_soak(
         and not bad_config_rows
     ):
         max_cfg_gap_s = 600
-        probe_times = [r["at"] for r in valid_config_rows if r.get("at") is not None]
+        probe_times = sorted(
+            r["at"] for r in valid_config_rows if isinstance(r.get("at"), (int, float))
+        )
         first_at = rows[0].get("at")
         last_at = rows[-1].get("at")
+        window_start = min(start_ts, first_at) if isinstance(first_at, (int, float)) else start_ts
+        window_end = max(deadline_ts, last_at) if isinstance(last_at, (int, float)) else deadline_ts
         if (
             probe_times
-            and first_at is not None
-            and last_at is not None
-            and probe_times[0] - first_at <= max_cfg_gap_s
-            and last_at - probe_times[-1] <= max_cfg_gap_s
+            and start_ts > 0
+            and deadline_ts > start_ts
+            and probe_times[0] >= start_ts - 60
+            and (probe_times[0] - window_start) <= max_cfg_gap_s
+            and (window_end - probe_times[-1]) <= max_cfg_gap_s
             and all(
                 b - a <= max_cfg_gap_s for a, b in zip(probe_times, probe_times[1:])
             )

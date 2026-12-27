@@ -210,6 +210,8 @@ class PipelineTests(unittest.TestCase):
         for target in (
             "hil.evidence.RUNS",
             "hil.checks.LOCAL",
+            "hil.flash.BACKUPS",
+            "hil.flash.LOCAL",
             "hil.stress.LOCAL",
             "hil.monitor.LOCAL",
             "hil.release_gate.LOCAL",
@@ -220,6 +222,8 @@ class PipelineTests(unittest.TestCase):
                 if target.endswith("RELEASES")
                 else "runs"
                 if target.endswith("RUNS")
+                else "backups"
+                if target.endswith("BACKUPS")
                 else ""
             )
             sub.mkdir(exist_ok=True)
@@ -484,6 +488,18 @@ class PipelineTests(unittest.TestCase):
             version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=sparse_cfg_run
         )
         self.assertEqual(sparse_card["verdict"], "FAIL")
+
+        # Round 4 P1: Missing trailing config coverage before deadline_ts MUST FAIL even if recorded samples all probed ok!
+        truncated_cfg_run = "20261226T184030Z-bbbb2232"
+        self._write_stable_soak(truncated_cfg_run, candidate_sha256=cand_sha)
+        tpath = self.root / "runs" / truncated_cfg_run / "samples.jsonl"
+        trows = [json.loads(line) for line in tpath.read_text().splitlines()]
+        # Drop the last 25 samples (~750s > 600s before deadline_ts) while keeping remaining probes valid.
+        tpath.write_text("\n".join(json.dumps(r) for r in trows[:-25]) + "\n")
+        truncated_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=truncated_cfg_run
+        )
+        self.assertEqual(truncated_card["verdict"], "FAIL")
 
         # M1: weather_mock() error must NEVER be swallowed AND must still trigger controlled restart!
         w_lab = StressLab(origin, firmware="0.3.13")
@@ -799,3 +815,51 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn("partially written", str(ctx.exception))
             rom.hard_reset.assert_called_once()
             opening.return_value.close.assert_called_once()
+
+        # Round 4 P1: Invalidation marker persists BEFORE write (including on reset error and full recover),
+        # and fails closed if marker persistence raises OSError.
+        marker = self.root / f"{DEV_CLOCK.name}-flashed.json"
+        marker.unlink(missing_ok=True)
+        with (
+            patch("hil.flash.with_loader", side_effect=BenchError("Reset failed after write")),
+            self.assertRaisesRegex(BenchError, "Reset failed"),
+        ):
+            flash.flash_app(
+                DEV_CLOCK,
+                fw_path,
+                slot_name="ota_1",
+                backup_dir=backup_dir,
+                current_firmware="0.3.13",
+                write=True,
+                confirm_mac=DEV_CLOCK.mac,
+            )
+        self.assertTrue(marker.exists())
+        with self.assertRaisesRegex(BenchError, "flashed after the latest backup"):
+            flash.verify_current_app_backup(
+                DEV_CLOCK, backup_dir, firmware="0.3.13", active_slot="ota_1"
+            )
+
+        # Full-image recover(write=True) also invalidates older backups before writing.
+        marker.unlink(missing_ok=True)
+        with patch("hil.flash.with_loader") as loader:
+            flash.recover(DEV_CLOCK, backup_dir, write=True, confirm_mac=DEV_CLOCK.mac)
+            loader.assert_called_once()
+        self.assertTrue(marker.exists())
+
+        # Marker persistence OSError MUST fail closed BEFORE calling with_loader!
+        marker.unlink(missing_ok=True)
+        with (
+            patch("hil.flash.tempfile.NamedTemporaryFile", side_effect=OSError("disk full")),
+            patch("hil.flash.with_loader") as loader,
+            self.assertRaisesRegex(BenchError, "pre-write flash invalidation marker"),
+        ):
+            flash.flash_app(
+                DEV_CLOCK,
+                fw_path,
+                slot_name="ota_1",
+                backup_dir=backup_dir,
+                current_firmware="0.3.13",
+                write=True,
+                confirm_mac=DEV_CLOCK.mac,
+            )
+        loader.assert_not_called()

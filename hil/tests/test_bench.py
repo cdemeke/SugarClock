@@ -44,7 +44,7 @@ class LocalTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for target in ("hil.flash.BACKUPS", "hil.checks.LOCAL"):
+        for target in ("hil.flash.BACKUPS", "hil.flash.LOCAL", "hil.checks.LOCAL"):
             swap = patch(target, self.root)
             swap.start()
             self.addCleanup(swap.stop)

@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -211,7 +212,8 @@ def verify_current_app_backup(device, backup_dir: Path, *, firmware: str, active
             created = datetime.strptime(
                 manifest["created_utc"], "%Y%m%dT%H%M%S.%fZ"
             ).replace(tzinfo=UTC).timestamp()
-            if marker.get("flashed_at", 0) >= created:
+            flashed_at = marker.get("flashed_at")
+            if not isinstance(flashed_at, (int, float)) or flashed_at >= created:
                 raise BenchError(
                     "Clock was flashed after the latest backup (even under the same version). "
                     "Take a fresh post-install backup first (--backup-first or hil backup)."
@@ -370,6 +372,35 @@ def app_sha256_from_backup(backup_image: bytes, slot_name: str) -> str:
     return digest(slot_data[:total_end])
 
 
+def _record_flash_invalidation(device, *, slot: str, sha256: str | None = None) -> None:
+    """Atomically persist a post-flash invalidation marker before any flash write; fail closed on I/O errors."""
+    try:
+        LOCAL.mkdir(parents=True, mode=0o700, exist_ok=True)
+        marker_path = LOCAL / f"{device.name}-flashed.json"
+        payload = json.dumps(
+            {
+                "identity": binding(device),
+                "slot": slot,
+                "sha256": sha256,
+                "flashed_at": time.time(),
+            },
+            indent=2,
+        ) + "\n"
+        with tempfile.NamedTemporaryFile(mode="w", dir=LOCAL, delete=False) as tmp:
+            try:
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.chmod(tmp.name, 0o600)
+                os.replace(tmp.name, marker_path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+    except OSError as error:
+        raise BenchError(
+            f"Unable to persist pre-write flash invalidation marker ({type(error).__name__})"
+        ) from None
+
+
 def flash_app(
     device,
     firmware_path: Path,
@@ -418,30 +449,15 @@ def flash_app(
                 "Live partition table does not match verified backup; refusing to write"
             )
 
+    # Persist invalidation marker BEFORE writing flash (and fail closed on I/O error)
+    # so even an interrupted write or reset failure invalidates older same-version backups.
+    _record_flash_invalidation(device, slot=slot_name, sha256=app_sha)
     with_loader(
         device,
         lambda esp: write_region(esp, offset, app_bytes, name=firmware_path.name),
         writing=True,
         validate=_validate_live_table,
     )
-    # Record post-flash provenance so stale same-version backups cannot be
-    # treated as current binary evidence until a fresh post-install backup is taken.
-    try:
-        LOCAL.mkdir(parents=True, mode=0o700, exist_ok=True)
-        (LOCAL / f"{device.name}-flashed.json").write_text(
-            json.dumps(
-                {
-                    "identity": binding(device),
-                    "slot": slot_name,
-                    "sha256": app_sha,
-                    "flashed_at": time.time(),
-                },
-                indent=2,
-            )
-            + "\n"
-        )
-    except OSError:
-        pass
     print(
         f"App image verified on {slot_name} (0x{offset:x}). Waiting for {device.name} to reboot and reconnect…"
     )
@@ -508,5 +524,6 @@ def recover(device, directory, write=False, confirm_mac=None):
         return
     if confirm_mac != device.mac:
         raise BenchError("Full restore requires --confirm-mac matching the enrolled eFuse MAC")
+    _record_flash_invalidation(device, slot="full_flash", sha256=digest(image))
     with_loader(device, lambda esp: write_image(esp, image), writing=True)
     print("Full image verified on flash. Run doctor after the clock reconnects.")
