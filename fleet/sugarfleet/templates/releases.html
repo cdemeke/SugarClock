@@ -53,7 +53,9 @@ function identifyClock(link,target,device){
  link.textContent=name||shortId;
  if(name&&!link.nextElementSibling)link.after(fleet.element('small',shortId));
 }
-function renderClockResults(targets,deviceByInstall){
+function createClockResults(targets,deviceByInstall){
+ // Reject malformed identities before exposing a partial list or changing controls.
+ if(targets.some(target=>typeof target?.installation_id!=='string'))throw new Error('Unexpected response');
  const wrapper=fleet.element('div',null,'table-wrap');
  // Keep the live status updates concise, even for thousands of rows.
  wrapper.setAttribute('aria-live','off');
@@ -63,21 +65,30 @@ function renderClockResults(targets,deviceByInstall){
  for(const label of ['Clock','Status','Reason'])header.append(fleet.element('th',I18n.message(label)));
  head.append(header);
  const body=fleet.element('tbody');
- for(const target of targets){
+ table.append(head,body);
+ wrapper.append(table);
+ function appendRow(target){
   const row=fleet.element('tr');
   const cell=fleet.element('td');
   const link=fleet.element('a');
   cell.append(link);
   identifyClock(link,target,deviceByInstall.get(target.installation_id));
+  row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));
+  body.append(row);
   if(!choicesReady&&target.device_id!==null&&(target.device_id===undefined||target.friendly_name===undefined)){
    pendingLinks.set(link,target);
   }
-  row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));
-  body.append(row);
  }
- table.append(head,body);
- wrapper.append(table);
- return wrapper;
+ let next=0;
+ function appendBatch(){
+  // Keep small lists synchronous. For large lists, show the first screen early.
+  const batchSize=250;
+  const count=next===0&&targets.length>batchSize ? 50 : batchSize;
+  const end=Math.min(next+count,targets.length);
+  while(next<end)appendRow(targets[next++]);
+  return next===targets.length;
+ }
+ return {wrapper,appendBatch};
 }
 function clockResults(summary,deviceByInstall,updateSummary){
  const detail=fleet.element('details');
@@ -90,7 +101,7 @@ function clockResults(summary,deviceByInstall,updateSummary){
  detail.append(toggle,status,retry);
  // Older servers may ignore include_targets and already supply the full list.
  let full=Array.isArray(summary.targets)&&(summary.targets.length||summary.target_count===0) ? summary : null;
- let loading=false;
+ let loading=false, table=null;
  async function showResults(){
   if(!detail.open||!detail.isConnected||loading)return;
   loading=true;
@@ -109,14 +120,29 @@ function clockResults(summary,deviceByInstall,updateSummary){
    }
    // A closed card keeps its response, but builds no rows until reopened.
    if(!detail.open)return;
-   const table=renderClockResults(full.targets,deviceByInstall);
-   if(full!==summary)updateSummary(full);
+   if(!table)table=createClockResults(full.targets,deviceByInstall);
+   let complete=table.appendBatch();
+   if(!table.wrapper.isConnected){
+    if(full!==summary)updateSummary(full);
+    if(!complete)I18n.text(status,'Loading clocks…');
+    detail.append(table.wrapper);
+   }
+   // Keep one writer across yields. Reopening resumes at the saved cursor.
+   while(!complete){
+    await new Promise(resolve=>setTimeout(resolve,0));
+    if(!detail.isConnected||!detail.open)return;
+    complete=table.appendBatch();
+   }
    status.remove();
    retry.remove();
-   detail.append(table);
    detail.removeEventListener('toggle',showResults);
   }catch(error){
    if(!detail.isConnected)return;
+   if(table){
+    for(const link of table.wrapper.querySelectorAll('a'))pendingLinks.delete(link);
+    table.wrapper.remove();
+    table=null;
+   }
    full=null;
    I18n.text(status,I18n.message('Couldn’t refresh the summary. {0} Use Refresh to try again. Any displayed counts are from the last successful refresh.',[error.message]));
    retry.hidden=false;

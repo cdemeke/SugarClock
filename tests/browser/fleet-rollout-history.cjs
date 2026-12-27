@@ -127,7 +127,9 @@ test('a dropped, incomplete or mismatched response is retryable and never shows 
   pending.reject(new Error('Connection lost'));
   await settle();
   assert.match(detail.querySelector('[role=status]').textContent, /Connection lost/);
-  for (const invalid of [null, summary, {...latest, targets: []}, {...latest, id: 3}]) {
+  const malformed = results(501);
+  malformed.targets[500] = null;
+  for (const invalid of [null, summary, {...latest, targets: []}, {...latest, id: 3}, malformed]) {
     api.detail = invalid;
     detail.querySelector('button').click();
     await settle();
@@ -139,7 +141,7 @@ test('a dropped, incomplete or mismatched response is retryable and never shows 
   await settle();
   assert.equal(window.document.activeElement, detail.querySelector('summary'));
   assert.equal(detail.querySelector('tbody').rows.length, 2);
-  assert.equal(api.calls.length, 7);
+  assert.equal(api.calls.length, 8);
 });
 
 test('refresh discards stale details, older lists and their failures', async t => {
@@ -171,15 +173,127 @@ test('refresh discards stale details, older lists and their failures', async t =
   assert.equal(history.querySelector('tbody').rows.length, 2);
 });
 
+// Control only the page's yields. jsdom still dispatches real disclosure toggles.
+function stepBatches(window) {
+  const queue = [];
+  window.setTimeout = callback => queue.push(callback);
+  return async function step() {
+    assert.equal(queue.length, 1, 'only one batch should be scheduled');
+    queue.shift()();
+    await settle();
+    return queue.length;
+  };
+}
+
 test('legacy full lists avoid a second read even for very large histories', async t => {
   const targets = Array.from({length: 2000}, (_, i) => ({installation_id: String(i), status: 'targeted'}));
   const large = {...summary, targets, target_count: targets.length, outcomes: {targeted: targets.length}};
-  const {api, history, detail} = await boot(t, Array.from({length: 30}, (_, i) => ({...large, id: 30-i})));
+  const {api, history, detail, window} = await boot(t, Array.from({length: 30}, (_, i) => ({...large, id: 30-i})));
+  const step = stepBatches(window);
   assert.equal(history.querySelectorAll('details').length, 30);
   assert.equal(history.querySelector('table'), null);
   await toggle(detail);
+  assert.equal(history.querySelectorAll('tbody tr').length, 50);
+  assert.equal(detail.querySelector('[role=status]').textContent, 'Loading clocks…');
+  for (let i = 0; i < 8; i++) await step();
   assert.equal(history.querySelectorAll('tbody tr').length, 2000);
+  assert.equal(detail.querySelector('[role=status]'), null);
   assert.equal(api.calls.length, 1);
+});
+
+function results(count) {
+  const targets = Array.from({length: count}, (_, i) => ({
+    installation_id: String(i).padStart(8, '0') + '-clock', device_id: i + 1, friendly_name: '<Clock ' + i + '>',
+    status: i % 2 ? 'boot_validated' : 'failed', reason: i % 2 ? null : 'download_failed',
+  }));
+  return {...summary, targets, target_count: count, cohort_count: count,
+    outcomes: {failed: Math.ceil(count / 2), boot_validated: Math.floor(count / 2)}};
+}
+
+test('large results pause and resume in order without overlapping batches or repeat requests', async t => {
+  const {api, detail, window} = await boot(t);
+  const step = stepBatches(window);
+  const pending = Promise.withResolvers();
+  api.detail = pending.promise;
+  await toggle(detail);
+  await toggle(detail);
+  const large = results(5000);
+  pending.resolve(large);
+  await settle();
+  assert.equal(detail.querySelector('table'), null);
+  await toggle(detail);
+  const body = detail.querySelector('tbody');
+  const first = body.firstChild;
+  assert.equal(body.childElementCount, 50);
+  await toggle(detail);
+  assert.equal(await step(), 0);
+  assert.equal(body.childElementCount, 50);
+  await toggle(detail);
+  assert.equal(body.childElementCount, 300);
+  await toggle(detail);
+  await toggle(detail);
+  for (let count = 300; count < 5000; count += 250) {
+    await step();
+    assert.equal(body.childElementCount, Math.min(count + 250, 5000));
+  }
+  assert.equal(detail.querySelector('[role=status]'), null);
+  assert.equal(detail.querySelectorAll('table').length, 1);
+  assert.equal(body.firstChild, first);
+  body.querySelectorAll('tr').forEach((row, i) => {
+    const target = large.targets[i];
+    const link = row.querySelector('a');
+    assert.equal(link.getAttribute('href'), '/admin/devices/' + target.device_id);
+    assert.equal(link.textContent, target.friendly_name);
+    assert.equal(row.querySelector('small').textContent, target.installation_id.slice(0, 8));
+    assert.equal(row.cells[1].textContent, i % 2 ? 'boot validated' : 'failed');
+    assert.equal(row.cells[2].textContent, i % 2 ? '—' : 'download failed');
+  });
+  assert.equal(api.calls.length, 2);
+});
+
+test('a slow picker enriches both sides of a batch boundary and refresh stops the old writer', async t => {
+  const picker = Promise.withResolvers();
+  const {api, detail, window, history} = await boot(t, [summary], picker.promise);
+  const step = stepBatches(window);
+  api.detail = results(501);
+  for (const index of [0, 50]) api.detail.targets[index] = latest.targets[1];
+  await toggle(detail);
+  const body = detail.querySelector('tbody');
+  const legacy = body.querySelector('a');
+  assert.equal(legacy.textContent, 'clock-aa');
+  picker.resolve([desk]);
+  await settle();
+  assert.equal(legacy.textContent, '<Desk>');
+  assert.equal(await step(), 1);
+  assert.equal(body.rows[50].querySelector('a').textContent, '<Desk>');
+  await window.loadRollouts();
+  assert.equal(await step(), 0);
+  assert.equal(body.childElementCount, 300);
+  assert.equal(history.querySelector('table'), null);
+});
+
+test('a late row error clears partial results and retry renders a small list without yielding', async t => {
+  const {api, detail, window} = await boot(t);
+  const step = stepBatches(window);
+  api.detail = results(251);
+  const label = window.fleet.label;
+  window.fleet.label = value => {
+    if (value === 'bad_status') throw Error('Failed to format status');
+    return label(value);
+  };
+  api.detail.targets[250].status = 'bad_status';
+  await toggle(detail);
+  assert.equal(detail.querySelector('tbody').childElementCount, 50);
+  assert.equal(await step(), 0);
+  assert.equal(detail.querySelector('table'), null);
+  assert.match(detail.querySelector('[role=status]').textContent, /Failed to format status/);
+  assert.equal(detail.querySelector('button').hidden, false);
+  api.detail = results(250);
+  detail.querySelector('button').click();
+  await settle();
+  assert.equal(detail.querySelector('tbody').childElementCount, 250);
+  assert.equal(detail.querySelector('[role=status]'), null);
+  assert.equal(api.calls.length, 3);
 });
 
 test('detail does not re-enable a pending action, and a later refresh replaces the open card', async t => {
