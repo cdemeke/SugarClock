@@ -108,6 +108,126 @@ test('slow responses skip slots without parallel reads or restarting the budget'
     assert.equal(ui.peak(),1);
 });
 
+test('one fast connection loss on opening or during an acknowledged check recovers promptly', async()=>{
+    // A 50 ms round trip, sampling an 800 ms check midway through each GET.
+    for (const [lost,visible,reads] of [
+        [1,350,[0,300]], [2,900,[0,0,300,850]], [3,900,[0,0,550,850]], [4,1400,[0,0,550,1050,1350]],
+    ]) {
+        const ui = page(({now,later,count})=>{
+            if(lost!==1 && count===1)return response(idle);
+            return new Promise((resolve,reject)=>later(()=>{
+                if(count===lost)reject(new TypeError('connection lost'));
+                else resolve(response(lost===1 || now+25>=800 ? done : pending));
+            },50));
+        });
+        await settle();
+        if(lost!==1)ui.node('ota-check-btn').click();
+        await ui.advance(visible-1);
+        assert.notEqual(ui.node('ota-available').textContent,'v2');
+        await ui.advance(1);
+        assert.equal(ui.node('ota-available').textContent,'v2');
+        await ui.advance(15000);
+        assert.deepEqual(ui.gets,[...reads,visible+15000]);
+        assert.deepEqual(ui.posts.map(p=>p.url),lost===1 ? [] : ['/api/ota/check']);
+        assert.equal(ui.peak(),1);
+    }
+});
+
+test('persistent loss backs off and a successful pending reply cannot renew a spent retry', async()=>{
+    for (const recoverOnce of [false,true]) {
+        const ui = page(({count})=>{
+            if(count===1)return response(idle);
+            if(count===2 || (recoverOnce && count===4))return response(pending);
+            throw new TypeError('offline');
+        });
+        await settle();
+        ui.node('ota-check-btn').click();
+        await ui.advance(47000);
+        assert.deepEqual(ui.gets,recoverOnce ? [0,0,500,750,1000,16000,31000,46000] :
+            [0,0,500,750,15750,30750,45750]);
+        assert.equal(ui.posts.length,1);
+        assert.equal(ui.peak(),1);
+    }
+});
+
+test('slow failures, aborts, HTTP and broken bodies keep normal backoff', async()=>{
+    for (const [fail,delay] of [
+        [({later})=>new Promise((_,reject)=>later(()=>reject(new TypeError('slow')),500)),500],
+        [({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new TypeError('timeout')))),10000],
+        [()=>({ok:false}),0],
+        [()=>({ok:true,json:async()=>JSON.parse('{')}),0],
+        [()=>({ok:true,json:async()=>{throw new TypeError('truncated stream');}}),0],
+        [()=>response({}),0],
+    ]) {
+        const ui = page(args=>args.count===1 ? response(idle) : args.count===2 ? fail(args) : response(done));
+        await settle();
+        ui.node('ota-check-btn').click();
+        await ui.advance(delay+15000);
+        assert.deepEqual(ui.gets,[0,0,delay+15000]);
+        assert.equal(ui.node('ota-available').textContent,'v2');
+        assert.equal(ui.posts.length,1);
+    }
+});
+
+test('only opening and acknowledged checks qualify, never ordinary polls, installs or failed writes', async()=>{
+    for (const [action,button,expected] of [
+        ['poll',null,[0,15000,30000]],
+        ['pending on open',null,[0,500,15500,30500]],
+        ['install','ota-install-btn',[0,0,15000,30000]],
+        ['failed check','ota-check-btn',[0,0,15000,30000]],
+        ['expired check','ota-check-btn',[0,0,500,1000,2000,4000,8000,15000,30000]],
+    ]) {
+        const ui = page(({count})=>{
+            if(count===1)return response(action==='pending on open' ? pending : idle);
+            if(action==='expired check' && count<=7)return response(pending);
+            throw new TypeError('offline');
+        },async()=>{
+            if(action==='failed check')throw new TypeError('lost acknowledgment');
+            return response({status:'queued'});
+        });
+        await settle();
+        if(button)ui.node(button).click();
+        await ui.advance(31000);
+        assert.deepEqual(ui.gets,expected,action);
+        assert.equal(ui.posts.length,button ? 1 : 0);
+    }
+});
+
+test('the recovery GET respects an edit made during backoff', async()=>{
+    const ui = page(({count})=>{
+        if(count===1)throw new TypeError('offline');
+        return response(done);
+    });
+    await ui.advance(100);
+    const hour = ui.node('ota-hour');
+    hour.value='7';
+    hour.change();
+    await ui.advance(150);
+    assert.deepEqual(ui.gets,[0,250]);
+    assert.equal(ui.node('ota-available').textContent,'v2');
+    assert.equal(hour.value,'7');
+    assert.deepEqual(ui.posts.map(p=>p.url),['/api/ota/settings']);
+});
+
+test('hiding cancels a scheduled recovery and ignores a late failure after resume', async()=>{
+    const old = deferred();
+    const ui = page(({count})=>{
+        if(count===1)throw new TypeError('offline');
+        return count===2 ? old.promise : response(done);
+    });
+    await ui.advance(100);
+    ui.hide(true);
+    await ui.advance(1000);
+    ui.hide(false);
+    ui.hide(true);
+    ui.hide(false);
+    old.reject(new TypeError('late'));
+    await ui.advance(15000);
+    assert.deepEqual(ui.gets,[0,1100,1100,16100]);
+    assert.equal(ui.node('ota-available').textContent,'v2');
+    assert.equal(ui.posts.length,0);
+});
+
 test('offline, HTTP errors and hung status reads back off and recover without writes', async()=>{
     const ui = page(({count,signal})=>{
         if (count===1) return response(pending);

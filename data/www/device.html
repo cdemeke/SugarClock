@@ -139,6 +139,7 @@
         const checkButton=document.getElementById('ota-check-btn');
         const installButton=document.getElementById('ota-install-btn');
         const autoUpdate=document.getElementById('ota-auto');
+        const fastFailureMs=500;
         let otaTimer,otaRead,pendingSince=null,posting=false;
         let scheduleRevision=0,scheduleToSave=null,protectScheduleUntil=0;
 
@@ -162,15 +163,24 @@
             otaRead=null;
         }
 
-        async function loadOta(){
+        async function loadOta(retryUntil=0){
             if(document.hidden || posting || otaRead)return;
             clearTimeout(otaTimer);
             const read=otaRead=new AbortController();
             const timeout=setTimeout(()=>read.abort(),10000);
-            const revision=scheduleToSave || performance.now()<protectScheduleUntil ? null : scheduleRevision;
-            let nextMs=15000;
+            const started=performance.now();
+            const revision=scheduleToSave || started<protectScheduleUntil ? null : scheduleRevision;
+            let nextMs=15000,nextRetryUntil=0;
             try{
-                const r=await fetch('/api/ota/status',{signal:read.signal,cache:'no-store'});
+                let r;
+                try{
+                    r=await fetch('/api/ota/status',{signal:read.signal,cache:'no-store'});
+                }catch(e){
+                    // A fast failure before headers gets one extra GET, with no retry of its own.
+                    const now=performance.now();
+                    if(e?.name==='TypeError' && !read.signal.aborted && now<retryUntil && now-started<fastFailureMs)nextMs=250;
+                    return;
+                }
                 if(!r.ok)return;
                 const o=await r.json();
                 if(read.signal.aborted || document.hidden || typeof o.state!=='string')return;
@@ -194,13 +204,15 @@
                 }
                 checkButton.disabled=installButton.disabled=busy || pending;
                 nextMs=nextOtaDelay(pending,busy,queued);
+                // Only queued reads during an acknowledged check can inherit the unused retry.
+                if(queued && performance.now()+nextMs<retryUntil)nextRetryUntil=retryUntil;
             }catch(e){
-                // A failed read backs off to normal polling. Never retry a POST.
+                // Broken bodies keep the normal backoff.
             }finally{
                 clearTimeout(timeout);
                 if(otaRead===read){
                     otaRead=null;
-                    if(!document.hidden)otaTimer=setTimeout(loadOta,nextMs);
+                    if(!document.hidden)otaTimer=setTimeout(()=>loadOta(nextRetryUntil),nextMs);
                 }
             }
         }
@@ -230,15 +242,17 @@
             posting=true;
             checkButton.disabled=installButton.disabled=true;
             stopOtaRead();
+            let retryUntil=0;
             try{
                 await postOta(path);
+                if(path==='/api/ota/check')retryUntil=performance.now()+15000;
                 showToast('Update request queued');
             }catch(e){
                 checkButton.disabled=installButton.disabled=false;
                 showToast(otaLabel(e.message),'error');
             }finally{
                 posting=false;
-                loadOta();
+                loadOta(retryUntil);
             }
         }
 
@@ -280,7 +294,7 @@
         document.getElementById('restart-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Restart?')))return;try{await fetch('/api/restart',{method:'POST'});showToast('Restarting...');}catch(e){showToast('Failed','error');}});
         document.getElementById('reset-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Factory reset? All settings erased.')))return;try{await fetch('/api/factory-reset',{method:'POST'});showToast('Resetting...');}catch(e){showToast('Failed','error');}});
         load();
-        loadOta();
+        loadOta(performance.now()+fastFailureMs);
         document.addEventListener('visibilitychange',()=>{if(document.hidden)stopOtaRead();else loadOta();});
 
         function toggleTheme(){
