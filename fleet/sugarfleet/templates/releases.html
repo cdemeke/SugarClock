@@ -12,7 +12,7 @@
   <button id="start-deployment"><span data-i18n="Send candidate to selected clocks">Send candidate to selected clocks</span></button><span id="deployment-result" class="form-result" role="status"></span>
 </form></section>
 <div class="heading section-heading"><div><h2><span data-i18n="Deployments">Deployments</span></h2><p class="hint"><span data-i18n="Success means the clock has completed boot validation.">Success means the clock has completed boot validation.</span></p></div><button id="refresh" class="secondary"><span data-i18n="Refresh results">Refresh results</span></button></div>
-<div id="rollouts" role="status"><span data-i18n="Loading deployments…">Loading deployments…</span></div>
+<div id="rollouts" role="status" aria-atomic="false"><span data-i18n="Loading deployments…">Loading deployments…</span></div>
 <details class="card"><summary><span data-i18n="Available signed releases">Available signed releases</span></summary><div class="table-wrap"><table><thead><tr><th><span data-i18n="Version">Version</span></th><th><span data-i18n="Channel">Channel</span></th><th><span data-i18n="Published">Published</span></th><th><span data-i18n="Manifest">Manifest</span></th></tr></thead><tbody id="releases-tbody">{% for release in releases %}<tr><td>{{ release.version }}</td><td>{{ release.channel }}</td><td>{{ release.published_at }}</td><td><a href="{{ release.manifest_url }}" rel="noreferrer"><span data-i18n="Signed manifest">Signed manifest</span></a></td></tr>{% else %}<tr><td colspan="4" class="empty"><span data-i18n="No signed manifests imported. Synchronize GitHub to load releases.">No signed manifests imported. Synchronize GitHub to load releases.</span></td></tr>{% endfor %}</tbody></table></div></details>
 {% endblock %}
 {% block scripts %}<script>
@@ -41,18 +41,179 @@ kind.addEventListener('change',()=>{const stable=kind.value==='stable';document.
 releaseSelect.addEventListener('change',fillCandidates);
 document.querySelector('#candidate-search').addEventListener('input',filterCandidates);
 document.querySelector('#deployment-form').addEventListener('submit',event=>{event.preventDefault();const result=document.querySelector('#deployment-result');fleet.action(event.submitter,result,async()=>{const body={release_id:Number(releaseSelect.value),kind:kind.value};if(body.kind==='candidate'){body.installation_ids=[...candidateList.querySelectorAll('input:checked')].map(input=>input.value);if(!body.installation_ids.length)throw new Error('Select at least one test clock.');}else body.percentage=Number(document.querySelector('#initial-percentage').value);await fleet.request('/admin/api/rollouts?include_targets=0',body);I18n.text(result, 'Deployment created. Clocks receive offers at their next check-in.');await loadRollouts();});});
-function renderRollout(rollout){
- const card=fleet.element('section',null,'card rollout');
- const heading=fleet.element('div',null,'heading');const title=fleet.element('div');title.append(fleet.element('h2',`v${rollout.version||rollout.release_version} · ${fleet.label(rollout.kind)}`),fleet.element('p',I18n.message("Started {0} · {1} targeted / {2} in initial group", [fleet.date(rollout.created_at), rollout.target_count, rollout.cohort_count]),'hint'));heading.append(title,fleet.element('span',rollout.ended_at ? I18n.message('Returned to stable') : rollout.paused ? I18n.message('Paused') : rollout.kind==='stable' ? I18n.message("{0}% rollout", [rollout.percentage]) : I18n.message('Selected clocks'),'pill'));card.append(heading);
- const counts=fleet.element('div',null,'counts');for(const [status,count] of Object.entries(rollout.outcomes||{}))counts.append(fleet.element('span',`${count} ${fleet.label(status)}`));card.append(counts);
- const controls=fleet.element('div',null,'rollout-controls');const output=fleet.element('span',null,'form-result');output.setAttribute('role','status');
- if(rollout.kind==='stable'&&rollout.percentage<100){const label=fleet.element('label');const percent=fleet.element('input');percent.type='number';percent.min=Math.min(100,rollout.percentage+1);percent.max=100;percent.step=1;percent.value=100;label.append(fleet.element('span',I18n.message('Expand to (%)')),percent);const expand=fleet.element('button',I18n.message('Expand rollout'));expand.addEventListener('click',()=>fleet.action(expand,output,async()=>{if(!percent.reportValidity())return;await fleet.request(`/admin/api/rollouts/${rollout.id}?include_targets=0`,{percentage:Number(percent.value)},'PATCH');await loadRollouts();}));controls.append(label,expand);}
- if(!rollout.ended_at&&rollout.outcomes?.failed){const retry=fleet.element('button',I18n.message('Retry failed clocks'),'secondary');retry.addEventListener('click',()=>fleet.action(retry,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}/retry?include_targets=0`,{});await loadRollouts();}));controls.append(retry);}
- if(!rollout.ended_at){const pause=fleet.element('button',I18n.message(rollout.paused ? 'Resume' : 'Pause'),'secondary');pause.addEventListener('click',()=>fleet.action(pause,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}?include_targets=0`,{paused:!rollout.paused},'PATCH');await loadRollouts();}));controls.append(pause);if(rollout.kind==='candidate'){const finish=fleet.element('button',I18n.message('Return test clocks to stable'),'secondary');finish.addEventListener('click',()=>fleet.action(finish,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}/finish-candidate?include_targets=0`,{});await loadRollouts();}));controls.append(finish);}}controls.append(output);card.append(controls);
- if(!rollout.ended_at)card.append(fleet.element('p',I18n.message('Pause stops new installation authorizations. An installation already started may still finish.'),'hint'));
- const detail=fleet.element('details');detail.append(fleet.element('summary',I18n.message('Clock results')));const wrapper=fleet.element('div',null,'table-wrap');const table=fleet.element('table');const head=fleet.element('thead');const header=fleet.element('tr');['Clock','Status','Reason'].forEach(label=>header.append(fleet.element('th',I18n.message(label))));head.append(header);table.append(head);const body=fleet.element('tbody');const deviceByInstall=new Map(devices.map(item=>[item.installation_id,item]));for(const target of rollout.targets||[]){const row=fleet.element('tr');const device=deviceByInstall.get(target.installation_id);const deviceId=target.device_id??device?.id;const cell=fleet.element('td');const link=fleet.element('a',device?.friendly_name || target.installation_id.slice(0,8));if(deviceId)link.href=`/admin/devices/${deviceId}`;cell.append(link);if(device?.friendly_name)cell.append(fleet.element('small',target.installation_id.slice(0,8)));row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));body.append(row);}table.append(body);wrapper.append(table);detail.append(wrapper);card.append(detail);return card;
+function renderClockResults(targets,deviceByInstall){
+ const wrapper=fleet.element('div',null,'table-wrap');
+ // Keep the live status updates concise, even for thousands of rows.
+ wrapper.setAttribute('aria-live','off');
+ const table=fleet.element('table');
+ const head=fleet.element('thead');
+ const header=fleet.element('tr');
+ for(const label of ['Clock','Status','Reason'])header.append(fleet.element('th',I18n.message(label)));
+ head.append(header);
+ const body=fleet.element('tbody');
+ for(const target of targets){
+  const row=fleet.element('tr');
+  const device=deviceByInstall.get(target.installation_id);
+  const deviceId=target.device_id??device?.id;
+  const cell=fleet.element('td');
+  const link=fleet.element('a',device?.friendly_name || target.installation_id.slice(0,8));
+  if(deviceId)link.href=`/admin/devices/${deviceId}`;
+  cell.append(link);
+  if(device?.friendly_name)cell.append(fleet.element('small',target.installation_id.slice(0,8)));
+  row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));
+  body.append(row);
+ }
+ table.append(head,body);
+ wrapper.append(table);
+ return wrapper;
 }
-async function loadRollouts(){const target=document.querySelector('#rollouts');try{const data=await fleet.request('/admin/api/rollouts',undefined,'GET');target.replaceChildren();if(!data.rollouts.length)target.append(fleet.element('p',I18n.message('No deployments yet. Start with a candidate on your own clocks.'),'empty'));data.rollouts.forEach(rollout=>target.append(renderRollout(rollout)));}catch(error){I18n.text(target, error.message, false);}}
+function clockResults(summary,deviceByInstall,updateSummary){
+ const detail=fleet.element('details');
+ const toggle=fleet.element('summary',I18n.message('Clock results'));
+ const status=fleet.element('div');
+ status.setAttribute('role','status');
+ const retry=fleet.element('button',I18n.message('Refresh'),'secondary');
+ retry.hidden=true;
+ retry.addEventListener('click',()=>{toggle.focus();showResults();});
+ detail.append(toggle,status,retry);
+ // Older servers may ignore include_targets and already supply the full list.
+ let full=Array.isArray(summary.targets)&&(summary.targets.length||summary.target_count===0) ? summary : null;
+ let loading=false;
+ async function showResults(){
+  if(!detail.open||!detail.isConnected||loading)return;
+  loading=true;
+  retry.hidden=true;
+  try{
+   if(!full){
+    I18n.text(status,'Loading clocks…');
+    const {rollout}=await fleet.request(`/admin/api/rollouts/${summary.id}`,undefined,'GET');
+    if(!detail.isConnected)return;
+    if(rollout?.id!==summary.id||rollout.kind!==summary.kind||!rollout.outcomes||
+       !Number.isInteger(rollout.cohort_count)||!Number.isInteger(rollout.percentage)||
+       !Array.isArray(rollout.targets)||rollout.targets.length!==rollout.target_count){
+     throw new Error('Unexpected response');
+    }
+    full=rollout;
+   }
+   // A closed card keeps its response, but builds no rows until reopened.
+   if(!detail.open)return;
+   const table=renderClockResults(full.targets,deviceByInstall);
+   if(full!==summary)updateSummary(full);
+   status.remove();
+   retry.remove();
+   detail.append(table);
+   detail.removeEventListener('toggle',showResults);
+  }catch(error){
+   if(!detail.isConnected)return;
+   full=null;
+   I18n.text(status,I18n.message('Couldn’t refresh the summary. {0} Use Refresh to try again. Any displayed counts are from the last successful refresh.',[error.message]));
+   retry.hidden=false;
+  }finally{
+   loading=false;
+  }
+ }
+ detail.addEventListener('toggle',showResults);
+ return detail;
+}
+function renderRollout(rollout,deviceByInstall){
+ const card=fleet.element('section',null,'card rollout');
+ const heading=fleet.element('div',null,'heading');
+ const title=fleet.element('div');
+ const started=fleet.element('p',null,'hint');
+ const pill=fleet.element('span',null,'pill');
+ title.append(fleet.element('h2',`v${rollout.version||rollout.release_version} · ${fleet.label(rollout.kind)}`),started);
+ heading.append(title,pill);
+ const counts=fleet.element('div',null,'counts');
+ const controls=fleet.element('div',null,'rollout-controls');
+ const output=fleet.element('span',null,'form-result');
+ output.setAttribute('role','status');
+ const hint=fleet.element('p',I18n.message('Pause stops new installation authorizations. An installation already started may still finish.'),'hint');
+ const url=`/admin/api/rollouts/${rollout.id}`;
+ function action(label,callback,style='secondary'){
+  const button=fleet.element('button',I18n.message(label),style);
+  button.addEventListener('click',()=>fleet.action(button,output,callback));
+  return button;
+ }
+ let percent,label,expand;
+ if(rollout.kind==='stable'&&rollout.percentage<100){
+  percent=fleet.element('input');
+  percent.type='number';
+  percent.max=100;
+  percent.step=1;
+  percent.value=100;
+  label=fleet.element('label');
+  label.append(fleet.element('span',I18n.message('Expand to (%)')),percent);
+  expand=action('Expand rollout',async()=>{
+   if(!percent.reportValidity())return;
+   await fleet.request(url+'?include_targets=0',{percentage:Number(percent.value)},'PATCH');
+   await loadRollouts();
+  },'');
+  controls.append(label,expand);
+ }
+ const pause=action('Pause',async()=>{
+  await fleet.request(url+'?include_targets=0',{paused:!rollout.paused},'PATCH');
+  await loadRollouts();
+ });
+ controls.append(pause);
+ if(rollout.kind==='candidate'){
+  controls.append(action('Return test clocks to stable',async()=>{
+   await fleet.request(url+'/finish-candidate?include_targets=0',{});
+   await loadRollouts();
+  }));
+ }
+ controls.append(output);
+ card.append(heading,counts,controls,hint);
+ let retry;
+ // Keep the disclosure, typed percentage and in-flight button state intact.
+ function updateSummary(next){
+  rollout=next;
+  I18n.text(started,I18n.message("Started {0} · {1} targeted / {2} in initial group",[fleet.date(rollout.created_at),rollout.target_count,rollout.cohort_count]));
+  I18n.text(pill,rollout.ended_at ? 'Returned to stable' : rollout.paused ? 'Paused' : rollout.kind==='stable' ? I18n.message("{0}% rollout",[rollout.percentage]) : 'Selected clocks');
+  counts.replaceChildren();
+  for(const [status,count] of Object.entries(rollout.outcomes))counts.append(fleet.element('span',`${count} ${fleet.label(status)}`));
+  if(rollout.ended_at){
+   controls.replaceChildren(output);
+   hint.remove();
+   return;
+  }
+  I18n.text(pause,rollout.paused ? 'Resume' : 'Pause');
+  if(rollout.outcomes.failed&&!retry){
+   retry=action('Retry failed clocks',async()=>{
+    await fleet.request(url+'/retry?include_targets=0',{});
+    await loadRollouts();
+   });
+   pause.before(retry);
+  }else if(!rollout.outcomes.failed)retry?.remove();
+  if(percent){
+   if(rollout.percentage<100)percent.min=rollout.percentage+1;
+   else{
+    label.remove();
+    expand.remove();
+   }
+  }
+ }
+ updateSummary(rollout);
+ card.append(clockResults(rollout,deviceByInstall,updateSummary));
+ return card;
+}
+let historyRequest=0;
+async function loadRollouts(){
+ const request=++historyRequest;
+ const target=document.querySelector('#rollouts');
+ try{
+  const data=await fleet.request('/admin/api/rollouts?include_targets=0',undefined,'GET');
+  if(request!==historyRequest)return;
+  if(!Array.isArray(data.rollouts))throw new Error('Unexpected response');
+  target.replaceChildren();
+  if(!data.rollouts.length){
+   target.append(fleet.element('p',I18n.message('No deployments yet. Start with a candidate on your own clocks.'),'empty'));
+   return;
+  }
+  // A later release sync can replace devices before any of these cards open.
+  const deviceByInstall=new Map(devices.map(item=>[item.installation_id,item]));
+  for(const rollout of data.rollouts)target.append(renderRollout(rollout,deviceByInstall));
+ }catch(error){if(request===historyRequest)I18n.text(target,error.message,false);}
+}
 document.querySelector('#refresh').addEventListener('click',loadRollouts);
 document.querySelector('#sync').addEventListener('click',event=>fleet.action(event.currentTarget,document.querySelector('#sync-result'),async()=>{const data=await fleet.request('/admin/api/releases/sync',{});I18n.text(document.querySelector('#sync-result'), I18n.message("Imported {0}; unchanged {1}; errors {2}.", [data.imported, data.unchanged, data.errors.length]));await loadChoices();}));
 async function loadChoices(){const [releaseData,deviceData]=await Promise.all([fleet.request('/admin/api/releases',undefined,'GET'),fleet.request('/admin/api/devices',undefined,'GET')]);releases=releaseData.releases;devices=deviceData.devices;fillReleases();}

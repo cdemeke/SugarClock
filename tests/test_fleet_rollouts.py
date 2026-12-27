@@ -5,7 +5,9 @@ import os
 import tempfile
 import unittest
 import uuid
-from fleet.sugarfleet import create_app
+from unittest.mock import patch
+
+from fleet.sugarfleet import create_app, rollouts
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
 from fleet.sugarfleet.util import now_epoch
@@ -144,6 +146,26 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(empty["total_matching"], 100)
         for actual, expected in zip(empty["rollouts"], full["rollouts"], strict=True):
             self.assertEqual(actual, {**expected, "targets": []})
+
+    def test_rollout_detail_keeps_controls_and_targets_on_one_snapshot(self):
+        self.clock()
+        original = self.create(self.release()).json["rollout"]
+        path = f"/admin/api/rollouts/{original['id']}"
+        serialize = rollouts.serialize
+
+        def change_after_reading_controls(connection, row, **options):
+            with self.app.app_context():
+                writer = get_db()
+                writer.execute("UPDATE rollouts SET paused=1 WHERE id=?", (row["id"],))
+                writer.execute("UPDATE rollout_targets SET status='failed' WHERE rollout_id=?", (row["id"],))
+                writer.commit()
+            return serialize(connection, row, **options)
+
+        with patch.object(rollouts, "serialize", change_after_reading_controls):
+            self.assertEqual(self.client.get(path).json["rollout"], original)
+        latest = self.client.get(path).json["rollout"]
+        self.assertTrue(latest["paused"])
+        self.assertEqual(latest["outcomes"]["failed"], 1)
 
     def test_rollout_list_rejects_invalid_view_options(self):
         for query in ("view_limit=0", "view_limit=101", "view_limit=x", "kind=other", "include_targets=2"):
