@@ -190,26 +190,51 @@
         async function loadCapabilities(){
             const start=performance.now(),wall=Date.now();
             const elapsed=()=>Math.max(performance.now()-start,Date.now()-wall);
-            const retryDeadline=4500;
-            let retry,timeout;
+            const openingDeadline=15000, retryBudget=4500;
+            const interrupted=Symbol();
+
+            async function readConfig(deadline){
+                const controller=new AbortController();
+                let timeout,response;
+                async function read(){
+                    // Older clocks ignore the header and return these fields in full config.
+                    response=await fetch('/api/config',{
+                        headers:{'X-SugarClock-Config':'capabilities-v1'},
+                        cache:'no-store',mode:'same-origin',redirect:'error',signal:controller.signal
+                    });
+                    if(!response.ok)throw new Error('Config unavailable');
+                    if(controller.signal.aborted||elapsed()>=deadline){
+                        controller.abort();
+                        return interrupted;
+                    }
+                    return response.json();
+                }
+                // Abort covers headers and body. Race it so a stuck transport cannot hold the page.
+                const expired=new Promise(resolve=>{
+                    timeout=setTimeout(()=>{resolve(interrupted);controller.abort();},deadline-elapsed());
+                });
+                try{
+                    const config=await Promise.race([read(),expired]);
+                    // Sleep can age a response before the timer gets a turn.
+                    return elapsed()>=deadline ? interrupted : config;
+                }catch(error){
+                    // Fetch reports connection loss as TypeError, including during body delivery.
+                    // Keep the first-second limit for a rejected fetch without headers.
+                    if(error?.name==='TypeError'&&(response||elapsed()<1000))return interrupted;
+                    throw error;
+                }finally{clearTimeout(timeout);}
+            }
+
             try{
-                // Older clocks ignore the header and return the same fields in full config.
-                const getConfig=signal=>fetch('/api/config',{
-                    headers:{'X-SugarClock-Config':'capabilities-v1'},
-                    cache:'no-store',mode:'same-origin',redirect:'error',signal
-                });
-                // Only a prompt fetch rejection qualifies. Leave slow first reads alone.
-                const response=await getConfig().catch(error=>{
+                let config=await readConfig(openingDeadline);
+                if(config===interrupted){
                     const age=elapsed();
-                    if(error?.name!=='TypeError'||age>=1000||document.hidden)throw error;
-                    retry=new AbortController();
-                    timeout=setTimeout(()=>retry.abort(),retryDeadline-age);
-                    return getConfig(retry.signal);
-                });
-                if(!response.ok)throw new Error('Config unavailable');
-                const config=await response.json();
-                // A suspended tab can deliver a late body before its abort timer runs.
-                if(retry&&(retry.signal.aborted||elapsed()>=retryDeadline))return;
+                    if(document.hidden||age>=openingDeadline+retryBudget)return;
+                    // Prompt failures share the original 4.5 s window. A stall gets one short read.
+                    const deadline=(age<1000?0:Math.min(age,openingDeadline))+retryBudget;
+                    config=await readConfig(deadline);
+                    if(config===interrupted||document.hidden)return;
+                }
                 let visible=0;
                 document.querySelectorAll('[data-capability]').forEach(card=>{
                     const enabled=config[card.dataset.capability]===true;
@@ -226,7 +251,6 @@
                     if(latestReading)renderReading();
                 }
             }catch(e){document.getElementById('capability-section').hidden=true;}
-            finally{if(retry)clearTimeout(timeout);}
         }
 
         async function changeDisplay(direction){
