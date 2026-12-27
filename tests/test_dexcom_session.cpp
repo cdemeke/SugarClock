@@ -113,11 +113,13 @@ static void failed_login_keeps_a_working_session() {
         assert(BOOT+(now_ms-http_time_since_last_reading())/1000-http_get_reading().timestamp<=1);
         run_for(HOUR);assert(reading_current());
         for(size_t i=1,last=0;i<requests.size();++i) if(requests[i].step==AUTH) {
-            assert(requests[i].at-requests[last].at>=15*MINUTE);last=i;
+            // Every third reading: no more often, and not slipping to the fourth.
+            const unsigned long wait=requests[i].at-requests[last].at;
+            assert(wait>=12*MINUTE && wait<=17*MINUTE);last=i;
         }
-        assert(count(AUTH)>=3 && count(AUTH)<=4);
+        assert(count(AUTH)>=4 && count(AUTH)<=5);
         // Login works again: the next try gets a new session and uses it.
-        auth_code=login_code=200;null_session=false;requests.clear();run_for(21*MINUTE);
+        auth_code=login_code=200;null_session=false;requests.clear();run_for(17*MINUTE);
         assert(count(LOGIN)==1 && requests.back().session!=old && reading_current());
     }
 }

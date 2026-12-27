@@ -24,7 +24,9 @@
 #define DEXCOM_GLUCOSE_PATH "/Publisher/ReadPublisherLatestGlucoseValues"
 #define DEXCOM_NULL_SESSION "00000000-0000-0000-0000-000000000000"
 #define DEXCOM_SESSION_LIFETIME_MS (3600000UL) // re-auth every hour
-#define DEXCOM_LOGIN_RETRY_MS (900000UL) // after a failed re-auth, while the old session works
+// After a failed re-auth, while the old session works. Readings come every 5 minutes, so
+// this means every third one; 15 minutes would often slip to the fourth.
+#define DEXCOM_LOGIN_RETRY_MS (720000UL)
 
 static GlucoseReading current_reading;
 static int failure_count = 0;
