@@ -655,8 +655,12 @@ static void handle_test_weather_mock(AsyncWebServerRequest* request, uint8_t* da
 
 // POST /api/test/glucose
 static void handle_test_glucose(AsyncWebServerRequest* request) {
-    AppConfig cfg=config_snapshot();
-    if(cfg.data_source!=2 && (!wifi_is_connected() || !config_has_server())) {
+    bool demo;
+    {
+        ConfigGuard guard;
+        demo = config_get().data_source == 2;
+    }
+    if (!demo && (!wifi_is_connected() || !config_has_server())) {
         request->send(400,"application/json","{\"ok\":false,\"error\":\"Configure WiFi and a data source first\"}");return;
     }
     unsigned long generation=http_fetch_generation();
@@ -745,12 +749,19 @@ static void send_sound_started(AsyncWebServerRequest* request, unsigned long dur
 //      &style=steady|chirp|warble|siren|mix   (chirp=1 is short for style=chirp)
 // Pitch and style default to the saved alarm settings.
 static void handle_test_alarm(AsyncWebServerRequest* request) {
-    const AppConfig cfg = config_snapshot();
+    long hz;
+    int saved_style;
+    {
+        ConfigGuard guard;
+        const AppConfig& cfg = config_get();
+        hz = cfg.alarm_hz;
+        saved_style = cfg.alarm_style;
+    }
     AlarmKind kind = request->hasParam("kind") ?
         alarm_kind_from_name(request->getParam("kind")->value().c_str()) : ALARM_NONE;
-    long seconds = 30, hz = cfg.alarm_hz, chirp = 0;
-    AlarmStyle style = cfg.alarm_style >= 0 && cfg.alarm_style < ALARM_STYLE_COUNT
-        ? (AlarmStyle)cfg.alarm_style : ALARM_STYLE_STEADY;
+    long seconds = 30, chirp = 0;
+    AlarmStyle style = saved_style >= 0 && saved_style < ALARM_STYLE_COUNT
+        ? (AlarmStyle)saved_style : ALARM_STYLE_STEADY;
     if (kind == ALARM_NONE) return send_sound_error(request, "kind must be urgent, warning or technical");
     if (!sound_param(request, "seconds", 1, 300, seconds)) return send_sound_error(request, "seconds must be 1-300");
     if (!sound_param(request, "freq", 200, 8000, hz)) return send_sound_error(request, "freq must be 200-8000");
