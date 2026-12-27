@@ -53,6 +53,65 @@ private struct EstablishedRoute:@unchecked Sendable {
     let link:ClockLink
 }
 
+/// One saved-clock recovery can alternate between waiting for a route and
+/// retrying Bluetooth alongside Wi-Fi. Only one of those loops sleeps at a time.
+@MainActor private final class ReconnectBackoff {
+    private let clock:SavedClock?
+    private let base:UInt64
+    private var sleeper:(timer:Task<Void,Error>,bluetoothOnly:Bool)?
+    private var originalDeadline:ContinuousClock.Instant?
+    private var bluetoothFailures=0
+    var isEarlyAttempt:Bool {originalDeadline != nil}
+
+    init(clock:SavedClock?,base:UInt64) {
+        self.clock=clock;self.base=base
+    }
+
+    func wakeForSend(to selected:SavedClock,bluetoothAvailable:Bool) {
+        guard let clock,clock.id==selected.id,clock.peripheral==selected.peripheral,
+              let sleeper,!sleeper.bluetoothOnly || bluetoothAvailable else {return}
+        sleeper.timer.cancel()
+    }
+
+    func waitForBluetooth() async throws {
+        if !isEarlyAttempt {bluetoothFailures=min(bluetoothFailures+1,5)}
+        try await wait(after:bluetoothFailures,bluetoothOnly:true)
+    }
+
+    func foundRoute() {
+        // If an early hello succeeds but loading settings fails, the outer
+        // loop still owes the scheduled retry with its original radio count.
+        if !isEarlyAttempt {bluetoothFailures=0}
+    }
+
+    func wait(after failures:Int,bluetoothOnly:Bool=false) async throws {
+        try Task.checkCancellation()
+        if let originalDeadline {
+            // An early miss spends neither a retry nor another full delay.
+            // This remainder cannot be interrupted by cancelling and resending.
+            try await Task.sleep(until:originalDeadline,clock:.continuous)
+            self.originalDeadline=nil
+            return
+        }
+        let delay=SessionPolicy.retryDelay(afterFailures:failures,base:base)
+        // New-clock setup and firmware monitoring have no Send control.
+        guard clock != nil else {return try await Task.sleep(nanoseconds:delay)}
+        let deadline=ContinuousClock.now.advanced(by:.nanoseconds(delay))
+        let timer=Task {try await Task.sleep(until:deadline,clock:.continuous)}
+        sleeper=(timer,bluetoothOnly)
+        defer {sleeper=nil}
+        let result=await withTaskCancellationHandler {
+            await timer.result
+        } onCancel: {timer.cancel()}
+        // A stopped session or a winning Wi-Fi route also cancels the timer.
+        try Task.checkCancellation()
+        if case .failure(let error)=result {
+            guard error is CancellationError else {throw error}
+            if ContinuousClock.now < deadline {originalDeadline=deadline}
+        }
+    }
+}
+
 @MainActor final class ClockModel: ObservableObject {
     let bluetooth:BluetoothTransport
     @Published var clocks:[SavedClock]=[]
@@ -208,6 +267,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var updateMonitor:Task<Void,Never>?
     private var updateWatchID:UUID?
     private var reconnectTask:Task<Void,Never>?
+    private var reconnectBackoff:ReconnectBackoff?
     private var hostSearch:Task<Void,Never>?
     private var upgradeCheck:Task<Void,Never>?
     private var lastUpgrade:Date?
@@ -340,7 +400,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         let submitted=settingsDraft,requestID=UUID()
         settingsUpdateID=requestID;settingsUpdatePhase = .waiting
         settingsUpdateMessage="Waiting for your clock. You can keep editing."
-        automaticReconnect=true;startReconnect()
+        automaticReconnect=true
+        if canAttemptConnection {reconnectBackoff?.wakeForSend(to:clock,bluetoothAvailable:transport.isPoweredOn)}
+        startReconnect()
         let task=Task { [self] in
             var ownsBusy=false
             let deadline=Task { @MainActor [weak self] in
@@ -451,11 +513,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     private func launchConnection(_ id:UUID) {
         // Saved clocks recover for as long as the app is in the foreground. A new
         // clock must return control if its pairing window closes or it goes away.
-        let addingNewClock = !clocks.contains(where:{$0.peripheral==id})
+        let savedClock=clocks.first(where:{$0.peripheral==id})
         reconnecting=true;busy=true;message="";sessionReady=false
         connectionState="Connecting…"
         reconnectTask=Task {
+            let backoff=ReconnectBackoff(clock:savedClock,base:self.retryDelay)
+            self.reconnectBackoff=backoff
             defer {
+                self.reconnectBackoff=nil
                 self.busy=false;self.reconnecting=false;self.reconnectTask=nil
                 if Task.isCancelled {self.startReconnect()}
             }
@@ -464,11 +529,11 @@ private struct EstablishedRoute:@unchecked Sendable {
                 do {
                     try Task.checkCancellation()
                     guard self.foreground else {throw CancellationError()}
-                    if failures>0 {
+                    if failures>0 || backoff.isEarlyAttempt {
                         self.connectionState=self.transport.isPoweredOn || self.localNetwork==nil ? "Waiting for clock…":"Waiting for clock on Wi-Fi…"
-                        try await Task.sleep(nanoseconds:SessionPolicy.retryDelay(afterFailures:failures,base:self.retryDelay))
+                        try await backoff.wait(after:failures)
                     }
-                    try await self.establish(id)
+                    try await self.establish(id,backoff:backoff)
                     self.connectionState="Connected";self.sessionReady=true
                     self.message=self.unconfirmedChange ? "Reconnected. Review the saved settings before retrying your change." : ""
                     self.preferLocalNetwork()
@@ -489,8 +554,8 @@ private struct EstablishedRoute:@unchecked Sendable {
                         self.message=Self.connectionErrorMessage(error)
                         return
                     }
-                    failures=min(failures+1,5)
-                    if addingNewClock,failures>=SessionPolicy.newClockMaximumAttempts {
+                    if !backoff.isEarlyAttempt {failures=min(failures+1,5)}
+                    if savedClock==nil,failures>=SessionPolicy.newClockMaximumAttempts {
                         self.automaticReconnect=false
                         self.pendingLocalClocks[id]=nil
                         self.connectionState="Couldn’t finish adding clock"
@@ -563,7 +628,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         launchConnection(id)
         await reconnectTask?.value
     }
-    private func establish(_ id:UUID) async throws {
+    private func establish(_ id:UUID,backoff:ReconnectBackoff?=nil) async throws {
         if let (local,greeting)=try await connectToKnownLocalHost(id) {
             try await adopt(local,greeting:greeting,peripheral:id,link:.localNetwork(local.host))
             return
@@ -591,9 +656,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         // found on Wi-Fi afterwards still moves to the better link.
         searchForLocalHost(id,network:localNetwork)
         let interval=localWatchInterval
+        let backoff=backoff ?? ReconnectBackoff(clock:nil,base:retryDelay)
         let route=try await withThrowingTaskGroup(of:EstablishedRoute?.self) {group in
             group.addTask { @MainActor in
-                var failures=0
                 while true {
                     do {return try await self.connectBluetooth(id)} catch {
                         try Task.checkCancellation()
@@ -605,8 +670,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                         // A powered-off radio reports unavailable on its next
                         // attempt; it must still recover when Bluetooth returns.
                         guard Self.canRetryConnection(error) || !self.transport.isPoweredOn else {return nil}
-                        failures=min(failures+1,5)
-                        try await Task.sleep(nanoseconds:SessionPolicy.retryDelay(afterFailures:failures,base:self.retryDelay))
+                        try await backoff.waitForBluetooth()
                     }
                 }
             }
@@ -628,6 +692,7 @@ private struct EstablishedRoute:@unchecked Sendable {
             throw ClockError.timeout
         }
         try Task.checkCancellation()
+        backoff.foundRoute()
         if route.link.host != nil {transport.close()}
         try await adopt(route.client,greeting:route.greeting,peripheral:id,link:route.link)
     }

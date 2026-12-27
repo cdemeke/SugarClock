@@ -11,7 +11,8 @@ import CoreBluetooth
     var availabilityMessage="Bluetooth is off"
     var operationTimeout:TimeInterval=45
     var packetLimit=180
-    var attempts=0
+    var attemptTimes:[ContinuousClock.Instant]=[]
+    var attempts:Int {attemptTimes.count}
     var failures=0
     var connectionError:Error?
     var firmware="1"
@@ -57,7 +58,7 @@ import CoreBluetooth
         } onCancel: {Task { @MainActor in self.close() }}
     }
     func connect(id:UUID) async throws {
-        attempts+=1
+        attemptTimes.append(.now)
         if let connectionError {throw connectionError}
         if holdConnection {try await pauseUntilReleased()}
         if failures>0 {failures-=1;throw ClockError.timeout}
@@ -1337,12 +1338,12 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTFail("Session did not settle")
     }
     private func fixture(server:FakeClockServer,hosts:[String]=["192.168.1.10","192.168.1.81","192.168.1.99"],
-                         clock:SavedClock?=nil,includeNetwork:Bool=true)->(ClockModel,SessionTransport,UserDefaults,UUID) {
+                         clock:SavedClock?=nil,includeNetwork:Bool=true,retryDelay:UInt64=0)->(ClockModel,SessionTransport,UserDefaults,UUID) {
         let radio=SessionTransport(),id=clock?.peripheral ?? UUID()
         radio.identity=clock?.id ?? office
         let defaults=UserDefaults(suiteName:"SugarClockTests."+UUID().uuidString)!
         let network=LocalClockNetwork(http:server,probeHTTP:server,hosts:{hosts},minimumSweepInterval:0)
-        let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:0,
+        let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,preferences:defaults,retryDelay:retryDelay,
                              localSettingsStore:MemoryLocalSettingsStore(),localNetwork:includeNetwork ? network:nil)
         model.localWatchInterval=5_000_000
         let saved=clock ?? SavedClock(id:office,peripheral:id,nickname:"Office")
@@ -1749,6 +1750,116 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             else {await model.retrySelected()}
             XCTAssertEqual(model.activeLink,.localNetwork("192.168.1.81"))
             model.suspend()
+        }
+    }
+    private func dropWithEdit(_ model:ClockModel,_ radio:SessionTransport) async {
+        var draft=model.settingsDraft
+        draft.setText("99",key:"brightness");model.setDraft(draft)
+        radio.failures=1;radio.close()
+        await settle {radio.attempts==2 && model.reconnecting}
+    }
+    func testSendWakesSleepingRetryOnceAndKeepsSubmittedSnapshot() async throws {
+        for dualLink in [false,true] {
+            let (model,radio,_,id)=fixture(server:FakeClockServer(),hosts:[],includeNetwork:dualLink,retryDelay:5_000_000_000)
+            defer {model.suspend()}
+            await model.connect(id)
+            await dropWithEdit(model,radio)
+            radio.holdConnection=true
+            let update=Task {await model.updateSettings(timeout:2,pollDelay:1_000_000)}
+            await settle {radio.waiting != nil}
+            var newer=model.settingsDraft
+            newer.setText("120",key:"brightness");model.setDraft(newer)
+            await model.updateSettings(timeout:0.1)
+            XCTAssertEqual(radio.attempts,3)
+            XCTAssertEqual(model.settingsUpdatePhase,.waiting)
+            radio.holdConnection=false
+            let pending=try XCTUnwrap(radio.waiting);radio.waiting=nil;pending.resume()
+            await update.value
+            XCTAssertEqual(radio.operations.filter {$0=="settings.patch"}.count,1)
+            XCTAssertEqual(model.settings["brightness"] as? Int,99)
+            XCTAssertEqual(model.settingsDraft.text["brightness"],"120")
+        }
+    }
+    func testEarlyMissKeepsOriginalDeadlineAndNextBackoff() async throws {
+        for dropsAfterHello in [false,true] {
+            let (model,radio,_,id)=fixture(server:FakeClockServer(),hosts:[],retryDelay:400_000_000)
+            defer {model.suspend()}
+            await model.connect(id)
+            await dropWithEdit(model,radio)
+            try await Task.sleep(for:.milliseconds(220))
+            if dropsAfterHello {radio.settingsFailuresRemaining=1}
+            else {radio.failures=1}
+            let first=Task {await model.updateSettings(timeout:2,pollDelay:1_000_000)}
+            await settle {radio.attempts==3 && model.connectionSummary=="Searching…"}
+            model.cancelSettingsUpdate();await first.value
+            // Even a new explicit Send cannot wake the remainder a second time.
+            radio.failures=1
+            await model.updateSettings(timeout:2,pollDelay:1_000_000)
+            let times=radio.attemptTimes
+            guard times.count==5 else {return XCTFail("Expected one extra attempt, got \(times.count) total")}
+            XCTAssertLessThan(times[2]-times[1],.milliseconds(380))
+            XCTAssertGreaterThanOrEqual(times[3]-times[1],.milliseconds(400))
+            XCTAssertLessThan(times[3]-times[1],.milliseconds(600))
+            XCTAssertGreaterThanOrEqual(times[4]-times[3],.milliseconds(800))
+            XCTAssertLessThan(times[4]-times[3],.milliseconds(1400))
+            XCTAssertEqual(radio.operations.filter {$0=="settings.patch"}.count,1)
+        }
+    }
+    func testSendLeavesPendingOrPoweredOffBluetoothAloneWhileWiFiRecovers() async {
+        for powered in [false,true] {
+            let server=officeServer();server.offline=true
+            server.mutateClock(at:"192.168.1.81") {
+                $0.config["configuration_saved"]=true
+                $0.config["brightness"]=77 // Same starting value as the Bluetooth clock.
+            }
+            let (model,radio,_,id)=fixture(server:server,retryDelay:5_000_000_000)
+            defer {model.suspend()}
+            await model.connect(id)
+            radio.holdConnection=powered
+            if powered {
+                var draft=model.settingsDraft
+                draft.setText("99",key:"brightness");model.setDraft(draft)
+                radio.close();await settle {radio.waiting != nil}
+            } else {
+                await dropWithEdit(model,radio)
+                radio.isPoweredOn=false
+            }
+            let update=Task {await model.updateSettings(timeout:2,pollDelay:1_000_000)}
+            await settle {model.settingsUpdatePhase == .waiting}
+            try? await Task.sleep(for:.milliseconds(30))
+            XCTAssertEqual(radio.waiting != nil,powered)
+            server.offline=false
+            await update.value
+            XCTAssertEqual(model.activeLink,.localNetwork("192.168.1.81"))
+            XCTAssertEqual(radio.attempts,2)
+            XCTAssertNil(radio.waiting)
+            XCTAssertFalse(radio.operations.contains("settings.patch"))
+            XCTAssertEqual(server.requests.filter {$0=="POST 192.168.1.81/api/config"}.count,1,model.settingsUpdateMessage)
+            XCTAssertEqual(model.pendingChangeCount,0)
+        }
+    }
+    func testCancellingSendDuringEarlyConnectionDoesNotWriteOnLateSuccess() async throws {
+        for background in [false,true] {
+            let (model,radio,_,id)=fixture(server:FakeClockServer(),hosts:[],retryDelay:5_000_000_000)
+            defer {model.suspend()}
+            await model.connect(id)
+            await dropWithEdit(model,radio)
+            radio.holdConnection=true
+            let update=Task {await model.updateSettings(timeout:2,pollDelay:1_000_000)}
+            await settle {radio.waiting != nil}
+            if background {model.suspend()} else {model.cancelSettingsUpdate()}
+            await update.value
+            if background {
+                await settle {!model.reconnecting}
+                XCTAssertNil(radio.waiting)
+                XCTAssertFalse(model.sessionReady)
+            } else {
+                let pending=try XCTUnwrap(radio.waiting);radio.waiting=nil;pending.resume()
+                await settle {model.sessionReady}
+            }
+            XCTAssertEqual(radio.attempts,3)
+            XCTAssertEqual(model.pendingChangeCount,1)
+            XCTAssertFalse(radio.operations.contains("settings.patch"))
         }
     }
     func testTransientBluetoothFailuresStillRecoverWhileWiFiIsUnavailable() async {
