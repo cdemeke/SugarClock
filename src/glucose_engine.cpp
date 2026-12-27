@@ -802,8 +802,9 @@ static void render_state(DisplayState state) {
         case STATE_NOTIFY_DISPLAY: {
             display_clear();
 
-            const char* text = notify_get_text();
-            bool urgent = notify_is_urgent();
+            const auto message = notify_current();
+            const char* text = message.text;
+            const bool urgent = message.urgent;
             uint16_t color = urgent ? display_color(255, 0, 0) : display_color(255, 255, 255);
 
             int len = strlen(text);

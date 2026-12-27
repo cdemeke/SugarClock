@@ -46,7 +46,7 @@ NetCheckResult netcheck_data() { return data_network; }
 const char* netcheck_summary() { return "offline"; }
 bool notify_has_active() { return notification; }
 bool notify_is_urgent() { return true; }
-const char* notify_get_text() { return "message"; }
+NotificationView notify_current() { return {"message", true}; }
 bool time_is_available() { return true; }
 int time_get_hour() { return 12; }
 int time_get_minute() { return 0; }
