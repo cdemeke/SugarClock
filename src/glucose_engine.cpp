@@ -19,6 +19,8 @@
 #include "countdown_engine.h"
 #include "net_check.h"
 #include "sensors.h"
+#include <atomic>
+#include <mutex>
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -30,7 +32,14 @@ static DisplayState current_state = STATE_BOOT;
 static DisplayState forced_state = STATE_BOOT;
 static bool state_forced = false;
 static DisplayState default_mode = STATE_GLUCOSE_DISPLAY;
-static DisplayState user_mode = STATE_GLUCOSE_DISPLAY;
+static std::atomic<DisplayState> user_mode{STATE_GLUCOSE_DISPLAY};
+static bool glucose_startup_pending = false;
+
+static bool glucose_startup_enabled(const AppConfig& cfg) {
+    return cfg.default_mode == 0 && cfg.glucose_enabled && cfg.auto_cycle_enabled &&
+           cfg.data_source != 2;
+}
+
 // Weather was the requested startup screen but had no reading yet at boot.
 static bool weather_startup_pending = false;
 static char message_buf[128] = "";
@@ -52,6 +61,7 @@ static bool delta_flash_active = false;
 static bool alert_snoozed = false;
 static unsigned long alert_snooze_start_ms = 0;
 
+#define BOOT_DURATION_MS 3000
 #define RENDER_INTERVAL_MS 50   // ~20 FPS keeps fades smooth without blocking other work
 #define DISPLAY_FADE_MS    600  // slow fade out, swap frame, then fade in
 
@@ -128,13 +138,16 @@ static void on_weather_pre_fetch() {
 }
 
 // Data-driven toggle order
+// Web navigation and the render task must agree on the selected screen,
+// rotation index and whether the first reading can still select Glucose.
+static std::mutex toggle_mutex;
 static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
 static volatile bool toggle_rebuild_pending = false;
 
 // Auto-cycle timer
-static unsigned long last_cycle_ms = 0;
+static std::atomic<unsigned long> last_cycle_ms{0};
 
 void engine_rebuild_toggle_order() {
 #ifdef ARDUINO_ARCH_ESP32
@@ -147,6 +160,7 @@ void engine_rebuild_toggle_order() {
     }
 #endif
     AppConfig& cfg = config_get();
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     toggle_count = 0;
     if (cfg.glucose_enabled) {
         toggle_order[toggle_count++] = STATE_GLUCOSE_DISPLAY;
@@ -383,6 +397,7 @@ void engine_init() {
     }
     weather_startup_pending = cfg.default_mode == 2 && cfg.weather_enabled &&
                               default_mode != STATE_WEATHER_DISPLAY;
+    glucose_startup_pending = glucose_startup_enabled(cfg);
     user_mode = default_mode;
     transition_phase = TRANSITION_NONE;
     transition_target = STATE_BOOT;
@@ -411,7 +426,7 @@ static DisplayState evaluate_state() {
     if (engine_low_glucose_lock_active()) return STATE_GLUCOSE_DISPLAY;
 
     // Boot screen: scroll "SugarClock" across the display
-    if (millis() - boot_start_ms < 3000) {
+    if (millis() - boot_start_ms < BOOT_DURATION_MS) {
         return STATE_BOOT;
     }
 
@@ -536,7 +551,7 @@ static void render_state(DisplayState state) {
             int start_x = MATRIX_WIDTH;  // enter from right edge
             int end_x = -text_w;         // exit past left edge
             int total_dist = start_x - end_x; // 92px total travel
-            int scroll_x = start_x - (int)((long)total_dist * elapsed / 3000);
+            int scroll_x = start_x - (int)((long)total_dist * elapsed / BOOT_DURATION_MS);
             if (scroll_x < end_x) scroll_x = end_x;
             display_draw_text(boot_text, scroll_x, 0, display_color(255, 255, 255));
             display_show();
@@ -973,6 +988,45 @@ static void render_state(DisplayState state) {
     }
 }
 
+static void update_auto_cycle(const AppConfig& cfg, bool low_glucose_active) {
+    std::unique_lock<std::mutex> lock(toggle_mutex);
+    if (low_glucose_active || connection_info_visible || !cfg.auto_cycle_enabled) {
+        // Keep the saved selection when the lock or overlay clears.
+        glucose_startup_pending = false;
+        return;
+    }
+
+    const unsigned long cycle_interval_ms = (unsigned long)cfg.auto_cycle_sec * 1000UL;
+    // Rotate normally while waiting. Give the first valid publication one
+    // full turn, even if the next cycle is due on this frame.
+    if (glucose_startup_pending) {
+        if (!glucose_startup_enabled(cfg)) {
+            glucose_startup_pending = false;
+        } else if (http_has_ever_received() && http_get_reading().valid) {
+            // A short turn could expire during the boot splash and its fade.
+            // Start those turns when Glucose can actually begin fading in.
+            if (cycle_interval_ms <= BOOT_DURATION_MS + 2 * DISPLAY_FADE_MS &&
+                millis() - boot_start_ms < BOOT_DURATION_MS) return;
+
+            glucose_startup_pending = false;
+            toggle_index = 0;  // Glucose is first whenever enabled.
+            user_mode = STATE_GLUCOSE_DISPLAY;
+            last_cycle_ms = millis();
+            return;
+        }
+    }
+
+    if (toggle_count <= 1) return;
+    if (last_cycle_ms == 0) last_cycle_ms = millis();
+    if (millis() - last_cycle_ms >= cycle_interval_ms) {
+        last_cycle_ms = millis();
+        toggle_index = (toggle_index + 1) % toggle_count;
+        user_mode = toggle_order[toggle_index];
+        lock.unlock();
+        Serial.printf("[ENGINE] Auto-cycle to %s\n", engine_state_name(user_mode));
+    }
+}
+
 void engine_loop() {
     update_alarm_flash();
 
@@ -997,16 +1051,7 @@ void engine_loop() {
         last_cycle_ms = millis();
         connection_info_visible = false;
     }
-    if (!low_glucose_active && !connection_info_visible && cfg.auto_cycle_enabled && toggle_count > 1) {
-        unsigned long cycle_interval_ms = (unsigned long)cfg.auto_cycle_sec * 1000UL;
-        if (last_cycle_ms == 0) last_cycle_ms = millis();
-        if (millis() - last_cycle_ms >= cycle_interval_ms) {
-            last_cycle_ms = millis();
-            toggle_index = (toggle_index + 1) % toggle_count;
-            user_mode = toggle_order[toggle_index];
-            Serial.printf("[ENGINE] Auto-cycle to %s\n", engine_state_name(user_mode));
-        }
-    }
+    update_auto_cycle(cfg, low_glucose_active);
 
     DisplayState desired_state = evaluate_state();
     unsigned long now = millis();
@@ -1145,28 +1190,33 @@ void engine_set_default_mode(DisplayState mode) {
     if (mode == STATE_AMBIENT_CREATURE_DISPLAY && !config_get().ambient_enabled) {
         mode = STATE_GLUCOSE_DISPLAY;
     }
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     if (!config_get().glucose_enabled && (mode==STATE_GLUCOSE_DISPLAY || mode==STATE_TREND_DISPLAY)) mode=toggle_order[0];
     weather_startup_pending = false;
+    glucose_startup_pending = false;
     default_mode = mode;
     user_mode = mode;
 }
 
-bool engine_toggle_mode() {
-    if (engine_low_glucose_lock_active()) return false;
+static void move_selection(int direction) {
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     weather_startup_pending = false;
-    toggle_index = (toggle_index + 1) % toggle_count;
+    glucose_startup_pending = false;
+    toggle_index = (toggle_index + direction + toggle_count) % toggle_count;
     user_mode = toggle_order[toggle_index];
     last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+}
+
+bool engine_toggle_mode() {
+    if (engine_low_glucose_lock_active()) return false;
+    move_selection(1);
     Serial.printf("[ENGINE] Toggled to %s\n", engine_state_name(user_mode));
     return true;
 }
 
 bool engine_toggle_mode_prev() {
     if (engine_low_glucose_lock_active()) return false;
-    weather_startup_pending = false;
-    toggle_index = (toggle_index - 1 + toggle_count) % toggle_count;
-    user_mode = toggle_order[toggle_index];
-    last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+    move_selection(-1);
     Serial.printf("[ENGINE] Toggled prev to %s\n", engine_state_name(user_mode));
     return true;
 }
@@ -1203,7 +1253,7 @@ void engine_dismiss_connection_info() {
 
 void engine_right_button_action() {
     if (engine_low_glucose_lock_active()) return;
-    switch (user_mode) {
+    switch (user_mode.load()) {
         case STATE_TIMER_DISPLAY:
             timer_toggle_start_pause();
             break;
@@ -1219,7 +1269,7 @@ void engine_right_button_action() {
 
 void engine_right_long_action() {
     if (engine_low_glucose_lock_active()) return;
-    switch (user_mode) {
+    switch (user_mode.load()) {
         case STATE_TIMER_DISPLAY:
             timer_reset();
             break;
