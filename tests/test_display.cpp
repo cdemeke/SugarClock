@@ -118,7 +118,7 @@ int main() {
  display_clear();
  display_draw_text("ALERT", 0, 0, 1);
  display_show();
- display_mark_message();
+ display_extend_retries();
  display_clear();
  display_draw_text("PAIR", 0, 0, 1);
  display_show();

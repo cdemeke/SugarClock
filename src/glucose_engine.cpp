@@ -1108,9 +1108,17 @@ void engine_loop() {
     }
 
     render_state(current_state);
-    // A queued alert can resume with less time left than one periodic refresh.
-    if (current_state == STATE_NOTIFY_DISPLAY || current_state == STATE_MESSAGE_DISPLAY) {
-        display_mark_message();
+    // Time and Date share a short turn. At minimum brightness the first
+    // visible frame can stay unchanged until fade-out.
+    const bool short_clock_page =
+        (current_state == STATE_TIME_DISPLAY || current_state == STATE_DATE_DISPLAY) &&
+        cfg.date_on_time_screen && cfg.auto_cycle_enabled &&
+        cfg.auto_cycle_sec >= 3 && cfg.auto_cycle_sec < 10;
+    // A resumed alert or the opening setup instruction can also disappear
+    // before the next periodic refresh.
+    if (short_clock_page || current_state == STATE_NO_CFG ||
+        current_state == STATE_NOTIFY_DISPLAY || current_state == STATE_MESSAGE_DISPLAY) {
+        display_extend_retries();
     }
     if (refresh_pending) {
         display_show(/*force=*/true);

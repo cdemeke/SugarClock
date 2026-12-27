@@ -10,12 +10,12 @@ void display_init();
 void display_clear();
 
 // Compose competing renderers into one frame. Repeat changes twice, with
-// up to four more attempts for messages and for showing or clearing glucose.
+// up to four more attempts for short-lived content and glucose handoffs.
 void display_begin_frame();
 void display_end_frame();
 
-// Extend retries for changed text until a later display_clear() replaces it.
-void display_mark_message();
+// Give this layer extra retries on change. A later display_clear() cancels them.
+void display_extend_retries();
 
 // Push the buffer to LEDs. A forced submission bypasses duplicate suppression
 // but still waits for all layers of a composed frame.

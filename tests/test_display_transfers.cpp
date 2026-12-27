@@ -31,6 +31,33 @@ static void test_message_replacement() {
     assert(FastLED.shows == old.shows + 7);
 }
 
+static void test_short_clock_pages() {
+    cfg.auto_brightness = false;
+    cfg.brightness = 1;
+    engine_force_state(STATE_TREND_DISPLAY);
+    for (int i = 0; i < 40; ++i) frame(50);
+    cfg.date_on_time_screen = cfg.auto_cycle_enabled = true;
+    cfg.auto_cycle_sec = 3;
+    engine_reset_auto_cycle();
+
+    // Isolate each page from the rotation timer. At brightness 1 the
+    // first visible step is also the last brightness change in the fade.
+    for (DisplayState page : {STATE_TIME_DISPLAY, STATE_DATE_DISPLAY}) {
+        engine_force_state(page);
+        frame(50);
+        frame(600);
+        frame(300);
+        assert(engine_get_state() == page && FastLED.brightness == 0);
+        const int before = FastLED.shows;
+        FastLED.drops_remaining = 6;
+        for (int attempt = 1; attempt <= 7; ++attempt) {
+            frame(50);
+            assert(FastLED.shows == before + attempt);
+            assert(FastLED.brightness == (attempt == 7 ? 1 : 0));
+        }
+    }
+}
+
 static void test_stalled_startup() {
     cfg.auto_brightness = false;
     cfg.brightness = 1;
@@ -310,6 +337,10 @@ int main(int argc, char** argv) {
     frame(600);
     if (!strcmp(mode, "message-replacement")) {
         test_message_replacement();
+        return 0;
+    }
+    if (!strcmp(mode, "short-clock")) {
+        test_short_clock_pages();
         return 0;
     }
     if (!strcmp(mode, "panel-reset")) {

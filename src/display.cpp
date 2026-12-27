@@ -30,7 +30,7 @@ static bool composing_frame = false;
 static bool frame_pending = false;
 static bool frame_forced = false;
 static bool frame_has_glucose = false; // Cleared when a later layer replaces the reading.
-static bool frame_has_message = false;
+static bool extended_retries = false;
 static DisplayFrame frame_buffers[2];
 static uint8_t published_index = 0;
 static bool viewer_requested = false;
@@ -100,12 +100,12 @@ void display_init() {
 
 void display_clear() {
     frame_has_glucose = false;
-    frame_has_message = false;
+    extended_retries = false;
     matrix.fillScreen(0);
 }
 
-void display_mark_message() {
-    frame_has_message = true;
+void display_extend_retries() {
+    extended_retries = true;
 }
 
 void display_begin_frame() {
@@ -206,7 +206,7 @@ static void update_leds(bool direct) {
     // A flash or a periodic refresh after a stall counts as one
     // attempt. Neither cancels the remaining attempts nor starts a new burst.
     else if (attempts != 0 && attempts + 1 < max_attempts &&
-             (frame_has_glucose || frame_has_message || (glucose_clear_remaining && !periodic))) ++attempts;
+             (frame_has_glucose || extended_retries || (glucose_clear_remaining && !periodic))) ++attempts;
     else attempts = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
