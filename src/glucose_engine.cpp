@@ -44,8 +44,10 @@ static unsigned long boot_start_ms = 0;
 // Delta display flash
 static int last_seen_glucose = 0;
 static unsigned long delta_flash_start_ms = 0;
+static unsigned long delta_flash_delay_ms = 0;
 static bool delta_flash_active = false;
 #define DELTA_FLASH_DURATION_MS 3000
+#define MANUAL_GLUCOSE_HOLD_MS 1000
 #define CONNECTION_INFO_TIMEOUT_MS 30000
 
 // Buzzer alarm state. Snooze stores its start, not its end, so the
@@ -407,6 +409,41 @@ void engine_init() {
     display_show();
 }
 
+// Delay only the delta from a manual visit. Measure both boundaries from
+// the original flash start so returning or missing a frame cannot extend it.
+static bool should_show_delta(const AppConfig& cfg, const GlucoseReading& reading,
+                              bool is_stale, bool chose_glucose) {
+    const unsigned long now = millis();
+    if (now - delta_flash_start_ms >= DELTA_FLASH_DURATION_MS || is_stale) {
+        delta_flash_active = false;
+    }
+
+    const bool manual = chose_glucose || (delta_flash_active && delta_flash_delay_ms != 0);
+    // Don't let a deferred flash cover a low, urgent value or alarm, even
+    // if it arrives during the hold. Snoozing changes sound only.
+    if (last_seen_glucose == 0 || engine_low_glucose_lock_active() ||
+        (manual && (!cfg.show_delta || reading.glucose < cfg.thresh_low ||
+                    reading.glucose < cfg.thresh_urgent_low ||
+                    reading.glucose > cfg.thresh_urgent_high ||
+                    glucose_alarm_due() != ALARM_NONE))) {
+        delta_flash_active = false;
+        last_seen_glucose = reading.glucose;
+        return false;
+    }
+
+    if (!is_stale && cfg.show_delta && reading.glucose != last_seen_glucose) {
+        last_seen_glucose = reading.glucose;
+        delta_flash_active = true;
+        delta_flash_start_ms = now;
+        delta_flash_delay_ms = 0;  // A new reading while visible flashes as usual.
+    }
+
+    if (!delta_flash_active) return false;
+    const unsigned long elapsed = now - delta_flash_start_ms;
+    if (chose_glucose) delta_flash_delay_ms = elapsed + MANUAL_GLUCOSE_HOLD_MS;
+    return elapsed >= delta_flash_delay_ms;
+}
+
 static DisplayState evaluate_state() {
     AppConfig& cfg = config_get();
     unsigned long stale_ms = (unsigned long)cfg.stale_timeout_min * 60UL * 1000UL;
@@ -526,7 +563,7 @@ static DisplayState evaluate_state() {
     return user_mode;
 }
 
-static void render_state(DisplayState state) {
+static void render_state(DisplayState state, bool chose_glucose = false) {
     AppConfig& cfg = config_get();
     display_set_brightness(effective_brightness());
     display_set_transition_level(transition_level);
@@ -551,6 +588,7 @@ static void render_state(DisplayState state) {
         case STATE_GLUCOSE_DISPLAY: {
             const GlucoseReading& reading = http_get_reading();
             if (!reading.valid) {
+                if (delta_flash_delay_ms != 0) delta_flash_active = false;
                 display_clear();
                 display_draw_text("---", 7, 0, display_color(100, 100, 100));
                 display_show();
@@ -570,31 +608,12 @@ static void render_state(DisplayState state) {
                 color = themed_glucose_color(reading.glucose, cfg);
             }
 
-            // Keep the last value visible even if it ages during a delta flash.
-            if (is_stale) delta_flash_active = false;
-
-            // Never replace the low value with a delta-only flash, including
-            // one that was already active when the low reading arrived.
-            if (engine_low_glucose_lock_active()) {
-                delta_flash_active = false;
-                last_seen_glucose = reading.glucose;
-            }
-
-            // Check if we should show delta flash (only when data is fresh)
-            if (!is_stale && cfg.show_delta && reading.glucose != last_seen_glucose && last_seen_glucose > 0) {
-                delta_flash_start_ms = millis();
-                delta_flash_active = true;
-                last_seen_glucose = reading.glucose;
-            } else if (last_seen_glucose == 0) {
-                last_seen_glucose = reading.glucose;
-            }
-
-            // Delta flash: show delta for a few seconds
-            if (delta_flash_active && (millis() - delta_flash_start_ms < DELTA_FLASH_DURATION_MS)) {
+            const bool manual = chose_glucose && !state_forced &&
+                                reading.force_mode != STATE_GLUCOSE_DISPLAY;
+            if (should_show_delta(cfg, reading, is_stale, manual)) {
                 glucose_render_delta_flash(http_get_delta(), color, cfg.use_mmol);
                 break;
             }
-            delta_flash_active = false;
 
             // Normal glucose display and shared trend-arrow placement
             int arrow_x = display_draw_glucose(reading.glucose, color, cfg.use_mmol);
@@ -1040,7 +1059,8 @@ void engine_loop() {
         transition_start_level = 255;
     }
 
-    if (navigated && shows_selected_screen(desired_state)) {
+    const bool manual_cut = navigated && shows_selected_screen(desired_state);
+    if (manual_cut) {
         // Cut to the chosen screen at full level, dropping any fade in flight.
         // Automatic changes below still fade.
         if (desired_state != current_state) {
@@ -1111,7 +1131,7 @@ void engine_loop() {
         }
     }
 
-    render_state(current_state);
+    render_state(current_state, manual_cut && desired_state == STATE_GLUCOSE_DISPLAY);
     alarm_flash_on = false;  // render_state restored normal brightness
     update_alarm_flash();
 

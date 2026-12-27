@@ -3,6 +3,7 @@
 #define main low_glucose_main
 #include "test_low_glucose.cpp"
 #undef main
+#include <climits>
 
 static bool lit(DisplayState state) { return engine_get_state() == state && frame_level == 255; }
 
@@ -36,6 +37,163 @@ static void assert_fades_to(DisplayState target) {
 static void select(DisplayState mode) {
     engine_set_default_mode(mode); engine_rebuild_toggle_order(); settle(); tick(600);
     assert(lit(mode));
+}
+
+static void expect_glucose_frame(unsigned long elapsed, bool number) {
+    drawn_glucose = delta_frames = 0;
+    tick(elapsed);
+    assert(lit(STATE_GLUCOSE_DISPLAY));
+    assert(drawn_glucose == (number ? reading.glucose : 0));
+    assert(delta_frames == (number ? 0 : 1));
+}
+
+static void test_manual_delta() {
+    reading.glucose = 110;
+    cfg.color_in_range = 0x34A853;
+    cfg.color_stale = 0x888888;
+    cfg.show_delta = true;
+    cfg.alert_enabled = true;
+    cfg.alert_low = 85;
+    cfg.alert_high = 220;
+    cfg.glucose_only_when_low = false;
+    cfg.auto_cycle_enabled = false;
+    select(STATE_GLUCOSE_DISPLAY);
+    tick(3100);  // Finish any earlier flash.
+
+    for (int seconds : {3, 10}) {
+        cfg.auto_cycle_sec = seconds;
+        cfg.auto_cycle_enabled = true;
+        // Visit Trend, then return via Previous after an offscreen change.
+        assert(engine_toggle_mode());
+        tick();
+        assert(lit(STATE_TREND_DISPLAY));
+        reading.glucose -= 5;
+        assert(engine_toggle_mode_prev());
+        expect_glucose_frame(50, true);
+        expect_glucose_frame(950, true);
+        expect_glucose_frame(50, false);
+        expect_glucose_frame(1900, false);
+        tick();
+        if (seconds == 3) {
+            assert(engine_get_user_mode() == STATE_TREND_DISPLAY);
+            assert(transition_phase == TRANSITION_FADE_OUT);
+        } else {
+            expect_glucose_frame(50, true);
+            tick(6950);
+            assert(engine_get_user_mode() == STATE_TREND_DISPLAY);
+        }
+        cfg.auto_cycle_enabled = false;
+        select(STATE_GLUCOSE_DISPLAY);
+    }
+
+    // A change while already visible flashes immediately for the full 3 s.
+    reading.glucose = 115;
+    expect_glucose_frame(50, false);
+    expect_glucose_frame(2950, false);
+    expect_glucose_frame(50, true);
+
+    // Re-enter an active flash via Next. A slow frame must not extend it.
+    reading.glucose = 120;
+    expect_glucose_frame(50, false);
+    assert(engine_toggle_mode_prev());
+    tick(1600);
+    assert(engine_toggle_mode());
+    expect_glucose_frame(100, true);
+    expect_glucose_frame(1050, false);
+    expect_glucose_frame(250, true);
+
+    // A newer normal reading supersedes the hold. A warning or urgent
+    // reading during a manual flash must keep the value and sound as usual.
+    for (int value : {111, 82, 75, 60, 230, 270}) {
+        assert(engine_toggle_mode());
+        tick();
+        reading.glucose = 125;
+        assert(engine_toggle_mode_prev());
+        expect_glucose_frame(50, true);
+        reading.glucose = value;
+        expect_glucose_frame(500, value != 111);
+        assert(buzzer_alarm == (value == 60 ? ALARM_URGENT :
+                                value == 111 ? ALARM_NONE : ALARM_WARNING));
+        expect_glucose_frame(1200, value != 111);
+        tick(3100);
+    }
+
+    // A warning can also interrupt the delta after it becomes visible.
+    assert(engine_toggle_mode());
+    tick();
+    reading.glucose = 125;
+    assert(engine_toggle_mode_prev());
+    expect_glucose_frame(50, true);
+    expect_glucose_frame(1100, false);
+    reading.glucose = 82;
+    expect_glucose_frame(50, true);
+    assert(buzzer_alarm == ALARM_WARNING);
+
+    // Low and urgent readings on entry stay visible with sound disabled.
+    cfg.alert_enabled = false;
+    for (int value : {75, 60, 270}) {
+        assert(engine_toggle_mode());
+        tick();
+        reading.glucose = value;
+        assert(engine_toggle_mode_prev());
+        expect_glucose_frame(50, true);
+        expect_glucose_frame(1500, true);
+        assert(buzzer_alarm == ALARM_NONE);
+    }
+
+    // Visual staleness during the hold cancels the pending delta.
+    assert(engine_toggle_mode());
+    tick();
+    reading.glucose = 115;
+    assert(engine_toggle_mode_prev());
+    expect_glucose_frame(50, true);
+    age_ms = 420001;
+    expect_glucose_frame(1100, true);
+    assert(drawn_color == color_from_uint32(cfg.color_stale));
+    age_ms = 0;
+    expect_glucose_frame(50, true);
+
+    // A forced Glucose screen isn't a manual visit when choosing Trend.
+    engine_force_state(STATE_GLUCOSE_DISPLAY);
+    assert(engine_toggle_mode());
+    reading.glucose = 120;
+    expect_glucose_frame(50, false);
+    engine_clear_force();
+    tick(3100);
+
+    // Even a matching manual selection leaves a server override alone.
+    reading.force_mode = STATE_GLUCOSE_DISPLAY;
+    reading.glucose = 125;
+    assert(engine_toggle_mode_prev());
+    expect_glucose_frame(50, false);
+    reading.force_mode = -1;
+    tick(3100);
+
+    // An automatic visit with a new value still fades in with the delta.
+    select(STATE_SYSMON_DISPLAY);  // Last enabled screen in this fixture.
+    cfg.auto_cycle_enabled = true;
+    engine_reset_auto_cycle();
+    reading.glucose = 120;
+    tick(10000);
+    assert(engine_get_user_mode() == STATE_GLUCOSE_DISPLAY);
+    assert(transition_phase == TRANSITION_FADE_OUT);
+    tick(600);
+    assert(frame_level == 0);
+    expect_glucose_frame(600, false);
+    cfg.auto_cycle_enabled = false;
+
+    // Cross the unsigned millis() boundary during the hold.
+    now_ms = ULONG_MAX - 10000;
+    engine_init();
+    tick(6000);
+    select(STATE_TREND_DISPLAY);
+    tick(ULONG_MAX - 500 - now_ms);
+    reading.glucose = 115;
+    assert(engine_toggle_mode_prev());
+    expect_glucose_frame(50, true);
+    expect_glucose_frame(900, true);
+    expect_glucose_frame(200, false);
+    expect_glucose_frame(1900, true);
 }
 
 int main() {
@@ -128,5 +286,6 @@ int main() {
     assert(!engine_toggle_mode() && !engine_toggle_mode_prev()); tick(); assert(lit(STATE_GLUCOSE_DISPLAY));
     // The rejected presses are not replayed as a cut when the lock releases.
     reading.glucose = 110; assert_fades_to(saved);
+    test_manual_delta();
     return 0;
 }
