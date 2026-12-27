@@ -1,0 +1,75 @@
+package com.sugarclock.companion.core
+
+import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import org.junit.Test
+
+class HandoffTiming {
+    @Test fun droppedAddress() = runBlocking {
+        check(Runtime.getRuntime().availableProcessors() == 2)
+        check(Runtime.getRuntime().maxMemory() <= 128L * 1024 * 1024)
+        for (saved in listOf(0, 10_000)) {
+            for (blocked in listOf(false, true)) {
+                val job = SupervisorJob()
+                try {
+                    replay(saved, blocked, CoroutineScope(coroutineContext + job))
+                } finally {
+                    job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    private suspend fun replay(saved: Int, blocked: Boolean, scope: CoroutineScope) {
+        val target = "192.168.1.5"
+        val radio = TimingRadio()
+        radio.success += "trial_detail" to "Connected. IP $target"
+        val requests = AtomicInteger()
+        val http = object : LocalHTTP {
+            override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                check(request.method == "GET")
+                val uri = URI(request.url)
+                if (requests.incrementAndGet() == 1) {
+                    check(uri.host == target)
+                    delay(10)
+                    throw ClockError.Disconnected
+                }
+                if (uri.host != target) {
+                    // A blocked socket cannot stop until the read timeout expires.
+                    if (blocked) withContext(NonCancellable) { delay(1_500) } else delay(1_500)
+                    throw ClockError.Timeout
+                }
+                delay(10)
+                val data = when (uri.path) {
+                    "/api/debug" -> """{"mac":"01:02:03:04:05:06"}"""
+                    "/api/status" -> """{"hardware":"ulanzi-tc001","firmware_version":"0.3.6"}"""
+                    "/api/config" -> """{"wifi_ssid":"Cafe","configuration_saved":true,"brightness":77}"""
+                    else -> "{}"
+                }
+                return LocalHttpResponse(200, data.encodeToByteArray())
+            }
+        }
+        val net = LocalClockNetwork(http, http, hosts = { (2..254).map { "192.168.1.$it" } })
+        val prefs = MemoryPreferencesStore()
+        prefs.putString("clocks.v1", (1..saved).joinToString(",", "[", "]") { i ->
+            val id = i.toString(16).padStart(12, '0')
+            """{"id":"$id","peripheral":"p$i","nickname":"Clock $i"}"""
+        })
+        val clock = ClockCoordinator(radio, net, preferences = prefs, scope = scope)
+        check(clock.state.value.clocks.size == saved)
+        clock.connect("ble")
+        val trial = checkNotNull(clock.startWiFiTrial(mapOf("wifi_ssid" to "Cafe")))
+        val start = System.nanoTime()
+        val end = withTimeout(30_000) {
+            check(clock.tryUpgradeToLocalWiFi(trial))
+            clock.state.first { it.canSend && it.activeLink?.host == target }
+        }
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        check(end.selected?.host == target && end.settings["brightness"].asIntOrNull() == 77)
+        check(end.clocks.size == saved + 1)
+        println("HANDOFF saved=$saved blocked=$blocked readyMs=$elapsedMs GETs=${requests.get()}")
+    }
+}
