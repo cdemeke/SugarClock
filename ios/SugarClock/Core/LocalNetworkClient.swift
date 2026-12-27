@@ -24,7 +24,7 @@ public protocol LocalHTTP: Sendable {
 
 extension URLRequest {
     mutating func requestCompactIdentityIfNeeded() {
-        // The companion reads only the MAC. Older firmware still returns full diagnostics.
+        // Keep the MAC-only opt-in even on hello so older clocks can skip diagnostics.
         if httpMethod == "GET" && url?.path == "/api/debug" {
             setValue("1", forHTTPHeaderField: "X-SugarClock-Identity")
             setValue("no-cache", forHTTPHeaderField: "Cache-Control")
@@ -59,8 +59,8 @@ public enum LocalClockIdentity {
     /// `ESP.getEfuseMac()` holds the MAC little-endian; `%012llX` therefore
     /// prints its bytes in reverse order of the colon-separated station MAC.
     public static func identity(fromMAC mac: String) -> String? {
-        let parts = mac.split(separator: ":")
-        guard parts.count == 6, parts.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) else { return nil }
+        let parts = mac.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6, parts.allSatisfy({ $0.utf8.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
         return parts.reversed().joined().uppercased()
     }
     public static func name(for identity: String) -> String { "SugarClock-" + identity.prefix(6) }
@@ -303,9 +303,23 @@ public enum LocalClockSchema {
         }
     }
     func hello() async throws -> [String: Any] {
-        let identity = try await verifyIdentity()
-        let status = try await get("/api/status")
-        guard let firmware = status["firmware_version"] as? String, !firmware.isEmpty else { throw ClockError.malformed }
+        let (code, first) = try await send("GET", "/api/debug", hello: true)
+        guard code == 200 else { throw ClockError.disconnected }
+        let identity = try verifyIdentity(mac: first["mac"] as? String)
+        let status: [String: Any]
+        if let version = first["hello"] {
+            // Metadata and MAC came from one response. Never downgrade a malformed greeting.
+            guard Self.reportedBool(version) == nil, version as? Int == 1,
+                  first["hardware"] as? String == "ulanzi-tc001-esp32-4mb",
+                  first["device_name"] is String else { throw ClockError.malformed }
+            status = first
+        } else {
+            // Legacy clocks return just the MAC or full diagnostics. get rechecks
+            // the pinned identity after reading status in case the address changed.
+            status = try await get("/api/status")
+        }
+        guard let firmware = status["firmware_version"] as? String,
+              !firmware.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ClockError.malformed }
         var greeting: [String: Any] = ["device_id": identity, "name": LocalClockIdentity.name(for: identity), "firmware": firmware,
                                        "hardware": status["hardware"] as? String ?? "ulanzi-tc001-esp32-4mb",
                                        "capabilities": Self.capabilities, "max_message": Frame.maximum, "transport": "wifi", "host": host]
@@ -403,7 +417,10 @@ public enum LocalClockSchema {
     /// the saved clock without replaying an uncertain mutation.
     @discardableResult private func verifyIdentity() async throws -> String {
         let debug = try await get("/api/debug")
-        guard let mac = debug["mac"] as? String, let identity = LocalClockIdentity.identity(fromMAC: mac),
+        return try verifyIdentity(mac: debug["mac"] as? String)
+    }
+    private func verifyIdentity(mac: String?) throws -> String {
+        guard let mac, let identity = LocalClockIdentity.identity(fromMAC: mac),
               expectedIdentity == nil || expectedIdentity == identity else {
             lastConfig = nil
             throw ClockError.disconnected
@@ -411,13 +428,15 @@ public enum LocalClockSchema {
         expectedIdentity = identity
         return identity
     }
-    private func send(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+    private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
+                      hello: Bool = false) async throws -> (Int, [String: Any]) {
         // Every mutating route, including direct save(), checks the pinned
         // identity immediately before transmitting settings, secrets or commands.
         if method != "GET" { _ = try await verifyIdentity() }
         guard let url = URL(string: "http://\(host)\(path)") else { throw ClockError.unavailable("This clock address isn’t valid.") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
         request.httpMethod = method
+        if hello { request.setValue("1", forHTTPHeaderField: "X-SugarClock-Hello") }
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

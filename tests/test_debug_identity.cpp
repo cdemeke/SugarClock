@@ -6,10 +6,14 @@
 
 using String = std::string;
 struct AsyncWebServerRequest {
-    String optIn, body;
+    String optIn, hello, body;
     std::map<String, String> headers;
     int sends = 0;
-    String header(const String& name) const { return name == "X-SugarClock-Identity" ? optIn : ""; }
+    String header(const String& name) const {
+        if (name == "X-SugarClock-Identity") return optIn;
+        if (name == "X-SugarClock-Hello") return hello;
+        return "";
+    }
     AsyncWebServerRequest* beginResponse(int code, const String& type, const String& output) {
         assert(code == 200 && type == "application/json");
         body = output;
@@ -57,28 +61,49 @@ const GlucoseReading& http_get_reading() { return sample; }
 const char* TREND_NAMES[] = {"Flat"};
 int http_get_delta() { return -2; }
 
+#define SUGARCLOCK_VERSION "0.3.7"
+#define SUGARCLOCK_HARDWARE_ID "ulanzi-tc001-esp32-4mb"
+static bool locked;
+struct ConfigGuard {
+    ConfigGuard() { locked = true; }
+    ~ConfigGuard() { locked = false; }
+};
+struct Config { String device_name; } config;
+static int reads;
+Config& config_get() { assert(locked); ++reads; return config; }
+
 #include "debug.inc"
 
 int main() {
     for (bool valid : {true, false}) {
         sample.valid = valid;
         String full;
-        for (String value : {"", "1", "0", "true"}) {
+        config.device_name = valid ? "Clock \"A\" ☀" : "";
+        for (String value : {"", "1", "0", "true"}) for (String hello : {"", "1", "0", "true"}) {
             AsyncWebServerRequest request;
             request.optIn = value;
-            LittleFS.calls = 0;
+            request.hello = hello;
+            reads = LittleFS.calls = 0;
             handle_debug(&request);
             assert(request.sends == 1);
             assert(request.headers["Cache-Control"] == "no-store");
-            assert(request.headers["Vary"] == "X-SugarClock-Identity");
+            assert(request.headers["Vary"] == "X-SugarClock-Identity, X-SugarClock-Hello");
+            const bool greeting = value == "1" && hello == "1";
+            assert(!locked && reads == (greeting ? 1 : 0));
             JsonDocument doc;
             assert(!deserializeJson(doc, request.body));
             assert(doc["mac"] == WiFi.macAddress());
-            if (value == "1") {
+            if (greeting) {
+                assert(doc.size() == 5 && doc["hello"].is<int>() && doc["hello"] == 1);
+                assert(doc["firmware_version"] == SUGARCLOCK_VERSION);
+                assert(doc["hardware"] == SUGARCLOCK_HARDWARE_ID);
+                assert(doc["device_name"] == config.device_name);
+                assert(LittleFS.calls == 0);
+            } else if (value == "1" || hello == "1") {
                 assert(doc.size() == 1 && request.body.size() == 27);
                 assert(LittleFS.calls == 0);
             } else {
-                if (value.empty()) full = request.body;
+                if (value.empty() && hello.empty()) full = request.body;
                 assert(request.body == full);
                 assert(LittleFS.calls == 2 && doc["fs_used"] == 8823 && doc["fs_total"] == 156782);
                 assert(doc["raw_glucose"].is<int>() == valid);

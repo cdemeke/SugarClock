@@ -373,16 +373,33 @@ static void handle_display_frame(AsyncWebServerRequest* request) {
 
 // GET /api/debug
 static void handle_debug(AsyncWebServerRequest* request) {
-    static constexpr char identityHeader[] = "X-SugarClock-Identity";
     auto sendJson = [request](const String& body) {
         auto* response = request->beginResponse(200, "application/json", body);
         response->addHeader("Cache-Control", "no-store");
-        response->addHeader("Vary", identityHeader);
+        response->addHeader("Vary", "X-SugarClock-Identity, X-SugarClock-Hello");
         request->send(response);
     };
 
-    // Companions only need the station MAC (colon-separated hex) to pin the clock.
-    if (request->header(identityHeader) == "1") {
+    // Only a greeting needs metadata from /api/status. Keep every subsequent
+    // identity check MAC-only, even if just one of the two headers arrives.
+    const bool identity = request->header("X-SugarClock-Identity") == "1";
+    const bool hello = request->header("X-SugarClock-Hello") == "1";
+    if (identity && hello) {
+        JsonDocument greeting;
+        greeting["hello"] = 1;
+        greeting["mac"] = WiFi.macAddress();
+        greeting["firmware_version"] = SUGARCLOCK_VERSION;
+        greeting["hardware"] = SUGARCLOCK_HARDWARE_ID;
+        {
+            ConfigGuard guard;
+            greeting["device_name"] = String(config_get().device_name);
+        }
+        String output;
+        serializeJson(greeting, output);
+        sendJson(output);
+        return;
+    }
+    if (identity || hello) {
         sendJson("{\"mac\":\"" + WiFi.macAddress() + "\"}");
         return;
     }

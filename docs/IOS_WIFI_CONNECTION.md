@@ -31,6 +31,15 @@ page uses) and keeps Bluetooth as a fallback.
   with its bytes reversed. That equals the firmware's `%012llX` eFuse identity
   sent in the Bluetooth hello, so a clock saved over Bluetooth is recognized on
   Wi-Fi with no re-adding.
+- **Wi-Fi greeting.** Only the first GET of a hello sends both
+  `X-SugarClock-Identity: 1` and `X-SugarClock-Hello: 1` to `/api/debug`.
+  Version 1 returns `hello`, `mac`, `firmware_version`, `hardware` and
+  `device_name` together. The last three are the same metadata already served
+  by `/api/status`. The app verifies the MAC before using the metadata.
+  A missing version means older firmware, so iOS reads status and verifies
+  the MAC again. An invalid or unsupported version fails the greeting.
+  Discovery, readback and pre-write identity checks keep requesting only
+  the MAC. No greeting is cached or reused to authorize a write.
 - **Finding it.** Saved clocks remember their last Wi-Fi address. If that
   address fails, the app searches the phone's Wi-Fi subnet (64 probes in
   parallel, nearest addresses first, at most once per 30 s in the background).

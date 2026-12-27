@@ -7,6 +7,8 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
     struct Clock {
         var mac: String
         var compactDebug = false
+        var supportsHello = false
+        var helloReply: (Data, Int)?
         var firmware = "0.2.18"
         var config: [String: Any] = FakeClockServer.mainlineConfig
         var otaStatus: [String: Any] = [:]
@@ -26,6 +28,8 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
     private let lock = NSLock()
     private var clocks: [String: Clock]
     private var log: [String] = []
+    private var greetings: [Int] = []
+    var helloIndices: [Int] { lock.withLock { greetings } }
     private var bodies: [String: [String: Any]] = [:]
     private var down = false
     private var replacementsAfterRequest: [String: Clock] = [:]
@@ -55,6 +59,12 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
                 XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
             }
+            let hello = request.value(forHTTPHeaderField: "X-SugarClock-Hello")
+            if let hello {
+                XCTAssertTrue(identityRead)
+                XCTAssertEqual(hello, "1")
+                greetings.append(log.count)
+            }
             log.append(entry)
             defer {
                 if let replacement = replacementsAfterRequest.removeValue(forKey: entry) { clocks[host] = replacement }
@@ -74,6 +84,13 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
                 if let name = clock.config["device_name"] as? String { payload["device_name"] = name }
                 return try reply(payload)
             case ("GET", "/api/debug"):
+                if hello == "1" {
+                    if let override = clock.helloReply { return override }
+                    if clock.supportsHello {
+                        return try reply(["hello": 1, "mac": clock.mac, "firmware_version": clock.firmware,
+                                          "hardware": "ulanzi-tc001-esp32-4mb", "device_name": clock.config["device_name"] ?? ""])
+                    }
+                }
                 if clock.compactDebug { return try reply(["mac": clock.mac]) }
                 return try reply(["mac": clock.mac, "free_heap": 160_000])
             case ("GET", "/api/config"):
@@ -151,6 +168,80 @@ final class FakeClockServer: LocalHTTP, @unchecked Sendable {
         XCTAssertEqual(server.requests, ["status", "debug", "debug", "status", "debug", "config", "debug", "debug"]
             .map { "GET \(host)/api/\($0)" })
     }
+    func testHelloCombinesOnlyTheFirstIdentityReadAndPinsLaterRequests() async throws {
+        let server = officeServer()
+        let host = "192.168.1.81"
+        server.mutateClock(at: host) { clock in
+            clock.supportsHello = true
+            clock.config["device_name"] = "  Office ☀  "
+        }
+        let client = LocalNetworkClockClient(host: host, http: server)
+        let first = try await client.request("hello")
+        XCTAssertEqual(first["device_id"] as? String, FakeClockServer.officeIdentity)
+        XCTAssertEqual(first["name"] as? String, "SugarClock-DC20F8")
+        XCTAssertEqual(first["device_name"] as? String, "Office ☀")
+        XCTAssertEqual(first["firmware"] as? String, "0.2.18")
+        XCTAssertEqual(first["hardware"] as? String, "ulanzi-tc001-esp32-4mb")
+        XCTAssertEqual(server.requests, ["GET \(host)/api/debug"])
+        server.offline = true
+        do {
+            _ = try await client.request("hello")
+            XCTFail("A dropped greeting cannot reuse the previous response")
+        } catch { XCTAssertEqual(error as? ClockError, .disconnected) }
+        server.offline = false
+        server.mutateClock(at: host) { clock in
+            clock.firmware = "0.3.7"
+            clock.config["device_name"] = ""
+        }
+        let next = try await client.request("hello")
+        XCTAssertEqual(next["firmware"] as? String, "0.3.7")
+        XCTAssertNil(next["device_name"])
+        _ = try await client.request("settings.get")
+        server.mutateClock(at: host) { $0.mac = "88:57:21:17:79:0C" }
+        do {
+            try await client.save(["brightness": 120])
+            XCTFail("The greeting cannot authorize a later write")
+        } catch { XCTAssertEqual(error as? ClockError, .disconnected) }
+        XCTAssertEqual(server.requests, ["debug", "debug", "debug", "config", "debug", "debug"].map { "GET \(host)/api/\($0)" })
+        XCTAssertEqual(server.helloIndices, [0, 1, 2])
+    }
+
+    func testHelloRejectsWrongClockAndMalformedRepliesWithoutDowngrading() async throws {
+        let host = "192.168.1.81"
+        let valid: [String: Any] = ["hello": 1, "mac": FakeClockServer.officeMAC, "hardware": "ulanzi-tc001-esp32-4mb",
+                                    "firmware_version": "0.3.7", "device_name": "Office"]
+        let invalid: [[String: Any]] = [
+            ["mac": "88:57:21:17:79:0C"], ["mac": "48:9D::31:F8:20:DC"], ["mac": "48:9D:31:F8:20:+1"],
+            ["mac": NSNull()], ["hello": true], ["hello": "1"], ["hello": 2], ["hello": NSNull()],
+            ["firmware_version": " "], ["firmware_version": 7], ["hardware": "other"], ["device_name": false]
+        ]
+        var replies = try invalid.map { (try JSONSerialization.data(withJSONObject: valid.merging($0) { _, new in new }), 200) }
+        replies.append((Data("{".utf8), 200))
+        replies.append((try JSONSerialization.data(withJSONObject: valid), 503))
+        for reply in replies {
+            let server = officeServer()
+            server.mutateClock(at: host) { $0.helloReply = reply }
+            let network = LocalClockNetwork(http: server, hosts: { [] })
+            let connected = await network.connect(host: host, expecting: FakeClockServer.officeIdentity)
+            XCTAssertNil(connected)
+            XCTAssertEqual(server.requests, ["GET \(host)/api/debug"])
+        }
+    }
+
+    func testLegacyHelloKeepsBothChecksAndDoesNotOptInDiscovery() async throws {
+        let host = "192.168.1.81"
+        for compact in [true, false] {
+            let server = FakeClockServer([host: .init(mac: FakeClockServer.officeMAC, compactDebug: compact)])
+            let network = LocalClockNetwork(http: server, hosts: { [] })
+            _ = await network.probe(host: host)
+            server.replace(after: "GET \(host)/api/status", with: .init(mac: "88:57:21:17:79:0C"))
+            let connected = await network.connect(host: host, expecting: FakeClockServer.officeIdentity)
+            XCTAssertNil(connected)
+            XCTAssertEqual(server.requests, ["status", "debug", "debug", "status", "debug"].map { "GET \(host)/api/\($0)" })
+            XCTAssertEqual(server.helloIndices, [2])
+        }
+    }
+
     func testTypedAddressesAreNormalized() {
         XCTAssertEqual(LocalClockIdentity.normalizedHost(" http://192.168.1.81/ "), "192.168.1.81")
         XCTAssertEqual(LocalClockIdentity.normalizedHost("clock.local:8080"), "clock.local:8080")
