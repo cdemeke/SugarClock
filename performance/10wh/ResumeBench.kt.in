@@ -1,0 +1,72 @@
+package com.sugarclock.companion.core
+
+import java.io.IOException
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ResumeBench {
+    private suspend fun poll(coordinator: ClockCoordinator, previewMode: Boolean = false) {
+        // INSERT EFFECT
+    }
+
+    @Test fun replayReturns() = runTest {
+        for (ms in listOf(20L, 100L, 300L)) {
+            for (away in listOf(100L, 2000L, 7000L, 14400L, 16000L)) {
+                for (mode in listOf("online", "swapped")) {
+                    runCase(ms, away, mode, interrupt = false)
+                    runCase(ms, away, mode, interrupt = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun TestScope.runCase(ms: Long, away: Long, mode: String, interrupt: Boolean) {
+        val desk = SavedClock("ABCDEF123456", "p1", "Desk", "10.1.1.4")
+        val sibling = SavedClock("FFEEDDCCBBAA", "p2", "Office", "10.1.1.7")
+        var requests = 0
+        var state = if (mode == "online") "offline" else "online"
+        val http = object : LocalHTTP {
+            override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                requests++
+                val initialState = state
+                delay(ms)
+                val isDesk = request.url.startsWith("http://10.1.1.4/")
+                if (isDesk && initialState == "offline") throw IOException()
+                val mac = if (isDesk && initialState == "online") "56:34:12:EF:CD:AB" else "AA:BB:CC:DD:EE:FF"
+                val body = if (request.url.endsWith("/api/status")) {
+                    """{"firmware_version":"0.3.6","glucose":118}"""
+                } else """{"mac":"$mac"}"""
+                return LocalHttpResponse(200, body.toByteArray())
+            }
+        }
+        val net = LocalClockNetwork(http, http, hosts = { emptyList() })
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val model = ClockCoordinator(StubConnectionTransport(), localNetwork = net,
+                scope = scope, nowMs = { testScheduler.currentTime })
+            model.applyPreviewState { it.copy(clocks = listOf(desk, sibling)) }
+            model.resume()
+            scope.launch { poll(model) }
+            delay(if (interrupt) 10L else 2 * ms + 100)
+            val initial = model.state.value.listStatus(desk)?.second
+            model.suspend()
+            state = mode
+            delay(away)
+            val atReturn = model.state.value.listStatus(desk)?.second
+            val start = testScheduler.currentTime
+            model.resume()
+            val expected = if (mode == "swapped") "Not connected" else "Connected"
+            withTimeout(32_000) {
+                while (model.state.value.listStatus(desk)?.second != expected) delay(5)
+            }
+            val elapsed = testScheduler.currentTime - start
+            delay(300)
+            println("RESUME ms=$ms away=$away mode=$mode interrupted=$interrupt " +
+                "initial=$initial atReturn=$atReturn to=$expected elapsed=$elapsed requests=$requests")
+        } finally {
+            scope.cancel()
+        }
+    }
+}
