@@ -2,10 +2,14 @@
 """Local disposable-fleet simulator; fake update results never validate firmware."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 import json
 import os
 import random
+import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +17,17 @@ import uuid
 
 HARDWARE = "ulanzi-tc001-esp32-4mb"
 TIMEZONE = "EST5EDT,M3.2.0,M11.1.0"
+
+_worker = threading.local()
+
+
+def init_local_worker():
+    # Only direct HTTP(S). No proxy discovery or redirect to a different host.
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.HTTPHandler, urllib.request.HTTPSHandler,
+                    urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor):
+        opener.add_handler(handler())
+    _worker.open = opener.open
 
 
 def api(base_url, path, credential, payload):
@@ -22,7 +37,8 @@ def api(base_url, path, credential, payload):
         headers={"Authorization": "Bearer " + credential, "Content-Type": "application/json",
                  "User-Agent": "SugarClock-Simulator/2"},
     )
-    with urllib.request.urlopen(request, timeout=15) as response:
+    open_request = getattr(_worker, "open", urllib.request.urlopen)
+    with open_request(request, timeout=15) as response:
         return json.loads(response.read(64 * 1024))
 
 
@@ -177,10 +193,59 @@ def visit(base_url, clock, **options):
         raise
 
 
+def parallel_safe(server, clocks):
+    # Accept only explicit loopback origins. Never resolve a hostname to decide.
+    if not re.fullmatch(r"https?://(?:127[.]0[.]0[.]1|\[::1\])(?::[0-9]{1,5})?/?", server):
+        return False
+    ids, credentials = set(), set()
+    for clock in clocks:
+        installation, credential = clock.get("installation_id"), clock.get("credential")
+        if (clock.get("registered") is not True or not isinstance(installation, str)
+                or not isinstance(credential, str) or not installation or not credential):
+            return False
+        ids.add(installation.lower())
+        credentials.add(credential)
+    return len(ids) == len(credentials) == len(clocks)
+
+
+def visit_results(args, clocks, records):
+    checkpoint = threading.Lock()
+
+    def process(index):
+        clock = clocks[index]
+        try:
+            return visit(args.server, clock, legacy=args.legacy, features=args.features,
+                         simulate_updates=args.simulate_updates)
+        except (OSError, ValueError, KeyError) as error:
+            failures = clock["failures"] = clock.get("failures", 0) + 1
+            clock["next_checkin_at"] = time.time() + min(900, 15 * 2 ** min(failures - 1, 6))
+            # Do not echo arbitrary exception bodies or credential-bearing data.
+            print(f"visit failed: {type(error).__name__}; HTTP {getattr(error, 'code', 'n/a')}", flush=True)
+            return None
+        finally:
+            # Publish only this visit's state, never another in-flight mutation.
+            with checkpoint:
+                records[index] = encode_clock(clock)
+                write_snapshot(args.state, records)
+
+    due = (i for i, clock in enumerate(clocks)
+           if args.once or clock.get("next_checkin_at", 0) <= time.time())
+    if args.workers == 1 or len(clocks) < 2 or not parallel_safe(args.server, clocks):
+        yield from map(process, due)
+        return
+
+    # Bound submitted work too. On interruption only this batch can drain.
+    with ThreadPoolExecutor(args.workers, initializer=init_local_worker) as pool:
+        while batch := list(islice(due, args.workers)):
+            yield from pool.map(process, batch)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", default="http://127.0.0.1:8080")
     parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--workers", type=int, choices=range(1, 17), default=1, metavar="1-16",
+                        help="parallel visits for registered loopback clocks only (default: 1)")
     parser.add_argument("--state", default="simulator-state.json")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--legacy", action="store_true", help="omit capabilities/features and use legacy cadence")
@@ -193,22 +258,10 @@ def main():
     records = save_state(args.state, clocks)
     while True:
         checked, delivered = 0, 0
-        for index, clock in enumerate(clocks[:args.count]):
-            if not args.once and clock.get("next_checkin_at", 0) > time.time():
-                continue
-            try:
-                delivered += visit(args.server, clock, legacy=args.legacy, features=args.features,
-                                   simulate_updates=args.simulate_updates)
+        for result in visit_results(args, clocks[:args.count], records):
+            if result is not None:
+                delivered += result
                 checked += 1
-            except (OSError, ValueError, KeyError) as error:
-                failures = clock["failures"] = clock.get("failures", 0) + 1
-                clock["next_checkin_at"] = time.time() + min(900, 15 * 2 ** min(failures - 1, 6))
-                # Do not echo arbitrary exception bodies or credential-bearing data.
-                print(f"visit failed: {type(error).__name__}; HTTP {getattr(error, 'code', 'n/a')}", flush=True)
-            finally:
-                # A visit can change only this clock, even on a partial failure.
-                records[index] = encode_clock(clock)
-                write_snapshot(args.state, records)
         if checked:
             print(f"checked in {checked} clocks; processed {delivered} commands", flush=True)
         if args.once:

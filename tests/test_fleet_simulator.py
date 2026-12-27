@@ -1,6 +1,8 @@
+import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -132,3 +134,133 @@ class SimulatorTests(unittest.TestCase):
                  self.assertRaises(KeyboardInterrupt):
                 sim.main()
             self.assertEqual(sim.load_state(path, 0), [self.clock, {**other, 'registered': True}])
+
+
+class LocalWorkerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = os.path.join(temp.name, 'state.json')
+        self.clocks = [dict(sim.new_clock(i), registered=True) for i in range(4)]
+        self.argv = ['simulator', '--state', self.path, '--count', '3', '--once']
+
+    def run_once(self, *options):
+        sim.save_state(self.path, self.clocks)
+        with mock.patch('sys.argv', self.argv + list(options)):
+            sim.main()
+        return sim.load_state(self.path, 0)
+
+    def test_only_unique_registered_loopback_clocks_use_workers(self):
+        for server in ('http://127.0.0.1:8080', 'https://[::1]/'):
+            self.assertTrue(sim.parallel_safe(server, self.clocks))
+        for server in ('https://fleet.invalid', 'http://127.0.0.1@fleet.invalid',
+                       'http://127.0.0.1.invalid', 'http://localhost', 'http://[::1]/proxy'):
+            self.assertFalse(sim.parallel_safe(server, self.clocks))
+        first = self.clocks[0]
+        with mock.patch.object(sim, 'ThreadPoolExecutor', side_effect=AssertionError), \
+             mock.patch.object(sim, 'api', return_value={'commands': []}) as api:
+            self.run_once()
+            self.run_once('--workers', '2', '--server', 'https://fleet.invalid')
+            for change in ({'installation_id': first['installation_id'].upper()},
+                           {'credential': first['credential']}, {'registered': False}):
+                with mock.patch.dict(self.clocks[1], change):
+                    self.run_once('--workers', '2')
+            self.assertEqual([c.args[1] for c in api.call_args_list[-4:]],
+                             ['/device/v1/check-in', '/device/v1/register',
+                              '/device/v1/check-in', '/device/v1/check-in'])
+
+    def test_worker_bounds_before_state_creation(self):
+        for count in ('0', '17'):
+            with mock.patch('sys.argv', self.argv + ['--workers', count]), \
+                 mock.patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                sim.main()
+            self.assertFalse(os.path.exists(self.path))
+
+    def test_partial_failure_checkpoints_do_not_include_in_flight_changes(self):
+        first, second, third, unselected = self.clocks
+        patch_started = threading.Event()
+        auth_saved = threading.Event()
+        snapshots = []
+        write = sim.write_snapshot
+
+        def capture(path, records):
+            write(path, records)
+            saved = sim.load_state(path, 0)
+            snapshots.append(saved)
+            if not saved[1]['registered']:
+                auth_saved.set()
+
+        def fake(url, path, credential, payload):
+            if credential == first['credential']:
+                if path.endswith('/check-in'):
+                    return {'commands': [dict(id='patch', type='config_patch', payload={})]}
+                patch_started.set()
+                self.assertTrue(auth_saved.wait(3))
+                raise OSError(credential)
+            if credential == second['credential']:
+                self.assertTrue(patch_started.wait(3))
+                raise HTTPError(url, 401, credential, {}, None)
+            self.assertEqual(credential, third['credential'])
+            return {'commands': [dict(id='channel', type='set_channel', payload={'channel': 'preview'})]}
+
+        with mock.patch.object(sim, 'api', fake), mock.patch.object(sim, 'write_snapshot', capture), \
+             mock.patch('sys.stdout', io.StringIO()) as output:
+            saved = self.run_once('--workers', '2')
+        # Fixture, initial save, then one checkpoint per visit in completion order.
+        self.assertEqual(len(snapshots), 5)
+        self.assertEqual(snapshots[2][0], first)
+        self.assertFalse(snapshots[2][1]['registered'])
+        self.assertEqual(snapshots[3][0]['completed_commands'], ['patch'])
+        self.assertEqual([c['failures'] for c in saved[:3]], [1, 1, 0])
+        self.assertEqual(saved[2]['channel'], 'preview')
+        self.assertEqual(saved[3], unselected)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertIn('checked in 1 clocks; processed 1 commands', output.getvalue())
+        for clock in self.clocks:
+            self.assertNotIn(clock['credential'], output.getvalue())
+
+    def test_interrupt_drains_only_current_batch_and_persists_partial_command(self):
+        barrier = threading.Barrier(2, timeout=3)
+
+        def fake(url, path, credential, payload):
+            if path.endswith('/check-in'):
+                barrier.wait()
+                if credential == self.clocks[0]['credential']:
+                    return {'commands': [dict(id='patch', type='config_patch', payload={})]}
+                return {'commands': []}
+            raise KeyboardInterrupt
+
+        with mock.patch.object(sim, 'api', fake), self.assertRaises(KeyboardInterrupt):
+            self.run_once('--workers', '2')
+        saved = sim.load_state(self.path, 0)
+        self.assertEqual(saved[0]['completed_commands'], ['patch'])
+        self.assertEqual(saved[1]['failures'], 0)
+        self.assertEqual(saved[2:], self.clocks[2:])
+
+    def test_workers_bypass_proxies_and_reject_redirects(self):
+        def redirect(handler, request):
+            self.assertEqual(request.host, '127.0.0.1:8080')
+            response = mock.Mock(code=302, msg='Found', info=lambda: {'location': 'https://fleet.invalid'})
+            return response
+
+        with mock.patch.object(sim.urllib.request.HTTPHandler, 'http_open', redirect), \
+             mock.patch.object(sim.urllib.request.HTTPSHandler, 'https_open', side_effect=AssertionError), \
+             mock.patch.object(sim.urllib.request, 'getproxies', side_effect=AssertionError), \
+             mock.patch.object(sim.urllib.request, 'urlopen', side_effect=AssertionError), \
+             mock.patch('sys.stdout', io.StringIO()) as output:
+            saved = self.run_once('--workers', '2')
+        self.assertEqual(output.getvalue().count('HTTP 302'), 3)
+        self.assertEqual([c['failures'] for c in saved[:3]], [1, 1, 1])
+
+    def test_continuous_pass_skips_future_clock_and_keeps_state_slots(self):
+        self.argv.remove('--once')
+        self.clocks[1]['next_checkin_at'] = 9999999999
+        with mock.patch.object(sim, 'api', return_value={'commands': []}) as api, \
+             mock.patch.object(sim.time, 'sleep', side_effect=KeyboardInterrupt), \
+             self.assertRaises(KeyboardInterrupt):
+            self.run_once('--workers', '2')
+        self.assertCountEqual([c.args[2] for c in api.call_args_list],
+                              [self.clocks[i]['credential'] for i in (0, 2)])
+        saved = sim.load_state(self.path, 0)
+        self.assertEqual(saved[1::2], self.clocks[1::2])
+        self.assertTrue(all('next_checkin_at' in c for c in saved[::2]))
