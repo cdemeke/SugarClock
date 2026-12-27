@@ -64,6 +64,16 @@ final class WireTests:XCTestCase {
         let response=try await client.request("settings.get")
         XCTAssertEqual((response["settings"] as? [String:Int])?["brightness"],77)
     }
+    @MainActor func testUntimedJoinStatusCannotInheritAnEarlierFastRead() async throws {
+        for probe in [true,false] {
+            let transport=MockTransport()
+            let client=ClockClient(transport:transport)
+            client.lastStatusWasQuick=true
+            try transport.response(["v":1,"id":1,"state":"applied","status":["trial":"connected"]])
+            _=try await client.request("status.get",fields:["trial_only":probe])
+            XCTAssertFalse(client.lastStatusWasQuick)
+        }
+    }
     @MainActor func testQueuedDoesNotMeanSaved() async throws {
         let transport=MockTransport();try transport.response(["v":1,"id":1,"state":"queued"])
         do {try await ClockClient(transport:transport).save(["brightness":88]);XCTFail("Must reject queued save")} catch {}

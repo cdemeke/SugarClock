@@ -946,6 +946,44 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             model.suspend()
         }
     }
+    func testDirectStatusFailureInvalidatesCurrentAndNextGrace() async {
+        for error:Error in [ClockError.rejected("busy"),CancellationError()] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
+            await model.connect(id)
+            defer {model.suspend()}
+            radio.operations=[]
+            var wait=Duration.seconds(20)
+            for tick in 1...2 {
+                radio.holdReadFor="identify"
+                let identify=Task {await model.identifyClock()}
+                await settle {radio.waiting != nil}
+                now += wait
+                wait=await model.foregroundHeartbeat {grace in
+                    guard tick==1 else {return XCTFail("A failed read cannot qualify the next tick")}
+                    radio.holdReadFor="status.get"
+                    let command=radio.waiting;radio.waiting=nil;command?.resume()
+                    _=await identify.value
+                    // A direct status request can fail without publishing a snapshot
+                    // or breaking the session. Exercise that path outside refresh().
+                    let read=Task {await model.command("status.get")}
+                    await settle {radio.waiting != nil}
+                    radio.holdReadFor=nil
+                    let pending=radio.waiting;radio.waiting=nil;pending?.resume(throwing:error)
+                    await read.value
+                    now += grace
+                }
+                if radio.waiting != nil {
+                    radio.holdReadFor=nil
+                    let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                    _=await identify.value
+                }
+                XCTAssertEqual(wait,tick==1 ? .milliseconds(19_200):.seconds(20))
+                XCTAssertTrue(model.canSend)
+            }
+            XCTAssertEqual(radio.operations,["identify","status.get","identify"])
+        }
+    }
     func testSlowStatusOrWarmReconnectRequiresAFastReadBeforeGrace() async {
         for drop in [false,true] {
             var now=ContinuousClock.now

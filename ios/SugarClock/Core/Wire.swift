@@ -81,6 +81,7 @@ public struct Reassembly {
     public let transport: ClockTransport
     private var nextID: UInt16=1
     private(set) var busy=false
+    var lastStatusWasQuick=false
     public var requestTimeout:TimeInterval
     private let pollDelay:UInt64
     public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
@@ -102,6 +103,9 @@ public struct Reassembly {
         throw ClockError.oversized
     }
     public func request(_ operation: String, fields: [String:Any]=[:]) async throws -> [String:Any] {
+        // Direct status reads (including Join verification) can bypass refreshStatus.
+        // Only a timed full refresh can qualify this session again.
+        if operation=="status.get" {lastStatusWasQuick=false}
         guard !busy else { throw ClockError.busy }
         guard nextID<UInt16.max else { transport.close();throw ClockError.disconnected }
         busy=true;defer {busy=false}

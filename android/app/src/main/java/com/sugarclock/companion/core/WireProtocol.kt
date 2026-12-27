@@ -155,6 +155,7 @@ class ClockClient(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : ClockRequesting {
     private var nextId: Int = 1
+    internal var lastStatusWasQuick = false
     internal var busy: Boolean = false
         private set
 
@@ -179,6 +180,9 @@ class ClockClient(
     }
 
     override suspend fun request(operation: String, fields: Map<String, Any?>): Map<String, Any?> {
+        // Direct status requests can bypass refreshStatus. Only a timed full
+        // refresh can qualify this session again.
+        if (operation == "status.get") lastStatusWasQuick = false
         if (busy) throw ClockError.Busy
         if (nextId >= 0xFFFF) {
             transport.close()

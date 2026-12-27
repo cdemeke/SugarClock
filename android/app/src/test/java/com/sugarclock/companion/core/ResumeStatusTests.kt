@@ -207,6 +207,39 @@ class ResumeStatusTests {
     }
 
     @Test
+    fun directStatusFailureInvalidatesCurrentAndNextGrace() = runTest {
+        for (cancel in listOf(false, true)) {
+            val radio = ResumeRadio()
+            val model = beforeTick(radio)
+            repeat(2) { tick ->
+                radio.hold = "identify"
+                radio.release = CompletableDeferred()
+                val command = async { model.identifyClock() }
+                delay(100)
+                radio.release.complete(Unit)
+                assertTrue(command.await())
+                if (tick == 0) {
+                    // Fail a direct read outside refresh() without dropping this session.
+                    radio.hold = "status.get"
+                    radio.release = CompletableDeferred()
+                    val read = async { model.command("status.get") }
+                    runCurrent()
+                    assertEquals("status.get", radio.operations.last())
+                    radio.hold = null
+                    if (cancel) read.cancel() else radio.release.completeExceptionally(ClockError.Rejected("busy"))
+                    read.join()
+                    assertTrue(model.state.value.canSend)
+                }
+                delay(19_900)
+            }
+            assertEquals(listOf("identify", "status.get", "identify"), radio.operations)
+            delay(51)
+            assertEquals(listOf("identify", "status.get", "identify", "status.get"), radio.operations)
+            model.suspend()
+        }
+    }
+
+    @Test
     fun slowOrReconnectedLinksAndPendingEditsKeepTheRegularTick() = runTest {
         for (mode in listOf("slow", "reconnect", "edit")) {
             val radio = ResumeRadio().apply { withSchema = true }

@@ -315,9 +315,6 @@ class ClockCoordinator(
     private var selectionRequest: String = UUID.randomUUID().toString()
     private var healthJob: Job? = null
     private var lastStatusAttemptEndedMs: Long? = null
-    // Cancelling an in-flight BLE read tears down the link. Only advance one
-    // if this session's last status fit within the grace window.
-    private var lastStatusWasQuick = false
     // A save includes its readback. Identify owns the wire without setting state.busy.
     private class ForegroundControl { var succeeded = false }
     private var latestControl: ForegroundControl? = null
@@ -781,7 +778,7 @@ class ClockCoordinator(
     private suspend fun foregroundHeartbeat(): Long {
         val active = client as? ClockClient
         if (active != null && active.busy) {
-            if (!lastStatusWasQuick) return HEALTH_INTERVAL_MS
+            if (!active.lastStatusWasQuick) return HEALTH_INTERVAL_MS
             val command = latestControl?.takeUnless { it.succeeded } ?: return HEALTH_INTERVAL_MS
             val previous = lastStatusAttemptEndedMs ?: return HEALTH_INTERVAL_MS
             val identity = verifiedBluetooth() ?: return HEALTH_INTERVAL_MS
@@ -790,8 +787,8 @@ class ClockCoordinator(
             val now = elapsedMs()
             val elapsed = now - tick
             if (!foreground || latestControl !== command || !command.succeeded ||
-                client !== active || active.busy || _state.value.busy || _state.value.pendingChangeCount != 0 ||
-                verifiedBluetooth() != identity ||
+                client !== active || !active.lastStatusWasQuick || active.busy || _state.value.busy ||
+                _state.value.pendingChangeCount != 0 || verifiedBluetooth() != identity ||
                 settingsUpdateJob != null || reconnectJob != null || lastStatusAttemptEndedMs != previous ||
                 now - previous < HEALTH_INTERVAL_MS || elapsed >= HEALTH_INTERVAL_MS
             ) return (HEALTH_INTERVAL_MS - elapsed).coerceAtLeast(0L)
@@ -1184,7 +1181,6 @@ class ClockCoordinator(
         val selectedNow = SavedClock(identity, peripheralId, saved.nickname, host)
         _state.update { it.copy(selected = selectedNow) }
         if (draftClockId != identity) restoreLocalSettings(selectedNow)
-        lastStatusWasQuick = false
         client = next
         _state.update { it.copy(hello = greeting, activeLink = link, connectionState = "Loading settings…") }
 
@@ -1391,7 +1387,6 @@ class ClockCoordinator(
 
     private suspend fun refreshStatus() {
         val activeClient = client ?: throw ClockError.Disconnected
-        lastStatusWasQuick = false
         val started = elapsedMs()
         val loadedStatus = try {
             activeClient.request("status.get")["status"].asStringMapOrNull() ?: emptyMap()
@@ -1402,7 +1397,9 @@ class ClockCoordinator(
         }
         coroutineContext.ensureActive()
         if (client !== activeClient) throw ClockError.Disconnected
-        lastStatusWasQuick = loadedStatus.isNotEmpty() && elapsedMs() - started <= CONTROL_GRACE_MS
+        if (activeClient is ClockClient) {
+            activeClient.lastStatusWasQuick = loadedStatus.isNotEmpty() && elapsedMs() - started <= CONTROL_GRACE_MS
+        }
         _state.update { it.copy(status = loadedStatus, lastStatusRefreshMs = nowMs()) }
     }
 

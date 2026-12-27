@@ -221,9 +221,6 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var lastStatusAttemptEnded:ContinuousClock.Instant?
     private static let healthInterval:TimeInterval=20
     private static let controlGrace=Duration.milliseconds(800)
-    // Cancelling an in-flight BLE read tears down the link. Only advance one
-    // if this session's last status fit within the grace window.
-    private var lastStatusWasQuick=false
     // A save includes its readback. Identify owns the wire without setting model.busy.
     private final class ForegroundControl {var succeeded=false}
     private var latestControl:ForegroundControl?
@@ -484,13 +481,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     func foregroundHeartbeat(sleep:(Duration) async throws -> Void = {try await Task.sleep(for:$0)}) async -> Duration {
         let interval=Duration.seconds(Self.healthInterval)
         if let active=client as? ClockClient,active.busy {
-            guard lastStatusWasQuick,let control=latestControl,!control.succeeded,let identity=verifiedBluetooth,
+            guard active.lastStatusWasQuick,let control=latestControl,!control.succeeded,let identity=verifiedBluetooth,
                   let previous=lastStatusAttemptEnded else {return interval}
             let tick=statusNow()
             do {try await sleep(Self.controlGrace)} catch {return interval}
             let now=statusNow(),elapsed=tick.duration(to:now)
             guard !Task.isCancelled,foreground,latestControl === control,control.succeeded,
-                  client === active,!active.busy,!busy,pendingChangeCount==0,verifiedBluetooth==identity,
+                  client === active,active.lastStatusWasQuick,!active.busy,!busy,
+                  pendingChangeCount==0,verifiedBluetooth==identity,
                   settingsUpdateTask==nil,reconnectTask==nil,lastStatusAttemptEnded==previous,
                   previous.duration(to:now)>=interval,elapsed<interval else {
                 return max(.zero,interval-elapsed)
@@ -784,7 +782,6 @@ private struct EstablishedRoute:@unchecked Sendable {
         selected=SavedClock(id:identity,peripheral:id,nickname:saved.nickname,host:host)
         // A saved clock found under a new peripheral ID keeps its workspace.
         if draftClockID != identity,let selected {restoreLocalSettings(for:selected)}
-        lastStatusWasQuick=false
         client=next;hello=greeting;activeLink=link
         connectionState="Loading settings…"
         try await refreshSettings()
@@ -937,13 +934,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     private func refreshStatus() async throws {
         guard let client else {throw ClockError.disconnected}
-        lastStatusWasQuick=false
         let started=statusNow()
         do {
             let loadedStatus=try await client.request("status.get")["status"] as? [String:Any] ?? [:]
             try Task.checkCancellation()
             guard self.client === client else {throw ClockError.disconnected}
-            lastStatusWasQuick = !loadedStatus.isEmpty && started.duration(to:statusNow())<=Self.controlGrace
+            if let ble=client as? ClockClient {
+                ble.lastStatusWasQuick = !loadedStatus.isEmpty && started.duration(to:statusNow())<=Self.controlGrace
+            }
             status=loadedStatus;lastStatusRefresh=Date()
         } catch {
             // Failures and cancellations get the same cooldown without publishing a snapshot.
