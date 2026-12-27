@@ -610,6 +610,7 @@ class LocalClockNetwork(
     companion object {
         internal suspend fun probeHost(host: String, http: LocalHTTP): LocalClockCandidate? {
             suspend fun getJson(path: String, timeoutMs: Int): Map<String, Any?>? {
+                coroutineContext.ensureActive()
                 val resp = runCatching {
                     http.send(LocalHttpRequest("GET", "http://$host$path", timeoutMs = timeoutMs))
                 }.getOrNull() ?: return null

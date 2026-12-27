@@ -83,7 +83,6 @@ import com.sugarclock.companion.ui.components.SugarHeroIconButton
 import com.sugarclock.companion.ui.components.SugarHeroShell
 import com.sugarclock.companion.ui.components.SugarListRow
 import com.sugarclock.companion.ui.components.SugarTheme
-import kotlinx.coroutines.delay
 import java.util.Locale
 
 private data class MiniClockInfo(
@@ -108,10 +107,7 @@ fun MyClocksScreen(
 
     LaunchedEffect(previewMode) {
         if (previewMode) return@LaunchedEffect
-        while (true) {
-            coordinator.refreshAvailability()
-            delay(15_000L)
-        }
+        coordinator.pollAvailability()
     }
 
     val hasFreshLiveReading = remember(state.sessionReady, state.status, state.settings) {

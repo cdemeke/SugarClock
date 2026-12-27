@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -464,5 +465,260 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals("Bedroom", coordinator.state.value.selected?.nickname)
         assertTrue("device_name" in coordinator.state.value.settingsDraft.changed)
         assertEquals("Bedroom", coordinator.state.value.settingsDraft.text["device_name"])
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AvailabilityPollingTests {
+    private val desk = SavedClock("ABCDEF123456", "p1", "Desk", "192.0.2.1")
+    private val office = SavedClock("FFEEDDCCBBAA", "p2", "Office", "192.0.2.2")
+
+    private inner class Library(
+        scope: TestScope,
+        clocks: List<SavedClock> = listOf(desk, office),
+    ) {
+        private val scheduler = scope.testScheduler
+        var deskOffline = false
+        var reassigned = false
+        var beforeReply: suspend (LocalHttpRequest) -> Unit = {}
+        var sweeps = 0
+        val http = StubLocalHTTP { request ->
+            beforeReply(request)
+            kotlinx.coroutines.delay(20)
+            val atDesk = request.url.startsWith("http://${desk.host}/")
+            if (atDesk && deskOffline) throw java.io.IOException()
+            val mac = if (atDesk && !reassigned) "56:34:12:EF:CD:AB" else "AA:BB:CC:DD:EE:FF"
+            val body = if (request.url.endsWith("/api/status")) {
+                """{"firmware_version":"0.3.7","glucose":118}"""
+            } else """{"mac":"$mac"}"""
+            LocalHttpResponse(200, body.toByteArray())
+        }
+        // The selected clock has its own reconnect path. Count only availability traffic.
+        private val network = LocalClockNetwork(
+            http = StubLocalHTTP { kotlinx.coroutines.awaitCancellation() },
+            probeHttp = http,
+            hosts = { sweeps++; emptyList() },
+            nowMs = { scheduler.currentTime },
+        )
+        val model = ClockCoordinator(
+            StubConnectionTransport(), network, scope = scope.backgroundScope, nowMs = { scheduler.currentTime },
+        )
+        val screen = scope.backgroundScope.launch { model.pollAvailability() }
+        val row get() = model.state.value.listStatus(desk)?.second
+
+        init {
+            model.applyPreviewState { it.copy(clocks = clocks) }
+            model.resume()
+        }
+
+        fun advance(ms: Long) {
+            scheduler.advanceTimeBy(ms)
+            scheduler.runCurrent()
+        }
+
+        fun background(ms: Long) {
+            model.suspend()
+            advance(ms)
+            model.resume()
+            scheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun returningChecksSavedIdentityAndKeepsTheOriginalDiscoveryDeadline() = runTest {
+        for (recovering in listOf(true, false)) {
+            with(Library(this)) {
+                deskOffline = recovering
+                advance(140)
+                val initial = if (recovering) "Not connected" else "Connected"
+                assertEquals(initial, row)
+                deskOffline = false
+                reassigned = !recovering
+                background(2_000)
+                advance(39)
+                assertEquals(initial, row)
+                advance(1)
+                assertEquals(if (recovering) "Connected" else "Not connected", row)
+                assertEquals(if (recovering) 1 else 0, sweeps)
+                assertEquals(desk, model.state.value.clocks.first())
+
+                // A miss must not spend the pending discovery opportunity or reset the timer.
+                advance(12_859)
+                val before = http.requests.size
+                advance(1)
+                assertEquals(before + 2, http.requests.size)
+                advance(40)
+                assertEquals(1, sweeps)
+                screen.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun repeatedReturnsAllowOneExtraPassEvenAcrossAPollBoundary() = runTest {
+        with(Library(this)) {
+            advance(140)
+            repeat(10) {
+                background(1_100)
+                model.resume()
+                advance(50)
+            }
+            assertEquals(8, http.requests.size)
+            assertEquals(0, sweeps)
+            advance(3_500) // 15,140 ms, just after the regular check
+            assertEquals(12, http.requests.size)
+            background(1_000)
+            advance(50)
+            assertEquals(12, http.requests.size)
+            background(1_000)
+            advance(50)
+            assertEquals(16, http.requests.size)
+        }
+    }
+
+    @Test
+    fun shortAndNearDueReturnsOrLargeLibrariesKeepRegularTraffic() = runTest {
+        with(Library(this)) {
+            advance(140)
+            model.resume()
+            background(999)
+            advance(11_401)
+            background(2_000)
+            advance(499)
+            assertEquals(4, http.requests.size)
+            advance(1)
+            assertEquals(6, http.requests.size)
+            screen.cancel()
+        }
+        val many = List(64) { desk.copy(id = "clock-$it", host = "192.0.2.${it + 1}") }
+        with(Library(this, many)) {
+            advance(140)
+            background(2_000)
+            advance(100)
+            assertEquals(128, http.requests.size)
+            assertEquals(1, sweeps)
+        }
+    }
+
+    @Test
+    fun stalledResumeReadCannotBlockOrOverwriteTheRegularPoll() = runTest {
+        with(Library(this)) {
+            advance(140)
+            val release = CompletableDeferred<Unit>()
+            beforeReply = {
+                if (it.url.startsWith("http://${desk.host}/")) {
+                    withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+                }
+            }
+            background(2_000)
+            advance(100)
+            beforeReply = {}
+            reassigned = true
+            advance(12_840)
+            assertEquals("Not connected", row)
+            assertEquals(1, sweeps)
+            assertEquals(11, http.requests.size)
+            reassigned = false
+            release.complete(Unit)
+            advance(100)
+            assertEquals(11, http.requests.size)
+            assertEquals("Not connected", row)
+        }
+    }
+
+    @Test
+    fun offlineReturnsNeverSpendDiscoveryCooldowns() = runTest {
+        with(Library(this)) {
+            beforeReply = { throw java.io.IOException() }
+            advance(100)
+            repeat(10) { background(1_100) }
+            assertEquals(4, http.requests.size)
+            assertEquals(1, sweeps)
+            assertEquals("Not connected", row)
+            advance(108_900)
+            assertEquals(2, sweeps)
+            assertEquals(20, http.requests.size)
+        }
+    }
+
+    @Test
+    fun returningDuringAnActivePassDoesNotLaunchMoreProbes() = runTest {
+        with(Library(this)) {
+            val release = CompletableDeferred<Unit>()
+            beforeReply = { withContext(kotlinx.coroutines.NonCancellable) { release.await() } }
+            advance(100)
+            background(2_000)
+            advance(100)
+            assertEquals(2, http.requests.size)
+            release.complete(Unit)
+        }
+    }
+
+    @Test
+    fun aPassThatEndsWhileAwayIsNotRestartedOnReturn() = runTest {
+        with(Library(this)) {
+            beforeReply = { kotlinx.coroutines.delay(500) }
+            advance(100)
+            model.suspend()
+            advance(2_000)
+            val before = http.requests.size
+            model.resume()
+            advance(100)
+            assertEquals(before, http.requests.size)
+        }
+    }
+
+    @Test
+    fun slowSiblingDoesNotDelayTheRecoveredRow() = runTest {
+        with(Library(this)) {
+            deskOffline = true
+            advance(140)
+            assertEquals("Not connected", row)
+            deskOffline = false
+            beforeReply = {
+                if (it.url.startsWith("http://${office.host}/")) kotlinx.coroutines.awaitCancellation()
+            }
+            background(2_000)
+            advance(40)
+            assertEquals("Connected", row)
+            assertEquals(6, http.requests.size)
+            assertEquals(1, sweeps)
+        }
+    }
+
+    @Test
+    fun selectedAndHostlessRowsAreSkippedAndMovedRowsIgnoreLateReplies() = runTest {
+        val noHost = SavedClock("123456ABCDEF", "p3", "Kitchen")
+        with(Library(this, listOf(desk, office, noHost))) {
+            model.applyPreviewState { it.copy(selected = office, sessionReady = true) }
+            advance(140)
+            reassigned = true
+            background(2_000)
+            advance(25)
+            model.applyPreviewState { it.copy(clocks = listOf(desk.copy(host = "192.0.2.10"), office, noHost)) }
+            advance(20)
+            assertEquals(4, http.requests.size)
+            assertTrue(http.requests.all { it.url.startsWith("http://${desk.host}/") })
+            assertEquals("Connected", row)
+            assertEquals(1, sweeps)
+        }
+    }
+
+    @Test
+    fun leavingTheListOrBackgroundingCancelsEarlyWork() = runTest {
+        for (leave in listOf(false, true)) {
+            with(Library(this)) {
+                advance(140)
+                reassigned = true
+                background(2_000)
+                advance(10)
+                if (leave) screen.cancel() else model.suspend()
+                advance(20_000)
+                assertEquals(6, http.requests.size)
+                assertEquals("Connected", row)
+                assertEquals(0, sweeps)
+                screen.cancel()
+            }
+        }
     }
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1166,6 +1167,72 @@ class ClockCoordinator(
         if (changed) {
             _state.update { it.copy(clocks = updated, selected = selected) }
             remember()
+        }
+    }
+
+    private var lastResumeProbeMs: Long? = null
+
+    /** Owned by the My Clocks effect. Only the regular pass can start discovery. */
+    internal suspend fun pollAvailability() = coroutineScope {
+        val intervalMs = 15_000L
+        var nextPollMs: Long? = null
+        var early: Job? = null
+        launch {
+            while (isActive) {
+                state.first { !it.foreground }
+                early?.cancel()
+                val sleepingAtStop = nextPollMs != null
+                val stopped = nowMs()
+                state.first { it.foreground }
+
+                // Skip active checks, brief stops and returns just before the regular poll.
+                val due = nextPollMs ?: continue
+                val now = nowMs()
+                if (!sleepingAtStop || early?.isCompleted == false ||
+                    now - stopped < 1_000L || due - now < 1_000L ||
+                    lastResumeProbeMs?.let { now - it < intervalMs } == true
+                ) continue
+                early = launch { probeSavedRowsOnReturn() }
+            }
+        }
+
+        while (isActive) {
+            refreshAvailability()
+            nextPollMs = nowMs() + intervalMs
+            delay(intervalMs)
+            nextPollMs = null
+            // A cancelled HTTP read can still be draining. Keep the original deadline.
+            early?.cancel()
+        }
+    }
+
+    private suspend fun probeSavedRowsOnReturn() = coroutineScope {
+        val net = localNetwork ?: return@coroutineScope
+        val current = state.value
+        val clocks = current.clocks
+        if (!current.foreground || clocks.size !in 2..8 || clocks.distinctBy { it.id }.size != clocks.size) {
+            return@coroutineScope
+        }
+
+        val saved = clocks.filter { it.id != current.selected?.id && !it.host.isNullOrBlank() }
+        if (saved.isEmpty()) return@coroutineScope
+        lastResumeProbeMs = nowMs()
+        // Publish each verified row independently of slow siblings.
+        for (clock in saved) {
+            val host = clock.host ?: continue
+            launch {
+                val start = state.value
+                if (!start.foreground || start.clocks !== clocks || start.selected?.id == clock.id) return@launch
+                val result = if (net.isAvailable(host, clock.id)) {
+                    ClockAvailability.OnWiFi(host)
+                } else ClockAvailability.NotFound
+                coroutineContext.ensureActive()
+                _state.update { latest ->
+                    if (!latest.foreground || latest.selected?.id == clock.id ||
+                        latest.clocks !== clocks || latest.availability[clock.id] == result
+                    ) latest else latest.copy(availability = latest.availability + (clock.id to result))
+                }
+            }
         }
     }
 
