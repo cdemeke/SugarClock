@@ -67,4 +67,27 @@ int main() {
  assert(FastLED.last[7].r=='H');
  reading.glucose=40;frame('G');reading.glucose=100;
  now=identifyUntil;frame('G');
+
+ // A stale low releases the display to a pending passkey. Losing the first
+ // six transfers must not leave the obsolete reading until a periodic refresh.
+ reading.glucose=40;
+ passkeyUntil=now+30000;
+ display_begin_frame();
+ display_draw_glucose(reading.glucose,1,false);
+ display_show();
+ ble_render();
+ display_end_frame();
+ const auto low=FastLED;
+ stale=true;
+ FastLED.drops_remaining=6;
+ for(unsigned ms=0;ms<=601;++ms) {
+  ++now;
+  const int before=FastLED.shows;
+  display_begin_frame();
+  ble_render();
+  display_end_frame();
+  const bool send=ms==0 || (ms<=126 && ms%25==1) || ms==601;
+  assert(FastLED.shows==before+int(send));
+  assert((memcmp(low.last,FastLED.last,sizeof(low.last))==0)==(ms<126));
+ }
 }

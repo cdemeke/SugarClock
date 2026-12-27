@@ -139,9 +139,12 @@ static void update_leds(bool direct) {
     // Count attempts for the current change. Zero means periodic refresh only.
     static uint8_t attempts = 0;
     constexpr uint8_t glucose_attempts = 7;
+    // After sending a visible reading, allow seven transfers to replace it
+    // even if the next screen changes again during recovery.
+    static uint8_t glucose_clear_remaining = 0;
     constexpr uint32_t refresh_ms = 600;
-    // Half a normal render interval spaces out fast pairing submissions while
-    // allowing the next 50 ms render to retry even with scheduling jitter.
+    // Schedule fast pairing retries relative to the first repeat. Leave the
+    // periodic deadline intact and allow each normal 50 ms render to retry.
     constexpr uint32_t retry_gap_ms = 25;
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
     const uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
@@ -151,7 +154,7 @@ static void update_leds(bool direct) {
     const uint32_t elapsed = uint32_t(millis() - last_refresh_ms);
     const bool periodic = elapsed >= refresh_ms;
     const bool refresh = direct || attempts == 1 || periodic;
-    const bool retry = attempts >= 2 && (frame_has_glucose || elapsed >= retry_gap_ms);
+    const bool retry = attempts >= 2 && (frame_has_glucose || elapsed >= (attempts - 1) * retry_gap_ms);
     // An unchanged forced frame (e.g. snooze) is an extra opportunity to
     // restore a blank panel. Keep the next periodic refresh on schedule.
     const bool send = refresh || retry || frame_forced;
@@ -190,10 +193,13 @@ static void update_leds(bool direct) {
     if (refresh || changed) last_refresh_ms = millis();
     FastLED.show(output_brightness);
     last_brightness = output_brightness;
+    if (frame_has_glucose && output_brightness != 0) glucose_clear_remaining = glucose_attempts;
+    else if (glucose_clear_remaining) --glucose_clear_remaining;
     if (changed) attempts = 1;
     else if (attempts == 1) attempts = 2;
     // A forced flash counts toward an active burst without ending it early.
-    else if (attempts != 0 && frame_has_glucose && !periodic && attempts + 1 < glucose_attempts) ++attempts;
+    else if (attempts != 0 && (frame_has_glucose || glucose_clear_remaining) &&
+             !periodic && attempts + 1 < glucose_attempts) ++attempts;
     else attempts = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
