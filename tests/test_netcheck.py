@@ -38,6 +38,9 @@ class NetcheckTests(unittest.TestCase):
             source = (ROOT / "src/http_client.cpp").read_text()
             (pathlib.Path(tmp) / "http_due.inc").write_text(
                 source[source.index("bool http_fetch_due_within("):source.index("// Delta tracking")])
+            start = source.index("if(!force && (", source.index("void http_loop("))
+            (pathlib.Path(tmp) / "http_start.inc").write_text(
+                source[start:source.index("return;", start)] + "return false;\n")
             exe = str(pathlib.Path(tmp) / "fetch-due")
             subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                             "-Iinclude", "-I" + tmp, "tests/test_fetch_due.cpp", "-o", exe],
