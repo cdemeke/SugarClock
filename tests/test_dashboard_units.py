@@ -71,7 +71,7 @@ require(process.argv[1]);
 const html=fs.readFileSync(process.argv[2],'utf8');
 global.I18n=require('./tests/i18n_harness.cjs');
 const nodes={};global.document={getElementById:id=>nodes[id]||(nodes[id]={})};
-const source=html.slice(html.indexOf('let readingUnits = null;'),html.indexOf('async function refresh()'));
+const source=html.slice(html.indexOf('let readingUnits = null;'),html.indexOf('async function refresh('));
 vm.runInThisContext(`const trendMap={Flat:'→'}, colorMap={green:'color-green',gray:'color-gray'};
 function fmtAge(s){return s+'s ago';}\n`+source+`
 readingUnits=true;latestReading={valid:true,glucose:130,delta:0,trend:'Flat',color:'green',data_age_sec:42};renderReading();`);

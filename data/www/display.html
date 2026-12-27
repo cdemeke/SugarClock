@@ -191,13 +191,16 @@
             advanceAge();renderReading();
         }
 
-        // A frame can retire a pending reply, but only public status can supply a reading.
-        // Coalesce changes behind one request and allow at most one extra GET per five seconds.
-        function readingChanged(){
-            if(document.hidden||changingDisplay)return;
+        function revisionVisible(){
+            if(document.hidden||changingDisplay||liveDisplay.stopped)return false;
             const card=document.querySelector('.display-hero-card');
             const rect=card?.getBoundingClientRect?.();
-            if(rect?.height && (rect.bottom<=0 || rect.top>=innerHeight) && !card.contains(document.activeElement))return;
+            return !rect?.height || (rect.bottom>0 && rect.top<innerHeight) || card.contains(document.activeElement);
+        }
+        // A frame can retire a pending reply, but only public status can supply a reading.
+        // Allow one revision refresh per five seconds, including at most one early retry.
+        function readingChanged(){
+            if(!revisionVisible())return;
             revisionSupported=true;
             if(statusPending){
                 statusPending.superseded=true;
@@ -205,7 +208,7 @@
             }else if(!revisionCoolingDown){
                 revisionCoolingDown=true;
                 setTimeout(()=>{revisionCoolingDown=false;},5000);
-                refresh();
+                refresh({revision:true});
             }
         }
         // Navigation and visibility refreshes take precedence over a queued hint.
@@ -218,14 +221,14 @@
             if((revisionSupported||'data_age_sec' in d)&&!Number.isSafeInteger(d.data_age_sec))return false;
             return !('delta' in d)||Number.isFinite(d.delta);
         }
-        async function refresh(){
+        async function refresh({revision=false}={}){
             // A successful in-flight GET covers a heartbeat. If it fails, keep the missed poll.
             if(statusPending){statusPending.heartbeatDue=true;return;}
-            const request=statusPending={again:false,recheck:false,superseded:false,heartbeatDue:false};
+            const request=statusPending={revision,again:false,recheck:false,superseded:false,heartbeatDue:false};
             const asked={mono:performance.now(),wall:Date.now()};
             const controller=new AbortController();
             resumeQueued=false; // Any new GET covers an earlier return.
-            const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden;
+            const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden||(revision&&liveDisplay.stopped);
             // Release the slot even if a cancelled fetch or JSON body settles much later.
             function finish(){
                 if(statusPending!==request)return;
@@ -244,14 +247,23 @@
                 request.cancel();
             },STATUS_TIMEOUT_MS);
             try{
-                const sr=await fetch('/api/status',{signal:controller.signal,cache:'no-store',mode:'same-origin',redirect:'error'});
+                const getStatus=()=>fetch('/api/status',{signal:controller.signal,cache:'no-store',mode:'same-origin',redirect:'error'});
+                // Retry only the first fetch rejection, sharing the slot, deadline and age origin.
+                // A due heartbeat already has priority in finish().
+                let retriedRevision=false;
+                const sr=await getStatus().catch(error=>{
+                    if(!revision||error?.name!=='TypeError'||obsolete()||request.heartbeatDue||
+                       sinceStatus(asked)>=1000||!revisionVisible())throw error;
+                    retriedRevision=true;
+                    return getStatus();
+                });
                 if(obsolete())return;
                 if(!sr.ok||sr.status!==200)throw new Error('Status unavailable');
                 const d=await sr.json();
                 if(obsolete())return;
                 // A sleeping device can deliver a reply long after it was sent. Ask again instead of showing it.
                 if(sinceStatus(asked)>STATUS_TIMEOUT_MS){
-                    if(retriedLateStatus)throw new Error('Expired status');
+                    if(retriedRevision||retriedLateStatus)throw new Error('Expired status');
                     retriedLateStatus=request.again=true;
                     return;
                 }
@@ -293,6 +305,7 @@
 
         async function changeDisplay(direction){
             if(changingDisplay)return;
+            if(statusPending?.revision)statusPending.superseded=true;
             changingDisplay=true;
             const status=document.getElementById('display-control-status');
             const buttons=document.querySelectorAll('.display-nav-btn');
@@ -330,6 +343,9 @@
                 statusPending.cancel();
             }else refreshAfterChange();
         }
+        globalThis.addEventListener?.('pagehide',()=>{
+            if(statusPending?.revision)statusPending.superseded=true;
+        });
         document.addEventListener('visibilitychange',()=>{
             if(document.hidden){
                 if(statusPending)statusPending.superseded=true;

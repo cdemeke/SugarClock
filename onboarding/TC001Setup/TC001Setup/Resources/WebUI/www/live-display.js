@@ -105,6 +105,7 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode, onReadingChange
     refresh();
     return {
         refresh,
+        get stopped() { return stopped; },
         // The navigation POST schedules its own status read. A pre-POST frame may still arrive.
         resetRevision() { revision = null; },
         stop() {

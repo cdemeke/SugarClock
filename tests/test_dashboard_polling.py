@@ -36,7 +36,7 @@ const context=vm.createContext({console,document,localStorage:{getItem(){},setIt
         const request={url,options,at:now,done:false,
             respond(response){request.done=true;resolve(response);},
             reply(body){request.done=true;resolve({ok:true,status:200,json:async()=>body});},
-            fail(){request.done=true;reject(new Error('network'));}};
+            fail(error=new Error('network')){request.done=true;reject(error);}};
         requests.push(request);
         options.signal?.addEventListener('abort',()=>request.fail());
     })});
@@ -67,6 +67,8 @@ class DashboardPollingTests(unittest.TestCase):
             document.querySelector=q=>q==='.display-hero-card'?card:node();
             const listeners=[];
             document.addEventListener=(name,fn)=>{if(name==='visibilitychange')listeners.push(fn);};
+            document.removeEventListener=(name,fn)=>listeners.splice(listeners.indexOf(fn),1);
+            context.addEventListener=(name,fn)=>events[name]=fn;
             const hide=hidden=>{document.hidden=hidden;listeners.forEach(fn=>fn());};
             context.MatrixDisplay={draw(){}};
             vm.runInContext(fs.readFileSync('data/www/live-display.js','utf8'),context);
@@ -80,6 +82,12 @@ class DashboardPollingTests(unittest.TestCase):
                 await settle();
                 return req.options.headers;
             };
+            const startRevision=async()=>{
+                await answer(api,status(10));await send('00000001',200);
+                await advance(250);await send('00000002');
+                return pending(api)[0];
+            };
+            const drop=async request=>{request.fail(new TypeError('network'));await settle();};
         """)
 
     def test_public_reading_latency_across_heartbeat_phases(self):
@@ -161,6 +169,107 @@ class DashboardPollingTests(unittest.TestCase):
                     assert.ok(buttons.every(b=>b.disabled));assert.equal(age(),'Updated 5s ago');
                     await advance(4250);assert.equal(reads().at(-1).at,5000);
                 """.replace('CODE',str(code)))
+
+    def test_revision_retries_one_early_drop_with_the_original_deadline_and_age(self):
+        self.run_live(r"""
+            const first=await startRevision();
+            await advance(999);await drop(first);
+            assert.deepEqual(reads().map(r=>r.at),[0,250,1249]);
+            assert.equal(pending(api).length,1);assert.equal(value(),'118');
+            assert.deepEqual(pending(api)[0].options,first.options);
+            await advance(21);
+            await answer(api,{...status(5),glucose:63,use_mmol:true,glucose_display_locked:true});
+            await answer('/api/config',{use_mmol:false});
+            assert.equal(value(),'3.5');assert.equal(age(),'Updated 6s ago');
+            assert.equal(nodes['unit-label'].textContent,'mmol/L');
+            assert.ok(buttons.every(b=>b.disabled));
+            await advance(3730);assert.equal(reads().at(-1).at,5000);
+        """)
+        self.run_live(r"""
+            const first=await startRevision();
+            await advance(50);await drop(first);
+            let finish;
+            pending(api)[0].respond({ok:true,status:200,json:()=>new Promise(resolve=>finish=resolve)});
+            await settle();await advance(4450);
+            assert.ok(reads()[2].options.signal.aborted);
+            await advance(250);await answer(api,{...status(1),glucose:63,use_mmol:true,glucose_display_locked:true});
+            finish(status(10));await settle();
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            assert.deepEqual(reads().map(r=>r.at),[0,250,300,5000]);
+        """)
+
+    def test_repeated_drops_are_bounded_and_do_not_refresh_the_reading_age(self):
+        self.run_live(r"""
+            await answer(api,status(10));await send('00000001',200);
+            for(let i=1;i<=64;i++){
+                await advance(250);
+                if(pending(api).length)await drop(pending(api)[0]); // Heartbeat.
+                await send(i.toString(16).padStart(8,'0'),304);
+                if(pending(api).length){
+                    await drop(pending(api)[0]);
+                    await drop(pending(api)[0]);
+                }
+                assert.equal(pending(api).length,0);
+            }
+            assert.deepEqual(reads().map(r=>r.at),[0,500,500,5000,5500,5500,10000,10500,10500,15000,15500,15500]);
+            assert.equal(value(),'ERR');assert.equal(age(),'Reading unavailable');
+        """)
+
+    def test_late_retry_cannot_rearm_after_sleep_or_tab_replacement(self):
+        self.run_live(r"""
+            await drop(await startRevision());
+            wallSkew+=60000;
+            await answer(api,{...status(1),glucose:180});
+            assert.equal(value(),'ERR');assert.equal(reads().length,3);
+        """)
+        self.run_live(r"""
+            await drop(await startRevision());
+            const retry=pending(api)[0];retry.fail=()=>{};
+            hide(true);hide(false);await settle();
+            assert.ok(retry.options.signal.aborted);
+            reads()[3].reply({...status(1),glucose:63,use_mmol:true,glucose_display_locked:true});
+            await settle();
+            retry.reply(status(1));await settle();
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            assert.equal(reads().length,4);
+        """)
+
+    def test_revision_rejects_other_errors_and_obsolete_work(self):
+        for failure in [
+            "first.respond({ok:false,status:503})", "first.respond({ok:true,status:204})",
+            "first.reply({...status(1),use_mmol:'no'})",
+            "first.respond({ok:true,status:200,json:async()=>{throw new TypeError('body')}})",
+            "first.respond({ok:true,status:200,json:async()=>JSON.parse('{')})",
+            "first.fail()", "first.fail(new DOMException('abort','AbortError'))",
+            "await advance(1000);await drop(first)", "wallSkew+=1000;await drop(first)",
+            "monoSkew+=1000;await drop(first)", "hide(true);await drop(first)",
+            "events.pagehide();await drop(first)", "vm.runInContext('liveDisplay.stop()',context);await drop(first)",
+            "card.getBoundingClientRect=()=>({height:10,bottom:-1});card.contains=()=>false;await drop(first)",
+            "await advance(250);await send('00000003');await drop(first)",
+            "context.changeDisplay('next');await drop(first)",
+        ]:
+            with self.subTest(failure=failure):
+                self.run_live("const first=await startRevision();" + failure + r""";
+                    await settle();await advance(3500);
+                    assert.equal(reads().length,2);assert.equal(value(),'118');
+                """)
+
+    def test_heartbeat_and_navigation_take_precedence_over_retry(self):
+        self.run_live(r"""
+            await answer(api,status(1));await send('00000001',200);
+            for(let i=1;i<19;i++){await advance(250);await send('00000001');}
+            await advance(250);await send('00000002');await advance(250);
+            await drop(pending(api)[0]);await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,4750,5000]);
+        """)
+        self.run_live(r"""
+            await drop(await startRevision());
+            context.changeDisplay('next');
+            pending('/api/display/next')[0].respond({ok:false,status:409,json:async()=>({locked:true,error:'Locked'})});
+            await settle();await answer(api,{...status(1),glucose:180,use_mmol:true});
+            assert.ok(buttons.every(b=>b.disabled));assert.equal(value(),'118');
+            assert.equal(reads().length,3);
+        """)
 
     def test_legacy_firmware_costs_one_probe_and_no_extra_polls(self):
         self.run_live(r"""
