@@ -148,10 +148,48 @@ _SEARCH_WHITESPACE = (
 )
 
 
+def _recent_devices_page(connection):
+    """Keep the complete search index local, but only send markup for the first screen."""
+    # One cursor keeps the count, the first rows and the index on one snapshot.
+    rows = connection.execute(
+        """SELECT id, installation_id, friendly_name, firmware_version, last_seen,
+                  retired_at, blocked_at, capabilities_json, last_ota_result,
+                  detected_city, detected_region, detected_country_code
+           FROM devices ORDER BY last_seen DESC, id"""
+    )
+    now = now_epoch()
+    devices, extra = [], []
+    locations, capabilities = {}, {}
+    for row in rows:
+        (device_id, installation, name, version, seen, retired, blocked, raw,
+         ota, city, region, country) = row
+        place = city, region, country
+        if place not in locations:
+            locations[place] = format_detected_location(*place), location_summary(*place)
+        if raw not in capabilities:
+            capabilities[raw] = rollouts.capable(row)
+        label, summary = locations[place]
+        state = "blocked" if blocked else connectivity_state(seen, retired, now)
+        if len(devices) < 50:
+            devices.append(dict(
+                row, connectivity=state, rollout_capable=capabilities[raw],
+                detected_location={"label": label, "summary": summary} if label else None,
+            ))
+        else:
+            # Only table fields. Keep SQLite IDs lossless in JavaScript.
+            extra.append((str(device_id), installation, name, version, label, summary,
+                          seen, state, capabilities[raw], ota))
+    return render_template(
+        "devices.html", devices=devices, total=len(devices) + len(extra), extra=extra,
+    )
+
+
 @bp.get("/devices")
 @admin_required
 def device_list_page():
     connection = get_db()
+    if request.args.getlist("recent") == ["1"] and len(request.args) == 1:
+        return _recent_devices_page(connection)
     location = request.args.get("location")
     if location:
         # Match the overview's grouping and the search field's trim/toLowerCase.

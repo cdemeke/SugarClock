@@ -789,6 +789,7 @@
     "Clock",
     "Clock identity",
     "Clock results",
+    "Show all",
     "Companion",
     "Connections, enabled features, and firmware adoption.",
     "Connections, enabled features, and firmware adoption. Feature reports come from {0} of {1} active installations; missing fields are unknown.",

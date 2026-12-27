@@ -11,7 +11,7 @@ const {JSDOM} = require('jsdom');
 const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, 'fleet/sugarfleet/static', file), 'utf8');
 // Render the full and filtered pages with the real route, without starting a server.
-const [empty, populated, boston, unknown, missing, version, changed] = JSON.parse(execFileSync('python3', ['-c', `
+const [empty, populated, boston, unknown, missing, version, changed, recent, full] = JSON.parse(execFileSync('python3', ['-c', `
 import json, tempfile
 from fleet.sugarfleet import create_app, db
 
@@ -46,7 +46,20 @@ with tempfile.TemporaryDirectory() as directory:
              last_seen, timezone, firmware_version, friendly_name) VALUES ('abc00004', 'fixture', 'test',
              1, 1, 4, 'UTC', '1.4.3', '<img src=x onerror=alert(1)>')""")
         conn.commit()
-    print(json.dumps([*pages, render()]))
+    pages.append(render())
+    with app.app_context():
+        conn = db.get_db()
+        conn.executemany("""INSERT INTO devices
+            (installation_id, credential_hash, hardware, management_protocol, first_seen,
+             last_seen, timezone, firmware_version, friendly_name) VALUES
+             (?, 'private-hash', 'test', 1, 1, 5, 'UTC', '1.4.3', ?)""",
+             [(f'fixture-{i}', f'Clock {i}') for i in range(150)])
+        conn.execute("UPDATE devices SET detected_region='Massachusetts', blocked_at=1, "
+                     "last_ota_result='deferred', capabilities_json=? WHERE id=1", (json.dumps(['fleet_rollout_v1']),))
+        conn.execute("UPDATE devices SET retired_at=1, friendly_name='' WHERE id=2")
+        conn.execute("UPDATE devices SET friendly_name='</script><img src=x>' WHERE id=4")
+        conn.commit()
+    print(json.dumps([*pages, render(recent=1), render()]))
 `], {cwd: root, encoding: 'utf8'}));
 
 function boot(t, params = {}, html = populated) {
@@ -222,4 +235,66 @@ test('the empty fleet message stays visible through filtering', t => {
   search('desk');
   assert.equal(requests.length, 0);
   assert.ok(body.querySelector('tr:not([hidden]) .empty'));
+});
+
+test('recent navigation keeps all clocks searchable locally and restores the history input', async t => {
+  const {window, input, search, requests, visible} = boot(t, {recent: 1}, recent);
+  const {document} = window;
+  const more = document.getElementById('all-clocks');
+  assert.equal(input.disabled, false);
+  assert.equal(document.getElementById('device-count').textContent, '154');
+  assert.equal(visible().length, 50);
+  assert.equal(search('CLOCK').length, 50);
+  assert.equal(document.getElementById('matching-clocks').textContent, '150');
+  assert.deepEqual(search('Boston, MA,'), [all[0]]);
+  assert.equal(more.hidden, true);
+  assert.deepEqual(search(' abc00002 '), ['abc00002']);
+  assert.deepEqual(search('Unknown'), []);
+  assert.deepEqual(search('/script'), ['</script><img src=x>']);
+  assert.equal(document.querySelector('img'), null);
+  input.value = '東京';
+  window.dispatchEvent(new window.Event('pageshow'));
+  await new Promise(resolve => window.setTimeout(resolve, 0));
+  assert.deepEqual(visible(), ['東京']);
+  assert.equal(await window.I18n.setLanguage('es'), true);
+  assert.equal(more.textContent, 'Mostrar todos');
+  assert.deepEqual(visible(), ['東京']);
+  assert.equal(search('').length, 50);
+  assert.equal(more.hidden, false);
+  assert.equal(requests.length, 0);
+});
+
+test('show all keeps edits made during expansion and matches the ordinary table', async t => {
+  const {window, input, search, requests, visible} = boot(t, {recent: 1}, recent);
+  const {document} = window;
+  const loading = document.getElementById('expanding-clocks');
+  const finished = new Promise(resolve => {
+    new window.MutationObserver(() => { if (loading.hidden) resolve(); }).observe(loading, {attributes: true});
+  });
+  search('Clock');
+  document.getElementById('all-clocks').click();
+  assert.equal(loading.hidden, false);
+  assert.equal(document.activeElement, input);
+  search('Café');
+  await finished;
+  assert.deepEqual(visible(), [all[0]]);
+  assert.equal(search('').length, 154);
+  assert.equal(document.querySelector('tbody').id, 'i18n-skip');
+  const rows = doc => [...doc.querySelectorAll('tbody tr')].map(row => [
+    row.dataset.search, row.dataset.location, row.querySelector('a').href,
+    row.querySelector('.pill').className, ...[...row.cells].map(cell => cell.textContent),
+  ]);
+  assert.deepEqual(rows(document), rows(boot(t, {}, full).window.document));
+  assert.equal(await window.I18n.setLanguage('es'), true);
+  assert.deepEqual(search('ABC00003'), ['東京']);
+  assert.equal(requests.length, 0);
+});
+
+test('an interrupted index leaves a native link to every clock, with partial search disabled', t => {
+  const {window} = new JSDOM(recent.slice(0, recent.indexOf('fixture-100')));
+  t.after(() => window.close());
+  const {document} = window;
+  assert.equal(document.querySelectorAll('tbody a').length, 50);
+  assert.equal(document.querySelector('#device-search').disabled, true);
+  assert.equal(document.querySelector('#all-clocks').getAttribute('href'), '/admin/devices');
 });

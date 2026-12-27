@@ -83,6 +83,34 @@ class FleetDashboardTests(unittest.TestCase):
         self.assertIn('data-location="London, GB"', response.text)
         self.assertIn('data-location="Toronto, CA"', response.text)
 
+    def test_recent_navigation_has_a_complete_no_script_fallback(self):
+        self.assertIn('href="/admin/devices?recent=1"', self.get('/admin/overview').text)
+        self.assertEqual(self.get('/admin/devices?recent=1').text, self.get('/admin/devices').text)
+        with self.app.app_context():
+            connection = get_db()
+            connection.executemany(
+                """INSERT INTO devices
+                   (installation_id, credential_hash, hardware, management_protocol,
+                    first_seen, last_seen, timezone, firmware_version)
+                   VALUES (?, 'private-hash', 'test', 1, 1, 1, 'UTC', '1.4.3')""",
+                [(f'fixture-{i}',) for i in range(30)],
+            )
+            connection.execute("DELETE FROM devices WHERE installation_id='fixture-25'")
+            connection.commit()
+        page = self.get('/admin/devices?recent=1').text
+        full = self.get('/admin/devices').text
+        self.assertIn('id="device-count">53</span>', page)
+        self.assertIn('id="all-clocks" href="/admin/devices"', page)
+        self.assertNotIn('private-hash', page)
+        self.assertNotIn('fixture-25', page)
+        self.assertNotIn('loadAllDevices', page)
+        rows = re.compile(r'<tr data-search="[^"]*".*?</tr>', re.S)
+        self.assertEqual(len(rows.findall(full)), 53)
+        self.assertEqual(rows.findall(page), rows.findall(full)[:50])
+        for query in ['q=1.4.3', 'location=Unknown', 'q=fixture', 'recent=0']:
+            self.assertEqual(self.get('/admin/devices?recent=1&' + query).text,
+                             self.get('/admin/devices?' + query).text)
+
     def test_location_links_render_only_exact_rows_in_order_and_keep_the_total(self):
         with self.app.app_context():
             connection = get_db()

@@ -2,9 +2,16 @@
 {% block title %}Devices · SugarClock Fleet{% endblock %}
 {% block content %}
 <div class="heading"><div><h1><span data-i18n="Devices">Devices</span></h1><p><span id="device-count">{{ total }}</span> <span data-i18n="registered installations · New clocks connect automatically">registered installations · New clocks connect automatically</span></p></div><a class="button" href="{{ url_for('admin.releases_page') }}"><span data-i18n="Deploy a release">Deploy a release</span></a></div>
-<label><span data-i18n="Find a clock">Find a clock</span><input type="search" id="device-search" placeholder="Nickname, installation ID, version, or location" data-i18n-placeholder="Nickname, installation ID, version, or location"></label>
+<label><span data-i18n="Find a clock">Find a clock</span><input type="search" id="device-search"{% if extra %} aria-describedby="clock-results" disabled{% endif %} placeholder="Nickname, installation ID, version, or location" data-i18n-placeholder="Nickname, installation ID, version, or location"></label>
 <p class="hint"><span data-i18n="Find the installation ID in a clock’s local settings, then open its row to give it a nickname.">Find the installation ID in a clock’s local settings, then open its row to give it a nickname.</span></p>
-{% if devices|length < total %}
+{% if extra %}
+<p class="hint" role="status" id="clock-results">
+  <span data-i18n="Clock results">Clock results</span>
+  <span id="visible-clocks">{{ devices|length }}</span> / <span id="matching-clocks">{{ total }}</span>
+  <a id="all-clocks" href="{{ url_for('admin.device_list_page') }}" data-i18n="Show all">Show all</a>
+  <span id="expanding-clocks" hidden data-i18n="Loading clocks…">Loading clocks…</span>
+</p>
+{% elif devices|length < total %}
 <div role="status">
   <span id="loading-clocks" hidden data-i18n="Loading clocks…">Loading clocks…</span>
   <button id="retry-clocks" class="secondary" hidden type="button">⚠ <span data-i18n="Refresh results">Refresh results</span></button>
@@ -45,25 +52,112 @@ function indexDevices(body) {
 }
 let devices = indexDevices(table.tBodies[0]);
 
+{% if extra %}
+// A single response carries the entire snapshot. Only materialize matching rows.
+const limit = devices.length;
+const more = document.getElementById('all-clocks');
+const loading = document.getElementById('expanding-clocks');
+const prefix = {{ url_for('admin.device_detail_page', device_id=0)|tojson }}.slice(0, -1);
+for (const data of {{ extra|tojson }}) {
+  const [, installation, name, version, label, summary] = data;
+  const search = [name, installation, version, label, label ? summary : ''].join(' ').toLowerCase();
+  devices.push({data, search, hidden: false});
+}
+
+function deviceRow(device) {
+  if (device.row) return device.row;
+  const [id, installation, name, version, label, summary, seen, state, capable, ota] = device.data;
+  const row = document.createElement('tr');
+  row.dataset.search = device.search;
+  row.dataset.location = summary;
+  const link = fleet.element('a', name || installation.slice(0, 8));
+  link.href = prefix + id;
+  const clock = row.insertCell();
+  clock.append(link);
+  if (name) clock.append(fleet.element('small', installation.slice(0, 8)));
+  row.insertCell().textContent = label || 'Not available';
+  row.insertCell().append(fleet.element('span', state, 'pill ' + state));
+  row.insertCell().textContent = version;
+  const updates = row.insertCell();
+  updates.textContent = capable ? 'Fleet controlled' : 'Legacy updater';
+  if (ota) updates.append(fleet.element('small', ota));
+  const date = row.insertCell();
+  date.dataset.time = seen;
+  date.textContent = fleet.date(date.dataset.time);
+  device.row = row;
+  return row;
+}
+
+let expanded = false;
+let lastQuery = '';
+more.addEventListener('click', async event => {
+  if (deviceSearch.disabled || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  deviceSearch.focus();
+  more.hidden = true;
+  loading.hidden = false;
+  // Keep the current search usable as the rest of the rows are built.
+  const body = document.createElement('tbody');
+  if (devices.length >= 100) body.id = 'i18n-skip';
+  for (let i = limit; i < devices.length; i++) {
+    if ((i - limit) % 100 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    deviceRow(devices[i]);
+  }
+  for (const device of devices) body.append(device.row);
+  expanded = true;
+  filterDevices();
+  table.tBodies[0].replaceWith(body);
+  loading.hidden = true;
+});
+deviceSearch.disabled = !window.fleet || !window.I18n;
+{% endif %}
+
 function filterDevices() {
   const query = deviceSearch.value.trim().toLowerCase();
+  {% if extra %}
+  lastQuery = query;
+  const visible = [];
+  let matches = 0;
+  {% endif %}
   for (const device of devices) {
     const hidden = !device.search.includes(query);
+    {% if extra %}
+    if (!hidden) matches++;
+    if (!expanded) {
+      if (!hidden && visible.length < limit) visible.push(deviceRow(device));
+      continue;
+    }
+    {% endif %}
     if (device.hidden !== hidden) {
       device.row.hidden = hidden;
       device.hidden = hidden;
     }
   }
+  {% if extra %}
+  document.getElementById('visible-clocks').textContent = expanded ? matches : visible.length;
+  document.getElementById('matching-clocks').textContent = matches;
+  if (!expanded) {
+    more.hidden = !loading.hidden || matches <= limit;
+    table.tBodies[0].replaceChildren(...visible);
+  }
+  {% endif %}
 }
 deviceSearch.addEventListener('input', filterDevices);
 
+{% if extra %}
+// History restoration can fill the search input after the inline script runs.
+window.addEventListener('pageshow', () => setTimeout(() => {
+  if (!deviceSearch.disabled && deviceSearch.value.trim().toLowerCase() !== lastQuery) filterDevices();
+}, 0));
+{% else %}
 // Flask handles the initial exact location. Every edit is free text.
 const params = new URLSearchParams(location.search);
 const initialLocation = params.get('location');
 deviceSearch.value = initialLocation || params.get('q') || '';
 if (!initialLocation && deviceSearch.value) filterDevices();
+{% endif %}
 
-{% if devices|length < total %}
+{% if devices|length < total and not extra %}
 // On the first edit, load the ordinary Devices page as an inert document.
 // Adopt only its server-escaped table body, keeping the input and focus intact.
 const loading = document.getElementById('loading-clocks');
