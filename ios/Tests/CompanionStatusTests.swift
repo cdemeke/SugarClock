@@ -5,11 +5,13 @@ private actor StatusHTTP: LocalHTTP {
     private(set) var paths: [String] = []
     let replies: [Data]
     let error: URLError.Code?
+    let statusCode: Int
     let slow: Bool
 
-    init(_ replies: [String], error: URLError.Code? = nil, slow: Bool = false) {
+    init(_ replies: [String], error: URLError.Code? = nil, statusCode: Int = 200, slow: Bool = false) {
         self.replies = replies.map { Data($0.utf8) }
         self.error = error
+        self.statusCode = statusCode
         self.slow = slow
     }
 
@@ -27,7 +29,7 @@ private actor StatusHTTP: LocalHTTP {
         paths.append(url.path)
         if let error { throw URLError(error) }
         if slow { try? await Task.sleep(nanoseconds: 2_000_000_000) } // Even a late success must be discarded.
-        return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), 200)
+        return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), statusCode)
     }
 }
 
@@ -123,6 +125,34 @@ private actor StatusHTTP: LocalHTTP {
         for invalid in ["", String(body.prefix(60)), body + "{}"] {
             try await expect(.malformed, client(StatusHTTP([invalid])))
         }
+    }
+
+    func testOnlyExplicitConnectionLossAllowsAnotherAdvisoryRead() async throws {
+        let body = try fixture.replacingOccurrences(of: "\"v\": 1", with: "\"v\": 1, \"reading_revision\": \"0123abcd\"")
+        for http in [
+            StatusHTTP([], error: .timedOut), StatusHTTP([], error: .cancelled),
+            StatusHTTP([], error: .notConnectedToInternet), StatusHTTP([body], statusCode: 503),
+            StatusHTTP(["{"]), StatusHTTP(["{}"]), StatusHTTP([try fixture]),
+            StatusHTTP([body.replacingOccurrences(of: mac, with: other)]),
+            StatusHTTP([body.replacingOccurrences(of: "0123abcd", with: "00000002")])
+        ] {
+            let c = client(http)
+            let task = try XCTUnwrap(c.readChangedStatus("0123abcd") { _ in XCTFail("Published invalid status") })
+            await task.value
+            XCTAssertNil(c.readChangedStatus("0123abcd") { _ in XCTFail("Unexpected retry") })
+            let paths = await http.paths
+            XCTAssertEqual(paths, ["/api/status"])
+        }
+
+        let http = StatusHTTP([], error: .networkConnectionLost)
+        let c = client(http)
+        for revision in ["0123abcd", "0123abce"] {
+            let task = try XCTUnwrap(c.readChangedStatus(revision) { _ in XCTFail("Published after loss") })
+            await task.value
+        }
+        XCTAssertNil(c.readChangedStatus("0123abcf") { _ in XCTFail("Third attempt") })
+        let paths = await http.paths
+        XCTAssertEqual(paths, ["/api/status", "/api/status"])
     }
 
     func testTimeoutDropAndLateResponseAfterCancellation() async throws {

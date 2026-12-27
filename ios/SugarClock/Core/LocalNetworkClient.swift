@@ -190,7 +190,7 @@ public enum LocalClockSchema {
     private let http: LocalHTTP
     private var nextID = 1
     private var requestsInFlight = 0
-    private var lastHint: ContinuousClock.Instant?
+    private var hintWindow: (start: ContinuousClock.Instant, canRetry: Bool)?
     private var latestRevision: String?
     private(set) var readingTask: Task<Void, Never>?
 
@@ -199,17 +199,32 @@ public enum LocalClockSchema {
     func readChangedStatus(_ hint: String, publish: @escaping ([String: Any]) -> Void) -> Task<Void, Never>? {
         // A second frame may supersede the reply while the GET is in flight.
         latestRevision = hint
-        guard requestsInFlight == 0, readingTask == nil, let expectedIdentity,
-              lastHint.map({ $0.duration(to: .now) >= .seconds(10) }) ?? true else { return nil }
+        guard requestsInFlight == 0, readingTask == nil, let expectedIdentity else { return nil }
         let start = ContinuousClock.now
-        lastHint = start
+        let isRetry = hintWindow.map { $0.start.duration(to: start) < .seconds(10) } ?? false
+        if isRetry {
+            // Only a later frame can spend the retry. Keep the original window.
+            guard hintWindow?.canRetry == true else { return nil }
+            hintWindow?.canRetry = false
+        } else {
+            hintWindow = (start, false)
+        }
         let reader = LocalNetworkClockClient(host: host, http: http, expecting: expectedIdentity)
         reader.requestTimeout = 1.5
         let task = Task {
             defer { self.readingTask = nil }
-            guard !Task.isCancelled,
-                  let status = try? await reader.status(companionOnly: true),
-                  !Task.isCancelled, start.duration(to: .now) < .seconds(3),
+            guard !Task.isCancelled else { return }
+            let status: [String: Any]
+            do {
+                status = try await reader.status(.advisory)
+            } catch {
+                if !isRetry, !Task.isCancelled, (error as? URLError)?.code == .networkConnectionLost,
+                   start.duration(to: .now) < .seconds(1) {
+                    self.hintWindow?.canRetry = true
+                }
+                return
+            }
+            guard !Task.isCancelled, start.duration(to: .now) < .seconds(3),
                   status["reading_revision"] as? String == self.latestRevision,
                   let glucose = status["glucose"] as? Int, glucose >= 0,
                   status["data_received"] as? Bool == (glucose > 0) else { return }
@@ -345,14 +360,16 @@ public enum LocalClockSchema {
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
         return number.boolValue
     }
+    private enum StatusMode { case regular, advisory }
+
     /// The Bluetooth status shape the diagnostics and firmware screens read.
-    private func status(companionOnly: Bool = false) async throws -> [String: Any] {
-        let (code, clock) = try await send("GET", "/api/status", companionStatus: true)
+    private func status(_ mode: StatusMode = .regular) async throws -> [String: Any] {
+        let (code, clock) = try await send("GET", "/api/status", companionStatus: mode)
         guard code == 200 else { throw ClockError.disconnected }
         if let snapshot = clock["companion"] {
             return try companionStatus(snapshot, clock: clock)
         }
-        guard !companionOnly else { throw ClockError.malformed }
+        guard mode == .regular else { throw ClockError.malformed }
         // Old firmware ignored the header. Finish the ordinary verified GET
         // without repeating it, then retain every legacy readback check.
         _ = try await verifyIdentity()
@@ -486,7 +503,7 @@ public enum LocalClockSchema {
         return identity
     }
     private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
-                      companionStatus: Bool = false) async throws -> (Int, [String: Any]) {
+                      companionStatus: StatusMode? = nil) async throws -> (Int, [String: Any]) {
         // Controls and the regular heartbeat always take precedence.
         readingTask?.cancel()
         requestsInFlight += 1
@@ -497,7 +514,7 @@ public enum LocalClockSchema {
         guard let url = URL(string: "http://\(host)\(path)") else { throw ClockError.unavailable("This clock address isn’t valid.") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
         request.httpMethod = method
-        if companionStatus {
+        if companionStatus != nil {
             request.setValue("1", forHTTPHeaderField: "X-SugarClock-Status")
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         }
@@ -506,9 +523,13 @@ public enum LocalClockSchema {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let data: Data, code: Int
-        do { (data, code) = try await http.send(request) } catch { throw Self.linkError(error) }
+        do { (data, code) = try await http.send(request) } catch {
+            // Mapping loss to .disconnected would conflate it with a rejected MAC or HTTP status.
+            if companionStatus == .advisory { throw error }
+            throw Self.linkError(error)
+        }
         try Task.checkCancellation()
-        if data.isEmpty && !companionStatus { return (code, [:]) }
+        if data.isEmpty && companionStatus == nil { return (code, [:]) }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             if (200..<300).contains(code) { throw ClockError.malformed }
             return (code, [:])
