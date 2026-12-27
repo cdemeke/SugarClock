@@ -173,12 +173,13 @@
         }
 
         // One lost packet can hold a working clock's reply for about 3 seconds.
-        const STATUS_TIMEOUT_MS=4500;
+        const STATUS_TIMEOUT_MS=4500, HEARTBEAT_MS=5000;
         // Keep the last reading through one failed poll, then say it is unavailable.
         const READING_GRACE_MS=15000;
         let statusAsked=null,statusAge=0,revisionCoolingDown=false;
         let revisionSupported=false, retriedLateStatus=false;
-        let resumeCoolingDown=false,resumeQueued=false;
+        let resumeCoolingDown=false,resumeQueued=null,hiddenAt=null;
+        let lastReturnRetry=-Infinity;
         // Either clock can lose time (sleep, or a corrected wall clock), so trust the longer one.
         function sinceStatus(asked=statusAsked){return Math.max(performance.now()-asked.mono,Date.now()-asked.wall);}
         function readingExpired(){return !latestReading||sinceStatus()>READING_GRACE_MS;}
@@ -207,7 +208,7 @@
                 statusPending.recheck=!revisionCoolingDown;
             }else if(!revisionCoolingDown){
                 revisionCoolingDown=true;
-                setTimeout(()=>{revisionCoolingDown=false;},5000);
+                setTimeout(()=>{revisionCoolingDown=false;},HEARTBEAT_MS);
                 refresh({revision:true});
             }
         }
@@ -221,26 +222,26 @@
             if((revisionSupported||'data_age_sec' in d)&&!Number.isSafeInteger(d.data_age_sec))return false;
             return !('delta' in d)||Number.isFinite(d.delta);
         }
-        async function refresh({revision=false}={}){
+        async function refresh({revision=false,longReturn=false}={}){
             // A successful in-flight GET covers a heartbeat. If it fails, keep the missed poll.
             if(statusPending){statusPending.heartbeatDue=true;return;}
-            const request=statusPending={revision,again:false,recheck:false,superseded:false,heartbeatDue:false};
+            const request=statusPending={retryable:revision||longReturn,again:false,recheck:false,superseded:false,heartbeatDue:false};
             const asked={mono:performance.now(),wall:Date.now()};
             const controller=new AbortController();
-            resumeQueued=false; // Any new GET covers an earlier return.
-            const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden||(revision&&liveDisplay.stopped);
+            resumeQueued=null; // Any new GET covers an earlier return.
+            const obsolete=()=>controller.signal.aborted||request.superseded||request.again||document.hidden||(request.retryable&&liveDisplay.stopped);
             // Release the slot even if a cancelled fetch or JSON body settles much later.
-            function finish(){
+            function finish(replacement){
                 if(statusPending!==request)return;
                 clearTimeout(timeout);
                 statusPending=null;
                 if(document.hidden)return;
-                if(request.again||request.heartbeatDue)refresh();
+                if(replacement||request.again||request.heartbeatDue)refresh(replacement);
                 else if(request.recheck)readingChanged();
             }
-            request.cancel=()=>{
+            request.cancel=replacement=>{
                 controller.abort();
-                finish();
+                finish(replacement);
             };
             const timeout=setTimeout(()=>{
                 if(!obsolete()&&readingExpired())showUnavailable();
@@ -250,11 +251,17 @@
                 const getStatus=()=>fetch('/api/status',{signal:controller.signal,cache:'no-store',mode:'same-origin',redirect:'error'});
                 // Retry only the first fetch rejection, sharing the slot, deadline and age origin.
                 // A due heartbeat already has priority in finish().
-                let retriedRevision=false;
+                let retriedFetch=false;
                 const sr=await getStatus().catch(error=>{
-                    if(!revision||error?.name!=='TypeError'||obsolete()||request.heartbeatDue||
-                       sinceStatus(asked)>=1000||!revisionVisible())throw error;
-                    retriedRevision=true;
+                    if(!request.retryable||error?.name!=='TypeError'||obsolete()||request.heartbeatDue||
+                       sinceStatus(asked)>=1000||changingDisplay||(revision&&!revisionVisible()))throw error;
+                    if(longReturn){
+                        // A wall-clock correction can age a hidden tab but cannot refill its retry budget.
+                        const now=performance.now();
+                        if(now-lastReturnRetry<HEARTBEAT_MS)throw error;
+                        lastReturnRetry=now;
+                    }
+                    retriedFetch=true;
                     return getStatus();
                 });
                 if(obsolete())return;
@@ -263,7 +270,7 @@
                 if(obsolete())return;
                 // A sleeping device can deliver a reply long after it was sent. Ask again instead of showing it.
                 if(sinceStatus(asked)>STATUS_TIMEOUT_MS){
-                    if(retriedRevision||retriedLateStatus)throw new Error('Expired status');
+                    if(retriedFetch||retriedLateStatus)throw new Error('Expired status');
                     retriedLateStatus=request.again=true;
                     return;
                 }
@@ -305,7 +312,7 @@
 
         async function changeDisplay(direction){
             if(changingDisplay)return;
-            if(statusPending?.revision)statusPending.superseded=true;
+            if(statusPending?.retryable)statusPending.superseded=true;
             changingDisplay=true;
             const status=document.getElementById('display-control-status');
             const buttons=document.querySelectorAll('.display-nav-btn');
@@ -328,35 +335,38 @@
             finally{changingDisplay=false;buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
         }
 
-        refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);loadCapabilities();
+        refresh();setInterval(()=>{if(!document.hidden)refresh();},HEARTBEAT_MS);loadCapabilities();
         setInterval(tickReading,1000);
         // After a replacement, coalesce rapid returns even if the new GET settles quickly.
-        function resumeStatus(){
+        function resumeStatus(options){
             resumeCoolingDown=true;
             setTimeout(()=>{
                 resumeCoolingDown=false;
-                if(resumeQueued&&!document.hidden)resumeStatus();
+                if(resumeQueued&&!document.hidden)resumeStatus(resumeQueued);
             },STATUS_TIMEOUT_MS);
             // Replace a pre-hide GET without waiting for its headers, body or timeout.
-            if(statusPending&&!changingDisplay){
-                statusPending.again=true;
-                statusPending.cancel();
-            }else refreshAfterChange();
+            if(changingDisplay)refreshAfterChange();
+            else if(statusPending)statusPending.cancel(options);
+            else refresh(options);
         }
         globalThis.addEventListener?.('pagehide',()=>{
-            if(statusPending?.revision)statusPending.superseded=true;
+            if(statusPending?.retryable)statusPending.superseded=true;
         });
         document.addEventListener('visibilitychange',()=>{
             if(document.hidden){
+                hiddenAt={mono:performance.now(),wall:Date.now()};
                 if(statusPending)statusPending.superseded=true;
                 return;
             }
+            // Only the GET for this return can retry. Never pass eligibility to an unrelated poll.
+            const options={longReturn:!!hiddenAt&&sinceStatus(hiddenAt)>=HEARTBEAT_MS&&!changingDisplay};
+            hiddenAt=null;
             // Back after a while: neither show the old reading nor report a fault before asking.
             if(latestReading&&readingExpired()){latestReading=null;renderReading();I18n.text(document.getElementById('data-age'), 'Waiting for reading…');}
             tickReading();
-            if(resumeCoolingDown)resumeQueued=true;
-            else if(statusPending)resumeStatus();
-            else refresh();
+            if(resumeCoolingDown)resumeQueued=options;
+            else if(statusPending)resumeStatus(options);
+            else refresh(options);
         });
         document.addEventListener('languagechange',()=>{if(latestReading)renderReading();});
 

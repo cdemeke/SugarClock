@@ -462,6 +462,93 @@ class DashboardPollingTests(unittest.TestCase):
             await advance(3000);assert.equal(age(),'Updated 43s ago');
         ''')
 
+    def test_only_a_long_return_retries_and_keeps_its_original_age_and_deadline(self):
+        self.run_live(r"""
+            await answer(api,status(1));
+            hide(true);await advance(4999);hide(false);
+            await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,4999]);
+            hide(true);await advance(5000);hide(false);
+            assert.equal(value(),'118');assert.equal(age(),'Updated 10s ago');
+            // The heartbeat arrives while the return is in flight. It wins over a retry.
+            await advance(1);await drop(pending(api)[0]);await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,4999,9999,10000]);
+            hide(true);await advance(5000);hide(false);
+            const first=pending(api)[0];
+            await advance(50);await drop(first);
+            assert.equal(pending(api)[0].options.signal,first.options.signal);
+            await advance(4450);assert.ok(first.options.signal.aborted);
+            assert.equal(value(),'ERR');
+            await advance(500);await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,4999,9999,10000,15000,15050,20000]);
+        """)
+
+    def test_long_return_retries_once_and_preserves_heartbeat_and_revision_budget(self):
+        self.run_live(r"""
+            await answer(api,status(10));await send('00000001',200);
+            hide(true);await advance(60000);assert.equal(reads().length,1);
+            hide(false);await settle();assert.equal(value(),'---');
+            await advance(50);await drop(pending(api)[0]);
+            assert.equal(value(),'---');assert.equal(age(),'Waiting for reading…');
+            await advance(50);await answer(api,{...status(3),glucose:63,use_mmol:true,glucose_display_locked:true});
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            await send('00000002',200);await advance(250);await send('00000003');
+            await drop(pending(api)[0]);await drop(pending(api)[0]);
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            await advance(4650);await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,60000,60050,60350,60350,65000]);
+        """)
+
+    def test_sleeping_return_replaces_pre_hide_get_and_rate_limits_by_monotonic_time(self):
+        self.run_live(r"""
+            await answer(api,status(1));await advance(5000);
+            const old=pending(api)[0];old.fail=()=>{};
+            hide(true);wallSkew+=60000;hide(false);await settle();
+            assert.ok(old.options.signal.aborted);
+            await drop(reads()[2]);await drop(reads()[3]);
+            old.reply(status(1));await settle();assert.equal(value(),'ERR');
+            // An apparent long sleep during the replacement cooldown queues a return.
+            hide(true);wallSkew+=60000;hide(false);await advance(4500);
+            await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5000,5000,9500]);
+            hide(true);await advance(5000);hide(false);await advance(50);
+            await drop(pending(api)[0]);await drop(pending(api)[0]);
+            assert.deepEqual(reads().map(r=>r.at),[0,5000,5000,5000,9500,14500,14550]);
+        """)
+
+    def test_long_return_does_not_retry_obsolete_or_non_transport_failures(self):
+        for failure in [
+            "first.respond({ok:false,status:503})", "first.reply({valid:true,glucose:0})",
+            "first.respond({ok:true,status:200,json:async()=>{throw new TypeError('body')}})",
+            "first.fail(new DOMException('abort','AbortError'))", "await advance(1000);await drop(first)",
+            "hide(true);await drop(first)", "events.pagehide();await drop(first)",
+            "wallSkew+=60000;await drop(first)", "context.changeDisplay('next');await drop(first)",
+            "vm.runInContext('liveDisplay.stop()',context);await drop(first)",
+        ]:
+            with self.subTest(failure=failure):
+                self.run_live(r"""
+                    await answer(api,status(1));hide(true);await advance(60000);hide(false);
+                    const first=pending(api)[0];
+                """ + failure + r""";
+                    await settle();await advance(3500);
+                    assert.equal(reads().length,2);assert.notEqual(value(),'118');
+                """)
+
+    def test_return_retry_cannot_overwrite_navigation_lock_or_newer_reading(self):
+        self.run_live(r"""
+            await answer(api,status(1));hide(true);await advance(60000);hide(false);
+            await drop(pending(api)[0]);
+            let finish;
+            pending(api)[0].respond({ok:true,status:200,json:()=>new Promise(resolve=>finish=resolve)});
+            await settle();context.changeDisplay('next');
+            pending('/api/display/next')[0].respond({ok:false,status:409,json:async()=>({locked:true,error:'Locked'})});
+            await settle();hide(true);hide(false);await settle();
+            await answer(api,{...status(1),glucose:63,use_mmol:true,glucose_display_locked:true});
+            finish({...status(1),glucose:180});await settle();
+            assert.equal(value(),'3.5');assert.ok(buttons.every(b=>b.disabled));
+            assert.equal(reads().length,4);
+        """)
+
     def test_resume_replaces_stalled_get_even_if_abort_is_ignored(self):
         self.run_live(r"""
             await answer(api,status(10));await advance(5000);
