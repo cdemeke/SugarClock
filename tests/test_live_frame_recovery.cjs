@@ -9,6 +9,7 @@ const frame = (value = 1) => ({
 });
 const unchanged = {status: 304, headers: frame().headers};
 const drop = () => new TypeError('network');
+const bodyDrop = (error = drop()) => ({...frame(2), arrayBuffer: async () => { throw error; }});
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function display() {
@@ -25,7 +26,8 @@ function display() {
     vm.runInContext(source, context);
     const client = context.startLiveDisplay({canvas: {dataset: {}, setAttribute() {}}, status, onMode() {}});
     return {
-        reads, paints, status, client, timers,
+        reads, paints, status, client, timers, matrix: context.MatrixDisplay,
+        advance(ms) { now += ms; },
         hide() { document.hidden = true; visibility(); },
         async reply(result, ms = 30) {
             now += ms;
@@ -118,9 +120,69 @@ test('a manual refresh replaces the queued poll and a 204 clears eligibility', a
     d.next(1500);
 });
 
-test('HTTP, body, abort, and slow failures after a good frame keep the backoff', async () => {
+test('a lost 200 body retries with the last painted ETag and shares the header cooldown', async () => {
+    for (const [first, second] of [[bodyDrop(), drop()], [drop(), bodyDrop()]]) {
+        const d = display();
+        await d.reply(frame());
+        d.next(250);
+        await d.reply(first);
+        assert.match(d.status.textContent, /disconnected/);
+        assert.deepEqual(d.paints, [[0, 0], [30, 1]]);
+        d.next(50);
+        assert.equal(d.reads.at(-1).headers['If-None-Match'], '1');
+        await d.reply(frame(2));
+        assert.deepEqual(d.paints.at(-1), [390, 2]);
+        d.next(250);
+        await d.reply(second);
+        d.next(1500);
+    }
+});
+
+test('cold and repeated body losses need a fresh paint to accelerate', async () => {
+    const d = display();
+    await d.reply(bodyDrop());
+    d.next(1500);
+    await d.reply(frame());
+    d.next(250);
+    await d.reply(bodyDrop());
+    d.next(50);
+    for (let i = 0; i < 5; ++i) {
+        await d.reply(bodyDrop());
+        d.next(1500);
+    }
+    await d.reply(frame(2));
+    d.next(250);
+    await d.reply(bodyDrop());
+    d.next(50);
+});
+
+test('the 250 ms limit and cancellation apply through the end of the body read', async () => {
+    const headerTime = 30;
+    for (const elapsed of [249, 250, 'hidden', 'timeout']) {
+        const d = display();
+        await d.reply(frame());
+        d.next(250);
+        let rejectBody;
+        await d.reply({...frame(2), arrayBuffer: () => new Promise((_, reject) => { rejectBody = reject; })}, headerTime);
+        if (elapsed === 'hidden') d.hide();
+        else if (elapsed === 'timeout') d.next(3000 - headerTime);
+        else d.advance(elapsed - headerTime);
+        if (elapsed === 'hidden' || elapsed === 'timeout') assert.ok(d.reads.at(-1).signal.aborted);
+        rejectBody(drop());
+        await settle();
+        if (elapsed === 'hidden') assert.equal(d.timers.size, 0);
+        else d.next(elapsed === 249 ? 50 : 1500);
+    }
+});
+
+test('HTTP, malformed data, processing, abort, and slow failures keep the backoff', async () => {
     for (const [result, ms] of [
-        [{status: 503, ok: false}], [{...frame(), arrayBuffer: async () => { throw drop(); }}],
+        [{status: 503, ok: false}], [{...bodyDrop(), status: 206}],
+        [bodyDrop(new Error('read failed'))], [bodyDrop(new DOMException('cancelled', 'AbortError'))],
+        [{...frame(), arrayBuffer: () => { throw new TypeError('invalid receiver'); }}],
+        [{...frame(), arrayBuffer: async () => new ArrayBuffer(767)}],
+        [{...frame(), arrayBuffer: async () => Symbol('invalid pixels')}],
+        [{...frame(), headers: {get() { throw new TypeError('bad metadata'); }}}],
         [new DOMException('cancelled', 'AbortError')], [drop(), 250], [drop(), 800]
     ]) {
         const d = display();
@@ -136,6 +198,17 @@ test('HTTP, body, abort, and slow failures after a good frame keep the backoff',
     assert.ok(d.reads.at(-1).signal.aborted);
     await d.reply(drop());
     d.next(1500);
+});
+
+test('a render failure after a good frame backs off and drops the ETag', async () => {
+    const d = display();
+    await d.reply(frame());
+    d.next(250);
+    d.matrix.draw = () => { throw new TypeError('canvas unavailable'); };
+    await d.reply(frame(2));
+    assert.match(d.status.textContent, /could not render/);
+    d.next(1500);
+    assert.equal(d.reads.at(-1).headers['If-None-Match'], undefined);
 });
 
 test('hiding or stopping cancels an accelerated poll or a pending read', async () => {

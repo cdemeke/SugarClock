@@ -27,10 +27,11 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 3000);
         const started = performance.now(), wall = Date.now();
-        let delay = 250, response;
+        let delay = 250, awaitingTransport = true;
         try {
-            response = await fetch('/api/display/frame', {cache: 'no-store', signal: controller.signal,
+            const response = await fetch('/api/display/frame', {cache: 'no-store', signal: controller.signal,
                 headers: etag ? {'If-None-Match': etag} : {}});
+            awaitingTransport = false;
             if (response.status === 204) {
                 fastRetryArmed = false;
                 if (!stopped && !document.hidden) setStatus('Waiting for a fresh display frame…');
@@ -45,7 +46,12 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
                 return;
             }
             if (!response.ok) throw new Error('Display unavailable');
-            const rgb = new Uint8Array(await response.arrayBuffer());
+            // Only a rejected 200 body read qualifies, not setup or pixel processing errors.
+            const body = response.arrayBuffer();
+            awaitingTransport = response.status === 200;
+            const buffer = await body;
+            awaitingTransport = false;
+            const rgb = new Uint8Array(buffer);
             if (rgb.length !== 32 * 8 * 3) throw new Error('Invalid display frame');
             if (stopped || document.hidden) return;
             if (!render(rgb)) {
@@ -65,7 +71,7 @@ globalThis.startLiveDisplay = function ({canvas, status, onMode}) {
             delay = 1500;
             // Advance one poll after a quick transport loss. Only a new paint re-arms it.
             const now = performance.now();
-            if (fastRetryArmed && !response && error?.name === 'TypeError' &&
+            if (fastRetryArmed && awaitingTransport && error?.name === 'TypeError' &&
                 !stopped && !document.hidden && !controller.signal.aborted &&
                 now >= nextFastRetry && Math.max(now - started, Date.now() - wall) < 250) {
                 delay = 50;
