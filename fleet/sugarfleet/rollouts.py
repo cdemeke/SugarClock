@@ -89,7 +89,8 @@ def _outcome_counts(connection, rollout_ids, id_ph):
     for rid, status, count, waiting in connection.execute(
         f"""
         WITH RECURSIVE outcomes AS NOT MATERIALIZED (
-            SELECT status, rollout_id, offered_at FROM rollout_targets WHERE status >= ''
+            SELECT +status AS status, rollout_id, offered_at
+            FROM rollout_targets WHERE +status >= ''
         ), states(state) AS (
             SELECT MAX(status) FROM outcomes
             UNION ALL

@@ -1,5 +1,7 @@
--- All non-null TEXT statuses, including the empty string, satisfy this bound.
--- Only summaries request it. Without the predicate an ANALYZE-driven skip-scan
--- can use offer time to reorder tied targets in detail and confirmation reads.
-CREATE INDEX rollout_targets_outcome ON rollout_targets(status, rollout_id, offered_at)
-WHERE status >= '';
+-- Unary + keeps every status value but makes the key an expression. A plain
+-- status key can change STAT4's plan for filtered details even when unused.
+-- The bound includes every non-null TEXT status, including the empty string.
+-- Only summaries request it, so detail reads cannot skip-scan this index
+-- by rollout_id and reorder tied targets by offer time.
+CREATE INDEX rollout_targets_outcome ON rollout_targets(+status, rollout_id, offered_at)
+WHERE +status >= '';

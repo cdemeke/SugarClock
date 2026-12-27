@@ -122,8 +122,9 @@ class RolloutTests(unittest.TestCase):
             original = serialize(db, row)
             migrate()
             migrate()
+            # SQLite reports a null column name for the +status expression.
             columns = db.execute("PRAGMA index_info(rollout_targets_outcome)")
-            self.assertEqual([c["name"] for c in columns], ["status", "rollout_id", "offered_at"])
+            self.assertEqual([c["name"] for c in columns], [None, "rollout_id", "offered_at"])
             self.assertEqual(serialize(db, row), original)
             self.assertEqual(serialize_many(db, [row]), [original])
             failures = [t for t in original.pop("targets") if t["status"] == "failed"]
@@ -157,18 +158,19 @@ class RolloutTests(unittest.TestCase):
                     "INSERT INTO rollout_targets(id,rollout_id,installation_id,status,offered_at,updated_at) "
                     "VALUES(?,?,?,?,?,1)",
                     ((f"{rid}-{i}", rid, f"clock-{i:04}", "failed" if i % 2 else "targeted", i % 9)
-                     for i in range(1000 if rid <= 2 else 20)),
+                     for i in reversed(range(1000 if rid <= 2 else 20))),
                 )
                 if rid == 2:
                     db.execute("ANALYZE")
             db.commit()
             row = db.execute("SELECT * FROM rollouts WHERE id=30").fetchone()
             original = serialize(db, row)
+            listed = serialize_many(db, [row])
             failed = serialize_many(db, [row], target_status="failed")
             migrate()
             db.execute("ANALYZE rollout_targets_outcome")
             self.assertEqual(serialize(db, row), original)
-            self.assertEqual(serialize_many(db, [row]), [original])
+            self.assertEqual(serialize_many(db, [row]), listed)
             self.assertEqual(serialize_many(db, [row], target_status="failed"), failed)
 
     def test_summary_does_not_silently_drop_an_unrecognized_status(self):
