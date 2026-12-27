@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 import struct
 import sys
@@ -213,7 +214,13 @@ def verify_current_app_backup(device, backup_dir: Path, *, firmware: str, active
                 manifest["created_utc"], "%Y%m%dT%H%M%S.%fZ"
             ).replace(tzinfo=UTC).timestamp()
             flashed_at = marker.get("flashed_at")
-            if not isinstance(flashed_at, (int, float)) or flashed_at >= created:
+            if (
+                isinstance(flashed_at, bool)
+                or not isinstance(flashed_at, (int, float))
+                or not math.isfinite(flashed_at)
+                or flashed_at <= 0
+                or flashed_at >= created
+            ):
                 raise BenchError(
                     "Clock was flashed after the latest backup (even under the same version). "
                     "Take a fresh post-install backup first (--backup-first or hil backup)."

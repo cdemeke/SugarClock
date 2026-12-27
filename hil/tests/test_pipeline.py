@@ -494,12 +494,16 @@ class PipelineTests(unittest.TestCase):
         self._write_stable_soak(truncated_cfg_run, candidate_sha256=cand_sha)
         tpath = self.root / "runs" / truncated_cfg_run / "samples.jsonl"
         trows = [json.loads(line) for line in tpath.read_text().splitlines()]
-        # Drop the last 25 samples (~750s > 600s before deadline_ts) while keeping remaining probes valid.
-        tpath.write_text("\n".join(json.dumps(r) for r in trows[:-25]) + "\n")
+        # Drop the last 20 samples (600s; keeps observed_s within 600s tolerance while leaving >600s trailing config gap).
+        tpath.write_text("\n".join(json.dumps(r) for r in trows[:-20]) + "\n")
         truncated_card = release_gate.build_scorecard(
             version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=truncated_cfg_run
         )
         self.assertEqual(truncated_card["verdict"], "FAIL")
+        self.assertTrue(
+            any("config" in r.lower() or "live" in r.lower() for r in truncated_card["stages"]["ai_stable_overnight"]["reasons"]),
+            msg=truncated_card["stages"]["ai_stable_overnight"]["reasons"],
+        )
 
         # M1: weather_mock() error must NEVER be swallowed AND must still trigger controlled restart!
         w_lab = StressLab(origin, firmware="0.3.13")
