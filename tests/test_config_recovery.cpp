@@ -7,6 +7,7 @@
 #include "config_transaction.h"
 #include "companion.h"
 #include "display.h"
+#include "buttons.h"
 
 constexpr unsigned CONFIG_MAGIC=0x474C5543;
 AppConfig config{},committed{};
@@ -59,8 +60,101 @@ struct Preferences {
         return true;
     }
 } prefs;
-struct {void println(const char*) {}} Serial;
+struct {
+    void println(const char*) {}
+    void printf(const char*,int) {}
+} Serial;
 #include "config_save.inc"
+
+// Exercise the production event dispatch, including gestures that consume a tap.
+AppConfig& config_get() { return config; }
+enum { STATE_GLUCOSE_DISPLAY, STATE_CONNECTION_INFO_DISPLAY };
+int screen=STATE_GLUCOSE_DISPLAY;
+bool sounding=false;
+unsigned snoozes=0,displays=0,putsAtDisplay=0;
+bool engine_alert_sounding() { return sounding; }
+void engine_snooze_alerts() { ++snoozes; }
+int engine_get_state() { return screen; }
+void engine_dismiss_connection_info() { screen=STATE_GLUCOSE_DISPLAY; }
+void engine_show_connection_info() { screen=STATE_CONNECTION_INFO_DISPLAY; }
+void ble_pairing_window() { assert(false); }
+void engine_toggle_mode_prev() { assert(false); }
+void engine_right_button_action() { assert(false); }
+void engine_clear_force() { assert(false); }
+void engine_set_default_mode(int) { assert(false); }
+void engine_right_long_action() { assert(false); }
+void display_set_brightness(uint8_t value) {
+    assert(config.brightness==value && !config.auto_brightness);
+    ++displays;
+    putsAtDisplay=prefs.puts;
+}
+void dispatch(ButtonEvent evt) {
+    #include "button_event.inc"
+}
+
+void test_brightness_button() {
+    prefs={};config={};
+    config.magic=CONFIG_MAGIC;config.brightness=40;config.auto_brightness=true;
+    assert(config_save());
+    const unsigned full=prefs.puts;
+    sounding=true;
+    dispatch(BTN_MIDDLE_SHORT);dispatch(BTN_MIDDLE_DOUBLE);
+    assert(snoozes==2 && screen==STATE_GLUCOSE_DISPLAY);
+    sounding=false;
+    dispatch(BTN_MIDDLE_DOUBLE);dispatch(BTN_MIDDLE_SHORT);
+    assert(screen==STATE_GLUCOSE_DISPLAY && displays==0 && prefs.puts==full);
+    assert(config.brightness==40 && config.auto_brightness);
+
+    auto press=[&](unsigned expectedPuts) {
+        const unsigned puts=prefs.puts,reads=prefs.reads,shown=displays;
+        dispatch(BTN_MIDDLE_SHORT);
+        assert(displays==shown+1 && putsAtDisplay==puts);
+        assert(prefs.puts==puts+expectedPuts && durable && prefs.journal.empty());
+        if(expectedPuts==3) assert(prefs.reads==reads+4);
+        assert(prefs.brightness==config.brightness && !prefs.autoBrightness);
+    };
+    press(full);
+    assert(config.brightness==100);
+    const int levels[]={200,10,40,100};
+    const unsigned removals=prefs.removes;
+    for(int i=0;i<1000;++i) {
+        press(3);
+        assert(config.brightness==levels[i%4]);
+    }
+    assert(prefs.removes==removals+1000);
+    config.brightness=40; // Cycle back to the committed value, still save.
+    press(3);
+    ++config.alert_low;press(full);
+    strcpy(config.device_name,"Kitchen");press(full);
+    assert(prefs.strings.at("dev_name")=="Kitchen");
+    prefs.legacy=true;press(full);
+    prefs.journal.push_back(1);press(full);
+    prefs.magic=0;press(full);
+    const unsigned before=prefs.puts;
+    assert(config_save() && prefs.puts==before+full);
+    press(full);
+
+    for(int failure=0;failure<4;++failure) {
+        prefs.failJournal=failure==0;
+        prefs.failMirror=failure==1;
+        prefs.failAuto=failure==2;
+        prefs.failCleanup=failure==3;
+        const auto previous=config.brightness;
+        dispatch(BTN_MIDDLE_SHORT);
+        assert(!durable);
+        if(prefs.failJournal) {
+            assert(prefs.journal.empty() && config.brightness==previous);
+        } else {
+            assert(config.brightness!=previous && prefs.journal.size()==sizeof(config));
+            assert(!memcmp(prefs.journal.data(),&config,sizeof(config)));
+            prefs.failJournal=true;
+            dispatch(BTN_MIDDLE_SHORT);
+            assert(!memcmp(prefs.journal.data(),&config,sizeof(config)));
+        }
+        prefs.failJournal=prefs.failMirror=prefs.failAuto=prefs.failCleanup=false;
+        press(full);
+    }
+}
 
 void test_settings_repeats() {
     // Loading a clamped value can leave these equal without saving that value.
@@ -140,6 +234,7 @@ void test_settings_repeats() {
 
 int main() {
     test_settings_repeats();
+    test_brightness_button();
     for(bool cleanupFailure:{false,true}) {
         prefs={};config={};committed={};config.magic=CONFIG_MAGIC;config.brightness=20;
         assert(config_save() && durable && committed.brightness==20);

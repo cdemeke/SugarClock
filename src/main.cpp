@@ -185,7 +185,7 @@ void loop() {
                 else cfg.brightness = 10;
                 cfg.auto_brightness = false;
                 display_set_brightness(cfg.brightness);
-                config_save();
+                config_save_settings(cfg);
                 Serial.printf("[BTN] Brightness: %d\n", cfg.brightness);
                 break;
             }

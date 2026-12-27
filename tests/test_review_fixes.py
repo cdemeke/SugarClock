@@ -18,10 +18,14 @@ class ReviewFixTests(unittest.TestCase):
                            cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
 
-    def test_rejected_save_uses_latest_recoverable_journal(self):
+    def test_settings_button_and_journal_recovery(self):
         source = (ROOT / 'src/config_manager.cpp').read_text()
-        self.run_cpp('test_config_recovery', {'config_save.inc': source[
-            source.index('static bool persist_config('):source.index('bool config_bond_reset_pending()')]})
+        main = (ROOT / 'src/main.cpp').read_text()
+        self.run_cpp('test_config_recovery', {
+            'config_save.inc': source[source.index('static bool persist_config('):
+                                      source.index('bool config_bond_reset_pending()')],
+            'button_event.inc': main[main.index('if (evt != BTN_NONE)'):main.index('// 5. Sensor readings')],
+        })
 
     def test_weather_worker_keeps_main_loop_free_and_serializes_requests(self):
         source = (ROOT / 'src/weather_client.cpp').read_text()

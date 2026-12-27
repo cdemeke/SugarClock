@@ -623,6 +623,9 @@ bool config_save() {
 
 bool config_save_settings(const AppConfig& candidate) {
     ConfigGuard guard;
+    // The button edits config in place under ConfigGuard. Its candidate already
+    // includes every RAM edit. Detached candidates must also check live RAM.
+    const bool inPlace=&candidate==&config;
     // Only the two adjacent brightness fields may differ. Compare every other
     // byte, including padding and unused string tails, without a stack copy.
     constexpr size_t first=offsetof(AppConfig,brightness);
@@ -633,13 +636,14 @@ bool config_save_settings(const AppConfig& candidate) {
         memcmp(&candidate,&committed,first)==0 &&
         memcmp(reinterpret_cast<const unsigned char*>(&candidate)+after,
                reinterpret_cast<const unsigned char*>(&committed)+after,sizeof(committed)-after)==0 &&
-        memcmp(&config,&committed,sizeof(committed))==0 && // No unsaved RAM edits.
+        (inPlace || memcmp(&config,&committed,sizeof(committed))==0) &&
         prefs.getUInt("magic",0)==CONFIG_MAGIC &&
         !prefs.isKey("pending_v2") && !prefs.isKey("pending_v1");
-    if(brightnessOnly && candidate.brightness==committed.brightness &&
+    // A button press can cycle unsaved brightness back to the committed value.
+    if(!inPlace && brightnessOnly && candidate.brightness==committed.brightness &&
        candidate.auto_brightness==committed.auto_brightness) return true;
 
-    config=candidate;
+    if(!inPlace) config=candidate;
     settings_saved=persist_config(brightnessOnly);
     return settings_saved;
 }
