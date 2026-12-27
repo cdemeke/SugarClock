@@ -234,6 +234,8 @@ static bool dexcom_fetch_glucose() {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(10);
+    // A stall lasts two minutes by default, which would delay the next scheduled attempt.
+    if (keep_session) client.setHandshakeTimeout(15);
 
     HTTPClient http;
     if (!http.begin(client, url)) {

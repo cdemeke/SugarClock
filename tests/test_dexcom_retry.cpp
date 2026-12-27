@@ -16,6 +16,8 @@ static uint32_t epoch=2000000000;
 static bool lease=false,online=true,fail_task=false,phone=false;
 static AppConfig config{};
 bool scripted_begin=true;
+// A server that connects, then never answers: the library decides how long it holds.
+constexpr unsigned STALL=~0U;
 constexpr const char* AUTH="AuthenticatePublisherAccount";
 constexpr const char* LOGIN="LoginPublisherAccountById";
 constexpr const char* READ="ReadPublisherLatestGlucoseValues";
@@ -38,7 +40,7 @@ int scripted_request(const String& url,String& response) {
  assert(!replies.empty());
  const Reply reply=replies.front();replies.pop_front();
  assert(url.contains(reply.path));
- advance(reply.seconds);response=reply.body;return reply.code;
+ advance(reply.seconds==STALL ? unsigned(handshake_limit):reply.seconds);response=reply.body;return reply.code;
 }
 long random(long low,long) {return low;}
 int xTaskCreate(void (*task)(void*),const char*,int,void* parameter,int,TaskHandle_t*) {
@@ -209,6 +211,19 @@ int main() {
   assert(clock_ms-gap==480000 && !dexcom_extra_try && http_get_failure_count()==4);
   assert(dexcom_schedule.extraPlanned==(code==-1));
  }
+ // A stalled extra try gives up before the next scheduled attempt, which still
+ // runs on time. Other tries, and #177's extra ones, keep their two minutes.
+ fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);gap=clock_ms;
+ expect(READ,200,"[]",0);poll();for(int i=0;i<3;++i) {expect(READ,200,"[]",0);next();}
+ assert(clock_ms-gap==300000 && dexcom_schedule.extraPlanned);
+ expect(READ,-1,"",STALL);next();assert(dexcom_extra_try && http_get_failure_count()==3);
+ assert(clock_ms-gap==435000 && !dexcom_schedule.extraPlanned);
+ expect(READ,200,reading(epoch+45-5),0);next();
+ assert(clock_ms-gap==480000 && !dexcom_extra_try && http_get_failure_count()==0);
+ assert(handshake_limit==120);
+ fresh();for(int i=0;i<3;++i) {expect(READ,-1,"",0);i ? next():poll();assert(handshake_limit==120);}
+ assert(dexcom_extra_try);
+
  // A new account, or a fetch that was asked for, starts from a clean state.
  fresh();expect(READ,200,reading(epoch-20),0);poll();advance(600);
  for(int i=0;i<3;++i) {expect(READ,200,"[]",0);i ? next():poll();}
