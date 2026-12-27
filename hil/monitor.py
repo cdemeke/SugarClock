@@ -51,19 +51,39 @@ def preflight(device, *, restoring=False, expected_firmware=None):
 
 
 def pointer_path(device_name=None):
-    if device_name and re.fullmatch(r"clock-[a-z]+", device_name):
-        scoped = LOCAL / f"monitor-{device_name}.json"
-        if scoped.exists():
-            return scoped
+    if device_name is not None:
+        if not re.fullmatch(r"clock-[a-z]+", device_name):
+            raise BenchError("Invalid monitor device")
+        return LOCAL / f"monitor-{device_name}.json"
     return LOCAL / "monitor.json"
 
 
-def control(action, device_name=None):
+def control(action, device_name=None, scenario_filter=None):
     path = pointer_path(device_name)
     if not path.exists():
-        raise BenchError("No monitor has run here")
+        if device_name is not None:
+            global_path = LOCAL / "monitor.json"
+            if global_path.exists():
+                candidate_folder = directory(load(global_path)["run"])
+                candidate_meta = load(candidate_folder / "run.json")
+                if candidate_meta.get("device") == device_name:
+                    path = global_path
+        if not path.exists():
+            raise BenchError(
+                f"No monitor has run for {device_name}"
+                if device_name
+                else "No monitor has run here"
+            )
     folder = directory(load(path)["run"])
     meta = load(folder / "run.json")
+    if device_name is not None and meta.get("device") != device_name:
+        raise BenchError(
+            f"Monitor pointer belongs to {meta.get('device')}, not {device_name}"
+        )
+    if scenario_filter is not None and meta.get("scenario") != scenario_filter:
+        raise BenchError(
+            f"Monitor run is '{meta.get('scenario')}', not '{scenario_filter}'"
+        )
     age = int(time.time()) - meta["heartbeat"]
     if action == "stop" and meta["state"] == "running":
         (folder / "stop").touch()
@@ -205,7 +225,7 @@ def monitor(device, args):
             report(folder)
             return
         try:
-            observer, _ = preflight(device)
+            observer, _ = preflight(device, expected_firmware=meta.get("firmware"))
         except FirmwareChanged:
             meta["state"] = "firmware_changed"
         else:

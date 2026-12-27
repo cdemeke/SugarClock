@@ -25,14 +25,29 @@ SILENT_PAUSE_MIN_CLOCKS = 3
 SILENT_PAUSE_RATE = 0.10
 
 
+def _notify_auto_pause(rollout_id, reason, paused_at, metrics=None):
+    try:
+        from flask import current_app, has_app_context
+
+        if has_app_context():
+            monitor = current_app.extensions.get("guardrail_monitor")
+            if monitor is not None:
+                monitor.notify(rollout_id, reason, paused_at, metrics)
+    except Exception:
+        pass
+
+
 def _is_silent_after_start(target, now):
     if target["status"] != "installing":
         return False
     authorized_at = target["authorized_at"]
-    if not authorized_at or now - authorized_at < SILENT_AFTER_START_SECONDS:
+    if not authorized_at:
         return False
-    last_checkin_at = target["last_checkin_at"] if "last_checkin_at" in target.keys() else None
-    return last_checkin_at is None or last_checkin_at < authorized_at
+    last_checkin_at = (
+        target["last_checkin_at"] if "last_checkin_at" in target.keys() else None
+    )
+    last_activity = max(authorized_at, last_checkin_at or 0)
+    return (now - last_activity) >= SILENT_AFTER_START_SECONDS
 
 
 def _pause_reason_for_targets(targets, now):
@@ -62,17 +77,14 @@ def _pause_reason_for_targets(targets, now):
     }
     if rolled_back >= 1:
         return "boot_rollback_detected", metrics
-    if failed >= INSTALL_FAIL_PAUSE_MIN_CLOCKS or (
-        distinct_install_failures >= INSTALL_FAIL_PAUSE_MIN_CLOCKS
-        and failed >= 1
-    ) or (
+    if (
         failed >= INSTALL_FAIL_PAUSE_MIN_CLOCKS
-        and (failed / targeted) > INSTALL_FAIL_PAUSE_RATE
+        or (failed > 0 and (failed / targeted) > INSTALL_FAIL_PAUSE_RATE)
+        or (distinct_install_failures >= INSTALL_FAIL_PAUSE_MIN_CLOCKS and failed >= 1)
     ):
         return "install_failure_threshold_exceeded", metrics
     if silent_after_start >= SILENT_PAUSE_MIN_CLOCKS or (
-        silent_after_start >= 2
-        and (silent_after_start / targeted) > SILENT_PAUSE_RATE
+        silent_after_start > 0 and (silent_after_start / targeted) > SILENT_PAUSE_RATE
     ):
         return "silent_after_start_threshold_exceeded", metrics
     return None, metrics
@@ -109,23 +121,34 @@ def evaluate_health(connection, rollout_id, now=None):
         "auto_pause_rollout",
         {"rollout_id": rollout_id, "reason": reason, **metrics},
     )
-    return reason
+    return {"reason": reason, "paused_at": current, "metrics": metrics}
 
 
 def evaluate_active_rollouts(connection, now=None):
     """Evaluate all unpaused stable rollouts (e.g. to detect silent-after-start clocks)."""
     current = now_epoch() if now is None else int(now)
-    rows = connection.execute(
-        "SELECT id FROM rollouts WHERE kind='stable' AND paused=0 AND ended_at IS NULL"
-    ).fetchall()
+    connection.execute("BEGIN IMMEDIATE")
     paused = []
-    for row in rows:
-        reason = evaluate_health(connection, row["id"], current)
-        if reason:
-            paused.append((row["id"], reason))
-    if paused:
+    try:
+        rows = connection.execute(
+            "SELECT id FROM rollouts WHERE kind='stable' AND paused=0 AND ended_at IS NULL"
+        ).fetchall()
+        for row in rows:
+            decision = evaluate_health(connection, row["id"], current)
+            if decision:
+                paused.append((row["id"], decision))
         connection.commit()
-    return paused
+    except Exception:
+        connection.rollback()
+        raise
+    for rollout_id, decision in paused:
+        _notify_auto_pause(
+            rollout_id,
+            decision["reason"],
+            decision["paused_at"],
+            decision["metrics"],
+        )
+    return [(rollout_id, decision["reason"]) for rollout_id, decision in paused]
 
 
 def capable(device):
@@ -521,13 +544,23 @@ def selected_target(connection, device):
     return (row, target) if target else None
 
 
-def offer(connection, device):
+def offer(connection, device, *, _decisions=None):
     selection = selected_target(connection, device)
     if not selection:
         return None
     row, target = selection
     if row["kind"] == "stable" and not row["paused"]:
-        if evaluate_health(connection, row["id"]):
+        decision = evaluate_health(connection, row["id"])
+        if decision:
+            if _decisions is not None:
+                _decisions.append((row["id"], decision))
+            else:
+                _notify_auto_pause(
+                    row["id"],
+                    decision["reason"],
+                    decision["paused_at"],
+                    decision["metrics"],
+                )
             return None
     if row["paused"] or target["status"] in TERMINAL:
         return None
@@ -557,12 +590,25 @@ def offer(connection, device):
 def authorize(connection, device, target_id):
     # Serialize pause and authorization: pause prevents any subsequent starts.
     connection.execute("BEGIN IMMEDIATE")
+    paused_decisions = []
     try:
         device = connection.execute(
             "SELECT * FROM devices WHERE id=?", (device["id"],)
         ).fetchone()
-        value = offer(connection, device)
+        value = offer(connection, device, _decisions=paused_decisions)
         if not value or value["target_id"] != target_id:
+            if paused_decisions:
+                # Persist newly tripped guardrail auto-pause before denying authorization.
+                connection.commit()
+            else:
+                connection.rollback()
+            for rollout_id, decision in paused_decisions:
+                _notify_auto_pause(
+                    rollout_id,
+                    decision["reason"],
+                    decision["paused_at"],
+                    decision["metrics"],
+                )
             raise ApiError(
                 "update_not_authorized",
                 "Update paused, superseded, completed or ineligible",
@@ -574,6 +620,8 @@ def authorize(connection, device, target_id):
             (now, now, target_id),
         )
         connection.commit()
+    except ApiError:
+        raise
     except Exception:
         connection.rollback()
         raise
@@ -593,96 +641,113 @@ def result(connection, device, target_id, value):
         and (not isinstance(reason, str) or not re.fullmatch("[a-z0-9_]{1,64}", reason))
     ):
         raise ApiError("invalid_update_result", "Invalid outcome or sanitized reason")
-    target = connection.execute(
-        "SELECT t.*,r.version,ro.kind,ro.paused FROM rollout_targets t "
-        "JOIN rollouts ro ON ro.id=t.rollout_id JOIN releases r ON r.id=ro.release_id "
-        "WHERE t.id=? AND t.installation_id=?",
-        (target_id, device["installation_id"]),
-    ).fetchone()
-    if not target:
-        raise ApiError(
-            "update_not_found", "Update does not belong to this installation", 404
-        )
-    if (
-        status in {"installing", "boot_validated", "rolled_back"}
-        and not target["authorized_at"]
-    ):
-        raise ApiError(
-            "update_not_authorized", "No installation authorization recorded", 409
-        )
-    if (
-        status == "boot_validated"
-        and value.get("firmware_version") != target["version"]
-    ):
-        raise ApiError(
-            "invalid_boot_version", "Validated version must match targeted release"
-        )
-    if target["status"] in TERMINAL:
-        if status == target["status"]:
-            return {"status": "already_recorded"}
-        raise ApiError("update_already_final", "Outcome is already final", 409)
-    now = now_epoch()
-    # Smarter one-off install snag rule: on a stable rollout, if a single
-    # isolated clock hits a first-time install failure (and no other clock in
-    # the wave has failed or auto-retried), auto-retry it once and note it
-    # without pausing everyone.
-    if (
-        status == "failed"
-        and target["kind"] == "stable"
-        and not target["paused"]
-        and (target["auto_retry_count"] or 0) == 0
-    ):
-        other_snags = connection.execute(
-            "SELECT COUNT(*) FROM rollout_targets "
-            "WHERE rollout_id=? AND id!=? AND (status='failed' OR auto_retry_count>0)",
-            (target["rollout_id"], target_id),
-        ).fetchone()[0]
-        if other_snags == 0:
-            retry_reason = reason or "update_failed"
-            new_attempt_id = str(uuid.uuid4())
-            connection.execute(
-                "UPDATE rollout_targets SET id=?,status='targeted',reason=NULL,"
-                "offered_at=NULL,authorized_at=NULL,auto_retry_count=auto_retry_count+1,"
-                "last_auto_retry_reason=?,updated_at=? WHERE id=?",
-                (new_attempt_id, retry_reason, now, target_id),
+    connection.execute("BEGIN IMMEDIATE")
+    pause_decision = None
+    rollout_id = None
+    try:
+        target = connection.execute(
+            "SELECT t.*,r.version,ro.kind,ro.paused FROM rollout_targets t "
+            "JOIN rollouts ro ON ro.id=t.rollout_id JOIN releases r ON r.id=ro.release_id "
+            "WHERE t.id=? AND t.installation_id=?",
+            (target_id, device["installation_id"]),
+        ).fetchone()
+        if not target:
+            raise ApiError(
+                "update_not_found", "Update does not belong to this installation", 404
             )
-            connection.execute(
-                "UPDATE devices SET last_ota_result='failed' WHERE id=?",
-                (device["id"],),
+        rollout_id = target["rollout_id"]
+        if (
+            status in {"installing", "boot_validated", "rolled_back"}
+            and not target["authorized_at"]
+        ):
+            raise ApiError(
+                "update_not_authorized", "No installation authorization recorded", 409
             )
-            audit(
-                connection,
-                "system:guardrail",
-                "auto_retry_rollout_target",
-                {
-                    "rollout_id": target["rollout_id"],
-                    "installation_id": device["installation_id"],
-                    "reason": retry_reason,
+        if (
+            status == "boot_validated"
+            and value.get("firmware_version") != target["version"]
+        ):
+            raise ApiError(
+                "invalid_boot_version", "Validated version must match targeted release"
+            )
+        if target["status"] in TERMINAL:
+            connection.rollback()
+            if status == target["status"]:
+                return {"status": "already_recorded"}
+            raise ApiError("update_already_final", "Outcome is already final", 409)
+        now = now_epoch()
+        # Smarter one-off install snag rule: on a stable rollout, if a single
+        # isolated clock hits a first-time install failure (and no other clock in
+        # the wave has failed or auto-retried), auto-retry it once and note it
+        # without pausing everyone. Serialized inside BEGIN IMMEDIATE so two
+        # concurrent failures can never both receive an automatic retry.
+        if (
+            status == "failed"
+            and target["kind"] == "stable"
+            and not target["paused"]
+            and (target["auto_retry_count"] or 0) == 0
+        ):
+            other_snags = connection.execute(
+                "SELECT COUNT(*) FROM rollout_targets "
+                "WHERE rollout_id=? AND id!=? AND (status='failed' OR auto_retry_count>0)",
+                (rollout_id, target_id),
+            ).fetchone()[0]
+            if other_snags == 0:
+                retry_reason = reason or "update_failed"
+                new_attempt_id = str(uuid.uuid4())
+                connection.execute(
+                    "UPDATE rollout_targets SET id=?,status='targeted',reason=NULL,"
+                    "offered_at=NULL,authorized_at=NULL,auto_retry_count=auto_retry_count+1,"
+                    "last_auto_retry_reason=?,updated_at=? WHERE id=?",
+                    (new_attempt_id, retry_reason, now, target_id),
+                )
+                connection.execute(
+                    "UPDATE devices SET last_ota_result='failed' WHERE id=?",
+                    (device["id"],),
+                )
+                audit(
+                    connection,
+                    "system:guardrail",
+                    "auto_retry_rollout_target",
+                    {
+                        "rollout_id": rollout_id,
+                        "installation_id": device["installation_id"],
+                        "reason": retry_reason,
+                        "auto_retry_count": 1,
+                    },
+                    target_device_id=device["id"],
+                )
+                connection.commit()
+                return {
+                    "status": "auto_retried",
                     "auto_retry_count": 1,
-                },
-                target_device_id=device["id"],
-            )
-            connection.commit()
-            return {
-                "status": "auto_retried",
-                "auto_retry_count": 1,
-                "reason": retry_reason,
-            }
+                    "reason": retry_reason,
+                }
 
-    connection.execute(
-        "UPDATE rollout_targets SET status=?,reason=?,updated_at=? WHERE id=?",
-        (status, reason, now, target_id),
-    )
-    connection.execute(
-        "UPDATE devices SET last_ota_result=?,last_rollback_result=CASE WHEN ?='rolled_back' THEN ? ELSE last_rollback_result END WHERE id=?",
-        (status, status, reason or status, device["id"]),
-    )
-    pause_reason = evaluate_health(connection, target["rollout_id"], now)
-    connection.commit()
+        connection.execute(
+            "UPDATE rollout_targets SET status=?,reason=?,updated_at=? WHERE id=?",
+            (status, reason, now, target_id),
+        )
+        connection.execute(
+            "UPDATE devices SET last_ota_result=?,last_rollback_result=CASE WHEN ?='rolled_back' THEN ? ELSE last_rollback_result END WHERE id=?",
+            (status, status, reason or status, device["id"]),
+        )
+        pause_decision = evaluate_health(connection, rollout_id, now)
+        connection.commit()
+    except Exception:
+        if connection.in_transaction:
+            connection.rollback()
+        raise
     response = {"status": "recorded"}
-    if pause_reason:
+    if pause_decision:
+        _notify_auto_pause(
+            rollout_id,
+            pause_decision["reason"],
+            pause_decision["paused_at"],
+            pause_decision["metrics"],
+        )
         response["rollout_auto_paused"] = True
-        response["pause_reason"] = pause_reason
+        response["pause_reason"] = pause_decision["reason"]
     return response
 
 

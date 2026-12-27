@@ -209,7 +209,7 @@ def build_stage_summary(
                     "Investigate any issues before resuming or expanding."
                 )
         elif failed > 0 or rolled_back > 0 or silent_after_start >= 3 or (
-            silent_after_start >= 2 and target_count > 0 and (silent_after_start / target_count) > 0.10
+            silent_after_start > 0 and target_count > 0 and (silent_after_start / target_count) > 0.10
         ):
             gate = "blocked_by_failure"
             silent_note = (
@@ -605,11 +605,13 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
             silent_after_start = int(outcomes.get("silent_after_start") or 0)
             target_count = int(existing.get("target_count") or 0)
             silent_tripped = silent_after_start >= 3 or (
-                silent_after_start >= 2
+                silent_after_start > 0
                 and target_count > 0
                 and (silent_after_start / target_count) > 0.10
             )
-            if failed > 0 or rolled_back > 0 or silent_tripped or existing.get("auto_pause_alert"):
+            if failed > 0 or rolled_back > 0 or silent_tripped or (
+                existing.get("auto_pause_alert") and paused is not False
+            ):
                 raise FleetClientError(
                     f"Gradual rollout guardrail: rollout #{rollout_id} currently has {failed} failed, "
                     f"{rolled_back} rolled-back, and {silent_after_start} silent-after-start clock(s). "

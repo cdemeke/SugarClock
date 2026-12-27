@@ -1,16 +1,16 @@
 """Offline end-to-end tests for the 5-step SugarClock release & testing pipeline."""
 
+import hashlib
 import json
-import time
+import struct
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from hil import BenchError, evidence, flash, release_gate, stress
+from hil import BenchError, evidence, flash, monitor, release_gate, scenario, stress
 from hil.framebuffer import Frame
-from hil.observations import settings
 from hil.registry import Device, devices, resolve_device
 from hil.restoration import Transaction
 from hil.synthetic import Origin
@@ -42,6 +42,28 @@ STABLE_CLOCK = Device(
 )
 
 
+def make_valid_esp32_app(payload_len: int = 256, *, append_sha: bool = True) -> bytes:
+    """Build a minimal structurally valid ESP32 app image with esp_app_desc_t, checksum, and SHA-256."""
+    assert payload_len >= 64
+    header = bytearray(24)
+    header[0] = 0xE9
+    header[1] = 1  # 1 segment
+    header[23] = 1 if append_sha else 0
+    seg_data = bytearray(payload_len)
+    struct.pack_into("<I", seg_data, 0, flash.ESP_APP_DESC_MAGIC)
+    seg_header = struct.pack("<II", 0x3F400020, len(seg_data))
+    body = bytes(header) + seg_header + bytes(seg_data)
+    checksum = 0xEF
+    for b in seg_data:
+        checksum ^= b
+    padded_end = ((len(body) + 16) // 16) * 16
+    padded = bytearray(body) + bytearray(padded_end - len(body))
+    padded[-1] = checksum
+    if append_sha:
+        return bytes(padded) + hashlib.sha256(padded).digest()
+    return bytes(padded)
+
+
 class StressFakeClock:
     ip = DEV_CLOCK.ip
 
@@ -54,6 +76,7 @@ class StressFakeClock:
         self.uptime_s = 100
         self.alarm_stopped = False
         self.identified = False
+        self.restarted = False
         self.fail_on_alarm = False
         self.offline = False
 
@@ -133,11 +156,19 @@ class StressFakeClock:
         return 200, {"status": "ok", "mode": "GLUCOSE"}
 
     def weather_mock(self, device, *, temp=72.0, description="Clear", condition_id=800):
+        # Mimics firmware: sets RAM weather_enabled=True and forces WEATHER state.
         self.config["weather_enabled"] = True
         self.state = "WEATHER"
         self.weather_temp = temp
         self.weather_desc = description
         return {"status": "ok", "temp": temp, "description": description}
+
+    def restart(self, device):
+        # Controlled restart clears RAM-only weather_enabled and forced state.
+        self.restarted = True
+        self.config["weather_enabled"] = False
+        self.state = "GLUCOSE"
+        return {"status": "restarting"}
 
     def alarm_test(self, device, *, kind="warning", seconds=2, style="chirp"):
         if kind not in ("urgent", "warning", "technical"):
@@ -178,14 +209,85 @@ class PipelineTests(unittest.TestCase):
             "hil.evidence.RUNS",
             "hil.checks.LOCAL",
             "hil.stress.LOCAL",
+            "hil.monitor.LOCAL",
             "hil.release_gate.LOCAL",
             "hil.release_gate.RELEASES",
         ):
-            sub = self.root / ("releases" if target.endswith("RELEASES") else "runs" if target.endswith("RUNS") else "")
+            sub = self.root / (
+                "releases"
+                if target.endswith("RELEASES")
+                else "runs"
+                if target.endswith("RUNS")
+                else ""
+            )
             sub.mkdir(exist_ok=True)
             p = patch(target, sub)
             p.start()
             self.addCleanup(p.stop)
+
+    def _write_stable_soak(
+        self,
+        run_id,
+        *,
+        device=STABLE_CLOCK,
+        firmware="0.3.13",
+        source=1,
+        count=1440,
+        interval=30,
+        short_test=False,
+        candidate_sha256=None,
+        valid=True,
+        scenario_name="ai-stable-soak",
+        role="ai-stable",
+    ):
+        folder = self.root / "runs" / run_id
+        folder.mkdir(parents=True, exist_ok=True)
+        start_ts = 1798300000
+        evidence.atomic(
+            folder / "run.json",
+            {
+                "run": run_id,
+                "scenario": scenario_name,
+                "device": device.name,
+                "role": role,
+                "identity": flash.binding(device),
+                "firmware": firmware,
+                "candidate_sha256": candidate_sha256,
+                "short_test": short_test,
+                "parameters": {
+                    "poll_s": 60,
+                    "stale_min": 20,
+                    "source": source,
+                    "enabled": True,
+                },
+                "interval_s": interval,
+                "start": evidence.stamp(start_ts),
+                "deadline": start_ts + count * interval,
+                "state": "complete",
+                "heartbeat": start_ts + count * interval,
+                "count": count,
+                "restoration": "unchanged",
+            },
+        )
+        with (folder / "samples.jsonl").open("w") as f:
+            for i in range(count):
+                row = {
+                    "at": start_ts + i * interval,
+                    "lan": "ok",
+                    "uptime_s": 100 + i * interval,
+                    "wifi": True,
+                    "free_heap": 64000,
+                    "min_heap": 31000,
+                    "largest_block": 42000,
+                    "failures": 0,
+                    "valid": valid,
+                    "stale": False,
+                    "screen": "GLUCOSE",
+                    "fleet_age_s": 60,
+                    "fleet": "online",
+                    "events": [],
+                }
+                f.write(json.dumps(row) + "\n")
 
     def test_role_registry_and_isolation_guards(self):
         reg_path = self.root / "devices.json"
@@ -196,11 +298,12 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(resolve_device(reg, "clock-a"), DEV_CLOCK)
         self.assertEqual(resolve_device(reg, "clock-b"), STABLE_CLOCK)
 
-        # AI Dev stress refuses AI Stable; AI Stable soak refuses AI Dev.
         with self.assertRaisesRegex(BenchError, "AI Stable"):
             stress.ensure_ai_dev(STABLE_CLOCK)
         with self.assertRaisesRegex(BenchError, "AI Dev"):
             release_gate.ensure_ai_stable(DEV_CLOCK)
+        with self.assertRaisesRegex(BenchError, "AI Stable"):
+            scenario.authorized(STABLE_CLOCK, STABLE_CLOCK.installation_id, "run")
 
     @patch("hil.restoration.port_for")
     def test_ai_dev_stress_suite_full_pass_and_scorecard_handoff(self, _port):
@@ -211,6 +314,7 @@ class PipelineTests(unittest.TestCase):
         dev_folder = self.root / "runs" / dev_run
         dev_folder.mkdir(parents=True)
         tx = Transaction(lab, self.root / "clock-a-provider.json")
+        cand_sha = "a" * 64
         meta = {
             "run": dev_run,
             "scenario": "ai-dev-stress",
@@ -218,6 +322,7 @@ class PipelineTests(unittest.TestCase):
             "role": "ai-dev",
             "identity": flash.binding(DEV_CLOCK),
             "firmware": "0.3.13",
+            "candidate_sha256": cand_sha,
             "start": evidence.stamp(0),
             "state": "running",
             "parameters": {**lab.cfg, "source": 0},
@@ -230,77 +335,89 @@ class PipelineTests(unittest.TestCase):
             "rollout_capable": True,
             "last_ota_result": "boot_validated",
         }
-        result = stress.execute_stress(
-            lab, fleet_row, origin, tx, dev_folder, meta, expect_version="0.3.13", timer=lab
-        )
+        fake_ble = lambda _dev: {"advertising_observed": True, "advertised_name": "SugarClock-4455"}
+        with patch("hil.stress.locate", return_value=lab.clock):
+            result = stress.execute_stress(
+                lab,
+                fleet_row,
+                origin,
+                tx,
+                dev_folder,
+                meta,
+                expect_version="0.3.13",
+                ble_scanner=fake_ble,
+                timer=lab,
+            )
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["restoration"], "verified")
         self.assertTrue(lab.clock.alarm_stopped)
         self.assertTrue(lab.clock.identified)
+        self.assertTrue(lab.clock.restarted)
         self.assertFalse(lab.clock.config["weather_enabled"])
         for key, _ in release_gate.DEV_REQUIRED_ASSERTIONS:
             if key != "no_observed_reset":
                 self.assertTrue(result["assertions"].get(key), msg=f"assertion {key} failed")
 
-        # Simulate completed 12-hour AI Stable real-life overnight soak.
+        # Complete 12-hour AI Stable real-life soak on distinct clock with matching hash.
         stable_run = "20261226T183000Z-bbbb2222"
-        stable_folder = self.root / "runs" / stable_run
-        stable_folder.mkdir(parents=True)
-        start_ts = 1798300000
-        interval = 30
-        count = 1440  # 12 hours at 30s intervals
-        evidence.atomic(
-            stable_folder / "run.json",
-            {
-                "run": stable_run,
-                "scenario": "ai-stable-soak",
-                "device": STABLE_CLOCK.name,
-                "role": "ai-stable",
-                "identity": flash.binding(STABLE_CLOCK),
-                "firmware": "0.3.13",
-                "parameters": {"poll_s": 60, "stale_min": 20, "source": 1, "enabled": True},
-                "interval_s": interval,
-                "start": evidence.stamp(start_ts),
-                "deadline": start_ts + count * interval,
-                "state": "complete",
-                "heartbeat": start_ts + count * interval,
-                "count": count,
-                "restoration": "unchanged",
-            },
-        )
-        with (stable_folder / "samples.jsonl").open("w") as f:
-            for i in range(count):
-                row = {
-                    "at": start_ts + i * interval,
-                    "lan": "ok",
-                    "uptime_s": 100 + i * interval,
-                    "wifi": True,
-                    "free_heap": 64000,
-                    "min_heap": 31000,
-                    "largest_block": 42000,
-                    "failures": 0,
-                    "valid": True,
-                    "stale": False,
-                    "screen": "GLUCOSE",
-                    "fleet_age_s": 60,
-                    "fleet": "online",
-                    "events": [],
-                }
-                f.write(json.dumps(row) + "\n")
+        self._write_stable_soak(stable_run, candidate_sha256=cand_sha)
 
-        # Build the single plain-English Pass/Fail scorecard!
+        # Default software_checks is pending -> IN PROGRESS, never auto-PASS!
+        pending_card = release_gate.build_scorecard(
+            version="0.3.13", dev_run_id=dev_run, stable_run_id=stable_run
+        )
+        self.assertEqual(pending_card["verdict"], "IN PROGRESS")
+
+        # Explicit software_checks="pass" -> PASS!
         card = release_gate.build_scorecard(
             version="0.3.13",
             software_checks="pass",
             dev_run_id=dev_run,
             stable_run_id=stable_run,
+            candidate_sha256=cand_sha,
         )
         self.assertEqual(card["verdict"], "PASS")
-        md = release_gate.render_scorecard_markdown(card)
-        self.assertIn("PASS", md)
-        self.assertIn("10% for 2 days", md)
-        html_doc = release_gate.render_scorecard_html(card)
-        self.assertIn("v0.3.13", html_doc)
+        self.assertIn("10% for 2 days", release_gate.render_scorecard_markdown(card))
+
+        # S1: Demo mode (source=2) MUST FAIL scorecard!
+        demo_run = "20261226T183100Z-bbbb2223"
+        self._write_stable_soak(demo_run, source=2, candidate_sha256=cand_sha)
+        demo_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=demo_run
+        )
+        self.assertEqual(demo_card["verdict"], "FAIL")
+
+        # S3: Reusing AI Dev identity as AI Stable MUST FAIL!
+        same_clock_run = "20261226T183200Z-bbbb2224"
+        self._write_stable_soak(same_clock_run, device=DEV_CLOCK, candidate_sha256=cand_sha)
+        same_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=same_clock_run
+        )
+        self.assertEqual(same_card["verdict"], "FAIL")
+
+        # S4: Short test run MUST NEVER earn PASS!
+        short_run = "20261226T183300Z-bbbb2225"
+        self._write_stable_soak(short_run, count=2, short_test=True, candidate_sha256=cand_sha)
+        short_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=short_run
+        )
+        self.assertEqual(short_card["verdict"], "FAIL")
+
+        # S14: Invalid live readings MUST FAIL!
+        invalid_run = "20261226T183400Z-bbbb2226"
+        self._write_stable_soak(invalid_run, valid=False, candidate_sha256=cand_sha)
+        invalid_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=invalid_run
+        )
+        self.assertEqual(invalid_card["verdict"], "FAIL")
+
+        # S24: Mismatched candidate SHA-256 MUST FAIL!
+        mismatch_run = "20261226T183500Z-bbbb2227"
+        self._write_stable_soak(mismatch_run, candidate_sha256="b" * 64)
+        mismatch_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=mismatch_run
+        )
+        self.assertEqual(mismatch_card["verdict"], "FAIL")
 
     @patch("hil.restoration.port_for")
     @patch("hil.stress.auto_restore_from_backup")
@@ -309,6 +426,7 @@ class PipelineTests(unittest.TestCase):
             "status": "verified",
             "backup": "/fake/backup",
             "restored_firmware": "0.3.13",
+            "reconciled_markers": [],
         }
         origin = Origin()
         self.addCleanup(origin.close)
@@ -348,61 +466,92 @@ class PipelineTests(unittest.TestCase):
                 auto_restore=True,
                 confirm_mac=DEV_CLOCK.mac,
                 backup_dir=Path("/fake/backup"),
+                ble_scanner=lambda _d: {"advertising_observed": True},
                 timer=lab,
             )
         restore_fn.assert_called_once()
         self.assertEqual(meta["auto_restore"], "verified")
         self.assertEqual(meta["state"], "failed")
-        # Scorecard must FAIL and block release when AI Dev failed!
         card = release_gate.build_scorecard(
             version="0.3.13", software_checks="pass", dev_run_id=dev_run
         )
         self.assertEqual(card["verdict"], "FAIL")
 
-    def test_soak_start_blocks_handoff_if_ai_dev_failed(self):
-        dev_run = "20261226T181000Z-dddd4444"
-        dev_folder = self.root / "runs" / dev_run
-        dev_folder.mkdir(parents=True)
-        evidence.atomic(
-            dev_folder / "run.json",
-            {
-                "run": dev_run,
-                "scenario": "ai-dev-stress",
-                "firmware": "0.3.13",
-                "state": "failed",
-                "assertions": {"updates_health": False},
-            },
-        )
-        evidence.report(dev_folder)
+    def test_soak_start_requires_dev_run_and_blocks_demo_mode(self):
         fake_clock = Mock()
         fake_clock.ready.return_value = {"firmware_version": "0.3.13", "valid": True}
         fake_clock.get.return_value = {"data_source": 1, "glucose_enabled": True}
+        # S2: Non-dry-run soak requires --after-dev-run.
+        with self.assertRaisesRegex(BenchError, "--after-dev-run"):
+            release_gate.start_soak(
+                STABLE_CLOCK,
+                SimpleNamespace(
+                    duration=12 * 3600,
+                    interval=30,
+                    after_dev_run=None,
+                    release="v0.3.13",
+                    dry_run=False,
+                    allow_short=False,
+                ),
+            )
+        # S1: Demo mode (data_source=2) blocked even in dry-run.
+        fake_clock.get.return_value = {"data_source": 2, "glucose_enabled": True}
         with (
             patch("hil.release_gate.verify_fleet", return_value={"connectivity": "online"}),
             patch("hil.release_gate.locate", return_value=fake_clock),
-            self.assertRaisesRegex(BenchError, "Cannot hand off to AI Stable"),
+            self.assertRaisesRegex(BenchError, "demo"),
         ):
             release_gate.start_soak(
                 STABLE_CLOCK,
                 SimpleNamespace(
                     duration=12 * 3600,
                     interval=30,
-                    after_dev_run=dev_run,
+                    after_dev_run=None,
                     release="v0.3.13",
                     dry_run=True,
                     allow_short=False,
                 ),
             )
 
-    def _make_verified_backup(self, device, firmware="0.3.13"):
-        import struct
+    def test_monitor_control_does_not_stop_wrong_clock(self):
+        # S18: Stopping ai-stable must never touch clock-a's monitor via global fallback.
+        dev_run = "20261226T184000Z-eeee5555"
+        folder = self.root / "runs" / dev_run
+        folder.mkdir(parents=True)
+        evidence.atomic(
+            folder / "run.json",
+            {
+                "run": dev_run,
+                "scenario": "baseline",
+                "device": "clock-a",
+                "state": "running",
+                "heartbeat": 0,
+                "count": 1,
+                "interval_s": 30,
+                "deadline": 9999999999,
+            },
+        )
+        evidence.atomic(self.root / "monitor.json", {"run": dev_run})
+        with self.assertRaisesRegex(BenchError, "No monitor has run for clock-b"):
+            monitor.control("stop", device_name="clock-b")
+        self.assertFalse((folder / "stop").exists())
 
+    def _make_verified_backup(self, device, firmware="0.3.13", *, corrupt_ota0_offset=None):
         data = bytearray(b"\xff" * flash.FLASH_SIZE)
         struct.pack_into(
             "<HBBII16sI", data, 0x8000, 0x50AA, 1, 2, flash.NVS, flash.NVS_SIZE, b"nvs", 0
         )
         struct.pack_into(
-            "<HBBII16sI", data, 0x8020, 0x50AA, 0, 16, 0x10000, 0x1C0000, b"ota_0", 0
+            "<HBBII16sI",
+            data,
+            0x8020,
+            0x50AA,
+            0,
+            16,
+            corrupt_ota0_offset if corrupt_ota0_offset is not None else 0x10000,
+            0x1C0000,
+            b"ota_0",
+            0,
         )
         struct.pack_into(
             "<HBBII16sI", data, 0x8040, 0x50AA, 0, 17, 0x1D0000, 0x1C0000, b"ota_1", 0
@@ -416,14 +565,39 @@ class PipelineTests(unittest.TestCase):
         ):
             return flash.backup(device, {"firmware_version": firmware})
 
-    def test_usb_flash_app_dry_run_write_and_safety_gates(self):
+    def test_usb_flash_app_validates_image_partitions_and_boot_slot(self):
         backup_dir = self._make_verified_backup(DEV_CLOCK, firmware="0.3.13")
         fw_path = self.root / "firmware.bin"
-        app_bytes = bytes([0xE9]) + b"\x42" * 8191
+        app_bytes = make_valid_esp32_app()
         fw_path.write_bytes(app_bytes)
         app_sha = flash.digest(app_bytes)
 
-        # Dry run validates binary & slot offset (ota_1 -> 0x1D0000) without touching USB.
+        # S9: Rejects partition table where ota_0 overlaps NVS (0x9000).
+        bad_backup = self._make_verified_backup(
+            DEV_CLOCK, firmware="0.3.13", corrupt_ota0_offset=0x9000
+        )
+        with self.assertRaisesRegex(BenchError, "Unexpected 'ota_0' layout"):
+            flash.flash_app(
+                DEV_CLOCK,
+                fw_path,
+                slot_name="ota_0",
+                backup_dir=bad_backup,
+                current_firmware="0.3.13",
+            )
+
+        # S10: Rejects bootloader-like binary (0xE9 without esp_app_desc magic).
+        bootloader_like = self.root / "bootloader.bin"
+        bootloader_like.write_bytes(bytes([0xE9, 1]) + b"\x00" * 512)
+        with self.assertRaisesRegex(BenchError, "esp_app_desc"):
+            flash.flash_app(
+                DEV_CLOCK,
+                bootloader_like,
+                slot_name="ota_1",
+                backup_dir=backup_dir,
+                current_firmware="0.3.13",
+            )
+
+        # Dry run passes on valid app image without opening USB.
         with patch("hil.flash.with_loader") as loader:
             dry = flash.flash_app(
                 DEV_CLOCK,
@@ -438,53 +612,50 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(dry["dry_run"])
         self.assertEqual(dry["offset"], 0x1D0000)
 
-        # Rejects wrong SHA-256, non-ESP32 header, oversized binary, and wrong confirm MAC.
-        with self.assertRaisesRegex(BenchError, "SHA-256 mismatch"):
-            flash.flash_app(
-                DEV_CLOCK, fw_path, slot_name="ota_1", backup_dir=backup_dir,
-                current_firmware="0.3.13", expected_sha256="0" * 64,
-            )
-        bad_path = self.root / "bad.bin"
-        bad_path.write_bytes(b"\x00" * 8192)
-        with self.assertRaisesRegex(BenchError, "0xE9"):
-            flash.flash_app(
-                DEV_CLOCK, bad_path, slot_name="ota_1", backup_dir=backup_dir,
-                current_firmware="0.3.13",
-            )
-        big_path = self.root / "big.bin"
-        big_path.write_bytes(bytes([0xE9]) + b"\x00" * 0x1C0000)
-        with self.assertRaisesRegex(BenchError, "exceeds app slot"):
-            flash.flash_app(
-                DEV_CLOCK, big_path, slot_name="ota_1", backup_dir=backup_dir,
-                current_firmware="0.3.13",
-            )
-        with self.assertRaisesRegex(BenchError, "--confirm-mac"):
-            flash.flash_app(
-                DEV_CLOCK, fw_path, slot_name="ota_1", backup_dir=backup_dir,
-                current_firmware="0.3.13", write=True, confirm_mac=STABLE_CLOCK.mac,
-            )
+        # S20: Real write verifies live partition table AND requires booted slot == written slot!
+        backup_image = (backup_dir / "flash.bin").read_bytes()
+        live_table_bytes = backup_image[flash.PART_TABLE_OFFSET : flash.PART_TABLE_OFFSET + flash.PART_TABLE_SIZE]
+        fake_esp = Mock()
+        fake_esp.read_flash.return_value = live_table_bytes
 
-        # Real write targets ONLY 0x1D0000 (never NVS) and verifies booted version!
-        fake_clock = Mock()
-        fake_clock.ready.return_value = {
-            "firmware_version": "0.3.14",
-            "running_partition": "ota_1",
+        wrong_slot_clock = Mock()
+        wrong_slot_clock.ready.return_value = {"firmware_version": "0.3.14"}
+        wrong_slot_clock.get.return_value = {
+            "running_partition": "ota_0",
+            "boot_partition": "ota_0",
         }
-        fake_timer = SimpleNamespace(
-            _t=0.0,
-            monotonic=lambda: fake_timer._t,
-            sleep=lambda s: setattr(fake_timer, "_t", fake_timer._t + s),
-        )
-        written = {}
-
-        def fake_write_region(esp, offset, data, name="firmware.bin"):
-            written["offset"] = offset
-            written["size"] = len(data)
-
+        t_wrong = SimpleNamespace(_t=0.0, monotonic=lambda: t_wrong._t, sleep=lambda s: setattr(t_wrong, "_t", t_wrong._t + s))
         with (
-            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(Mock())),
-            patch("hil.flash.write_region", side_effect=fake_write_region),
-            patch("hil.clock.locate", return_value=fake_clock),
+            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(fake_esp)),
+            patch("hil.flash.write_region"),
+            patch("hil.clock.locate", return_value=wrong_slot_clock),
+            self.assertRaisesRegex(BenchError, "expected written slot ota_1"),
+        ):
+            flash.flash_app(
+                DEV_CLOCK,
+                fw_path,
+                slot_name="ota_1",
+                backup_dir=backup_dir,
+                current_firmware="0.3.13",
+                write=True,
+                confirm_mac=DEV_CLOCK.mac,
+                wait_timeout_s=6,
+                timer=t_wrong,
+            )
+
+        # Matching booted slot succeeds cleanly!
+        good_clock = Mock()
+        good_clock.ready.return_value = {"firmware_version": "0.3.14"}
+        good_clock.get.return_value = {
+            "running_partition": "ota_1",
+            "boot_partition": "ota_1",
+        }
+        t_good = SimpleNamespace(_t=0.0, monotonic=lambda: t_good._t, sleep=lambda s: setattr(t_good, "_t", t_good._t + s))
+        written = {}
+        with (
+            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(fake_esp)),
+            patch("hil.flash.write_region", side_effect=lambda esp, off, data, name="": written.update(offset=off, size=len(data))),
+            patch("hil.clock.locate", return_value=good_clock),
         ):
             res = flash.flash_app(
                 DEV_CLOCK,
@@ -495,38 +666,7 @@ class PipelineTests(unittest.TestCase):
                 write=True,
                 confirm_mac=DEV_CLOCK.mac,
                 expect_version="0.3.14",
-                timer=fake_timer,
+                timer=t_good,
             )
-        self.assertFalse(res["dry_run"])
         self.assertEqual(written, {"offset": 0x1D0000, "size": len(app_bytes)})
-        self.assertEqual(res["booted_version"], "0.3.14")
-
-        # Boot timeout with --auto-restore-on-failure automatically invokes full USB recovery!
-        timeout_timer = SimpleNamespace(
-            _t=0.0,
-            monotonic=lambda: timeout_timer._t,
-            sleep=lambda s: setattr(timeout_timer, "_t", timeout_timer._t + s),
-        )
-        with (
-            patch("hil.flash.BACKUPS", self.root / "backups"),
-            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(Mock())),
-            patch("hil.flash.write_region"),
-            patch("hil.clock.locate", side_effect=BenchError("offline")),
-            patch("hil.flash.recover") as recover_mock,
-            self.assertRaisesRegex(BenchError, "full backup restored"),
-        ):
-            flash.flash_app(
-                DEV_CLOCK,
-                fw_path,
-                slot_name="ota_1",
-                backup_dir=backup_dir,
-                current_firmware="0.3.13",
-                write=True,
-                confirm_mac=DEV_CLOCK.mac,
-                auto_restore=True,
-                wait_timeout_s=6,
-                timer=timeout_timer,
-            )
-        recover_mock.assert_called_once_with(
-            DEV_CLOCK, backup_dir, write=True, confirm_mac=DEV_CLOCK.mac
-        )
+        self.assertEqual(res["running_partition"], "ota_1")

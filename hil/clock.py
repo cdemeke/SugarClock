@@ -204,6 +204,13 @@ class Clock:
             raise BenchError("BLE identify did not succeed")
         return resp
 
+    def restart(self, device):
+        self.identity(device)
+        _, resp = self.post_json("restart")
+        if resp.get("status") != "restarting":
+            raise BenchError("Controlled restart did not acknowledge")
+        return resp
+
 
 def locate(device: Device):
     for ip in dict.fromkeys([*cached_ips(device.mac), device.ip]):

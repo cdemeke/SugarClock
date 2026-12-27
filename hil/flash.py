@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import struct
 import sys
 import tempfile
 import time
@@ -212,28 +213,104 @@ def write_image(esp, image):
     write_region(esp, 0, image, name="flash.bin")
 
 
+PART_TABLE_OFFSET = 0x8000
+PART_TABLE_SIZE = 0x1000
+EXPECTED_APP_SLOTS = {
+    "ota_0": (16, 0x10000, 0x1C0000),
+    "ota_1": (17, 0x1D0000, 0x1C0000),
+}
+ESP_APP_DESC_MAGIC = 0xABCD5432
+
+
 def app_slot_from_backup(backup_image: bytes, slot_name: str) -> tuple[int, int]:
+    if slot_name not in EXPECTED_APP_SLOTS:
+        raise BenchError(f"Unsupported active app slot: {slot_name!r}")
+    expected_subtype, expected_offset, expected_size = EXPECTED_APP_SLOTS[slot_name]
     try:
         table = partitions(backup_image)
     except ValueError:
         raise BenchError("Unsupported partition table in verified backup") from None
-    matches = [p for p in table if p["kind"] == 0 and p["label"] == slot_name]
+    matches = [
+        p
+        for p in table
+        if p["kind"] == 0 and p["subtype"] == expected_subtype and p["label"] == slot_name
+    ]
     if len(matches) != 1:
         raise BenchError(f"Expected one '{slot_name}' app partition in backup table")
-    return matches[0]["offset"], matches[0]["size"]
+    slot = matches[0]
+    offset, size = slot["offset"], slot["size"]
+    if (
+        offset % 0x1000 != 0
+        or size % 0x1000 != 0
+        or offset != expected_offset
+        or size != expected_size
+        or offset < 0x10000
+        or offset + size > FLASH_SIZE
+    ):
+        raise BenchError(
+            f"Unexpected '{slot_name}' layout (0x{offset:x}, size 0x{size:x}); refusing to write"
+        )
+    slot_end = offset + size
+    # Verify non-overlap with protected system regions (bootloader/table/NVS/otadata) and all other partitions.
+    if offset < NVS + NVS_SIZE or offset < 0x10000:
+        raise BenchError(f"App slot '{slot_name}' overlaps protected system flash")
+    for other in table:
+        if other is slot:
+            continue
+        other_start, other_end = other["offset"], other["offset"] + other["size"]
+        if not (slot_end <= other_start or offset >= other_end):
+            raise BenchError(
+                f"App slot '{slot_name}' overlaps partition '{other['label']}'"
+            )
+    return offset, size
 
 
-def validate_app_binary(firmware_path: Path, max_size: int, *, expected_sha256: str | None = None) -> bytes:
+def validate_app_binary(
+    firmware_path: Path, max_size: int, *, expected_sha256: str | None = None
+) -> bytes:
     try:
         data = firmware_path.read_bytes()
     except OSError:
         raise BenchError(f"Cannot read firmware binary: {firmware_path}") from None
-    if len(data) < 0x1000 or data[0] != 0xE9:
+    if len(data) < 0x120 or data[0] != 0xE9:
         raise BenchError("Not a valid ESP32 application binary (missing 0xE9 header)")
     if len(data) > max_size:
         raise BenchError(
             f"Firmware binary ({len(data)} bytes) exceeds app slot capacity ({max_size} bytes)"
         )
+    segment_count = data[1]
+    hash_appended = data[23]
+    if not 1 <= segment_count <= 16 or hash_appended not in (0, 1):
+        raise BenchError("Invalid ESP32 application image header")
+    # Every ESP32 application image places esp_app_desc_t at offset 0x20
+    # (24-byte image header + 8-byte first segment header). Bootloaders do not.
+    if struct.unpack_from("<I", data, 0x20)[0] != ESP_APP_DESC_MAGIC:
+        raise BenchError(
+            "Binary is not an ESP32 application image (missing esp_app_desc magic; refusing bootloader/data binary)"
+        )
+    pos = 24
+    checksum = 0xEF
+    payload_limit = len(data) - (32 if hash_appended else 0)
+    for _ in range(segment_count):
+        if pos + 8 > payload_limit:
+            raise BenchError("Truncated ESP32 application segment header")
+        _, seg_len = struct.unpack_from("<II", data, pos)
+        pos += 8
+        if seg_len == 0 or pos + seg_len > payload_limit:
+            raise BenchError("Invalid or truncated ESP32 application segment")
+        for b in data[pos : pos + seg_len]:
+            checksum ^= b
+        pos += seg_len
+    padded_end = ((pos + 16) // 16) * 16
+    if padded_end > payload_limit or data[padded_end - 1] != checksum:
+        raise BenchError("ESP32 application image checksum mismatch")
+    if hash_appended:
+        if len(data) != padded_end + 32:
+            raise BenchError("Unexpected trailing bytes after ESP32 application SHA-256")
+        if hashlib.sha256(data[:padded_end]).digest() != data[padded_end:]:
+            raise BenchError("ESP32 application embedded SHA-256 verification failed")
+    elif len(data) != padded_end:
+        raise BenchError("Unexpected trailing bytes after ESP32 application checksum")
     actual_sha = digest(data)
     if expected_sha256 and actual_sha.lower() != expected_sha256.strip().lower():
         raise BenchError(
@@ -281,11 +358,17 @@ def flash_app(
     if confirm_mac != device.mac:
         raise BenchError("USB flash requires --confirm-mac matching the enrolled eFuse MAC")
 
-    with_loader(
-        device,
-        lambda esp: write_region(esp, offset, app_bytes, name=firmware_path.name),
-        writing=True,
-    )
+    expected_table_bytes = backup_image[PART_TABLE_OFFSET : PART_TABLE_OFFSET + PART_TABLE_SIZE]
+
+    def _verify_and_write(esp):
+        live_table = esp.read_flash(PART_TABLE_OFFSET, PART_TABLE_SIZE)
+        if live_table != expected_table_bytes:
+            raise BenchError(
+                "Live partition table does not match verified backup; refusing to write"
+            )
+        write_region(esp, offset, app_bytes, name=firmware_path.name)
+
+    with_loader(device, _verify_and_write, writing=True)
     print(
         f"App image verified on {slot_name} (0x{offset:x}). Waiting for {device.name} to reboot and reconnect…"
     )
@@ -299,6 +382,13 @@ def flash_app(
         try:
             clock = locate(device)
             status = clock.ready(device)
+            ota = clock.get("ota/status")
+            running_slot = ota.get("running_partition")
+            boot_slot = ota.get("boot_partition")
+            if running_slot != slot_name or boot_slot != slot_name:
+                raise BenchError(
+                    f"Clock booted from {running_slot}/{boot_slot}, expected written slot {slot_name}"
+                )
             new_version = status["firmware_version"]
             if expect_version and new_version != expect_version:
                 raise BenchError(
@@ -306,7 +396,7 @@ def flash_app(
                 )
             print(
                 f"USB flash verified: {device.name} is online on v{new_version} "
-                f"({status.get('running_partition') or slot_name}, NVS preserved)."
+                f"({running_slot}, NVS preserved)."
             )
             return {
                 "dry_run": False,
@@ -315,6 +405,7 @@ def flash_app(
                 "size": len(app_bytes),
                 "sha256": app_sha,
                 "booted_version": new_version,
+                "running_partition": running_slot,
             }
         except BenchError as error:
             last_error = str(error)

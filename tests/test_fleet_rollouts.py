@@ -816,3 +816,75 @@ class RolloutTests(unittest.TestCase):
         sess = self.client.get("/admin/api/tokens/me")
         self.assertEqual(sess.status_code, 200)
         self.assertEqual(sess.json["auth"], "session")
+
+    def test_smart_guardrails_percentage_thresholds_authorize_commit_and_same_second_silence(self):
+        # S6 + S8 + S21 + S22: 1 silent clock out of 5 (20% > 10%), even with
+        # same-second check-in, commits the auto-pause during another clock's authorize()
+        # and fires the deduplicated guardrail alert once.
+        alerts = []
+        self.app.extensions["guardrail_monitor"].alert_handler = alerts.append
+        clocks = [self.clock() for _ in range(5)]
+        rollout = self.create(self.release(), percentage=100).json["rollout"]
+        old_auth = now_epoch() - 2400
+        o0 = self.check(clocks[0]).json["update_offer"]
+        self.client.post(
+            f"/device/v1/updates/{o0['target_id']}/authorize",
+            json={"installation_id": clocks[0]},
+            headers=self.auth,
+        )
+        o1 = self.check(clocks[1]).json["update_offer"]
+        with self.app.app_context():
+            db = get_db()
+            # Same-second last_checkin_at == authorized_at must still count as silent!
+            db.execute(
+                "UPDATE rollout_targets SET authorized_at=?, updated_at=? WHERE id=?",
+                (old_auth, old_auth, o0["target_id"]),
+            )
+            db.execute(
+                "UPDATE devices SET last_checkin_at=? WHERE installation_id=?",
+                (old_auth, clocks[0]),
+            )
+            db.commit()
+        # Clock 1 calls authorize() -> must deny (409) AND persist the auto-pause!
+        denied = self.client.post(
+            f"/device/v1/updates/{o1['target_id']}/authorize",
+            json={"installation_id": clocks[1]},
+            headers=self.auth,
+        )
+        self.assertEqual(denied.status_code, 409)
+        state = self.client.get(f"/admin/api/rollouts/{rollout['id']}").json["rollout"]
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["auto_pause_alert"])
+        self.assertEqual(state["pause_reason"], "silent_after_start_threshold_exceeded")
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["rollout_id"], rollout["id"])
+
+        # S6: On a 5-clock wave, 1 terminal install failure after auto-retry (20% > 5%) pauses!
+        r2 = self.create(self.release("1.2.0"), percentage=100).json["rollout"]
+        offer_a = self.check(clocks[0]).json["update_offer"]
+        self.client.post(
+            f"/device/v1/updates/{offer_a['target_id']}/authorize",
+            json={"installation_id": clocks[0]},
+            headers=self.auth,
+        )
+        # First snag auto-retries once without pausing.
+        f1 = self.client.post(
+            f"/device/v1/updates/{offer_a['target_id']}/result",
+            json={"installation_id": clocks[0], "status": "failed", "reason": "interrupted"},
+            headers=self.auth,
+        )
+        self.assertEqual(f1.json["status"], "auto_retried")
+        # Second failure is terminal (1/5 = 20% > 5%) -> auto-pauses immediately!
+        offer_b = self.check(clocks[0]).json["update_offer"]
+        self.client.post(
+            f"/device/v1/updates/{offer_b['target_id']}/authorize",
+            json={"installation_id": clocks[0]},
+            headers=self.auth,
+        )
+        f2 = self.client.post(
+            f"/device/v1/updates/{offer_b['target_id']}/result",
+            json={"installation_id": clocks[0], "status": "failed", "reason": "ota_write_failed"},
+            headers=self.auth,
+        )
+        self.assertTrue(f2.json.get("rollout_auto_paused"))
+        self.assertEqual(f2.json.get("pause_reason"), "install_failure_threshold_exceeded")

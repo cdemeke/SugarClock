@@ -29,18 +29,22 @@ def synthetic_digits(frame, value):
 
 
 def authorized(device, confirm, action):
-    if (
-        device.name != "clock-a"
-        or not device.local_only
-        or confirm != device.installation_id
-    ):
+    if device.role == "ai-stable":
+        raise BenchError("Refusing to run synthetic scenarios on AI Stable.")
+    if confirm != device.installation_id:
+        raise BenchError(
+            "Requires explicit approval and the AI Dev installation ID"
+        )
+    # Recovery still owns the device lock and needs an approved, bound
+    # journal. Allow any enrolled AI Dev clock to recover its own journal.
+    if action == "recover":
+        if device.role == "ai-dev" or (device.name == "clock-a" and device.local_only):
+            return
+        raise BenchError("Recovery requires an enrolled AI Dev clock")
+    if device.name != "clock-a" or not device.local_only:
         raise BenchError(
             "Requires explicit approval and the local-only clock-a installation ID"
         )
-    # Recovery still owns the device lock and needs an approved, bound
-    # journal. An abandoned monitor pointer must not strand that transaction.
-    if action == "recover":
-        return
     pointer = LOCAL / "monitor.json"
     if pointer.exists():
         folder = directory(load(pointer)["run"])

@@ -128,8 +128,22 @@ def main():
     sub.add_argument("--port", type=int, default=8443)
     sub.add_argument("--expect-version", help="require this firmware version on AI Dev")
     sub.add_argument(
+        "--candidate-sha256",
+        help="optional SHA-256 of the candidate firmware binary being tested",
+    )
+    sub.add_argument(
         "--approve-installation",
         help="required for active stress tests on AI Dev",
+    )
+    sub.add_argument(
+        "--backup-first",
+        action="store_true",
+        help="take a fresh post-upgrade snapshot of AI Dev before starting stress checks",
+    )
+    sub.add_argument(
+        "--rollback-backup",
+        type=Path,
+        help="verified pre-upgrade backup directory to restore if auto-restore triggers",
     )
     sub.add_argument(
         "--auto-restore-on-failure",
@@ -139,6 +153,11 @@ def main():
     sub.add_argument(
         "--confirm-mac",
         help="required with --auto-restore-on-failure (matches enrolled eFuse MAC)",
+    )
+    sub.add_argument(
+        "--skip-ble-scan",
+        action="store_true",
+        help="skip over-the-air BLE advertising scan when running without a BLE radio",
     )
     sub.add_argument(
         "--dry-run",
@@ -156,11 +175,15 @@ def main():
     sub.add_argument("--after-dev-run", help="verify this AI Dev stress run passed before starting")
     sub.add_argument("--release", help="release gate ID for scorecard tracking")
     sub.add_argument(
+        "--candidate-sha256",
+        help="optional SHA-256 of the candidate firmware binary being tested",
+    )
+    sub.add_argument(
         "--software-checks",
         choices=("pass", "fail", "pending"),
-        default="pass",
+        default="pending",
     )
-    sub.add_argument("--allow-short", action="store_true", help="allow <12h soak for testing")
+    sub.add_argument("--allow-short", action="store_true", help="allow <12h non-release test run")
     sub.add_argument(
         "--dry-run",
         action="store_true",
@@ -174,12 +197,12 @@ def main():
     sub.add_argument("--version", help="firmware version")
     sub.add_argument("--dev-run", help="AI Dev stress run ID")
     sub.add_argument("--stable-run", help="AI Stable overnight soak run ID")
+    sub.add_argument("--candidate-sha256", help="optional expected candidate binary SHA-256")
     sub.add_argument(
         "--software-checks",
         choices=("pass", "fail", "pending"),
-        default="pass",
+        default=None,
     )
-    sub.add_argument("--min-soak", type=duration, default="12h")
     sub.add_argument(
         "--format",
         choices=("markdown", "json", "html"),
@@ -210,7 +233,8 @@ def main():
 
         return scorecard_command(args)
     if args.command == "monitor" and args.action:
-        return control(args.action)
+        control(args.action)
+        return 0
     registry = devices()
     if args.command == "inventory":
         return inventory(registry)
@@ -247,7 +271,8 @@ def main():
             if args.supervise:
                 from .supervise import launch
 
-                return launch(device, args)
+                launch(device, args)
+                return 0
             return monitor(device, args)
         if args.command == "recover":
             if args.write:
@@ -275,14 +300,9 @@ def main():
 
             ota = clock.get("ota/status")
             slot_name = ota.get("running_partition")
-            try:
-                backup_dir = flash.latest(device)
-                flash.verify_backup(
-                    device, backup_dir, firmware=status["firmware_version"]
-                )
-            except BenchError:
-                if not args.backup_first or not args.write:
-                    raise
+            if args.backup_first and args.write:
+                # Always capture a fresh pre-flash snapshot when --backup-first is requested
+                # so auto-restore never rolls back over newer Wi-Fi/BLE/settings.
                 backup_dir = flash.backup(device, status)
                 deadline = time.monotonic() + 45
                 reconnected = False
@@ -298,6 +318,11 @@ def main():
                         continue
                 if not reconnected:
                     raise BenchError("Clock did not reconnect after pre-flash backup")
+            else:
+                backup_dir = flash.latest(device)
+                flash.verify_backup(
+                    device, backup_dir, firmware=status["firmware_version"]
+                )
             flash.flash_app(
                 device,
                 args.firmware,

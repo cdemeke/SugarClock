@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import time
 from datetime import UTC, datetime
@@ -20,6 +21,9 @@ MIN_SOAK_SECONDS = 12 * 3600
 MAX_SOAK_SECONDS = 24 * 3600
 MIN_HEAP_FLOOR_BYTES = 20000
 MIN_VERIFIED_SAMPLE_RATIO = 0.95
+# Live real-world CGM providers only (1 = Dexcom Share, 3 = LibreLinkUp).
+# Rejects 0 (custom/synthetic URL) and 2 (demo mode).
+LIVE_DATA_SOURCES = frozenset({1, 3})
 
 DEV_REQUIRED_ASSERTIONS = (
     ("updates_health", "Updates & Fleet health"),
@@ -62,32 +66,49 @@ def _load_report(run_id: str) -> dict:
     return load(report_file)
 
 
-def evaluate_dev_run(run_id: str, *, expected_firmware: str | None = None) -> dict:
+def _valid_identity(identity) -> bool:
+    return (
+        isinstance(identity, dict)
+        and bool(identity.get("mac"))
+        and bool(identity.get("installation_id"))
+        and isinstance(identity.get("fleet_id"), int)
+    )
+
+
+def evaluate_dev_run(
+    run_id: str,
+    *,
+    expected_firmware: str | None = None,
+    expected_sha256: str | None = None,
+) -> dict:
     data = _load_report(run_id)
     scenario_name = data.get("scenario")
-    if scenario_name not in ("ai-dev-stress", "provider-outage"):
-        raise BenchError(f"Run {run_id} is not an AI Dev stress test ({scenario_name})")
+    if scenario_name != "ai-dev-stress":
+        raise BenchError(
+            f"Run {run_id} is '{scenario_name}', not a release AI Dev stress run ('ai-dev-stress')"
+        )
     assertions = data.get("assertions") or {}
     checks = []
     failed_reasons = []
+
+    if data.get("role") != "ai-dev":
+        failed_reasons.append(
+            f"Run was recorded for role '{data.get('role')}', expected 'ai-dev'"
+        )
+    if not _valid_identity(data.get("identity")):
+        failed_reasons.append("AI Dev run is missing verified clock identity metadata")
 
     if expected_firmware and data.get("firmware") != expected_firmware:
         failed_reasons.append(
             f"AI Dev tested v{data.get('firmware')}, expected v{expected_firmware}"
         )
-
-    required = (
-        DEV_REQUIRED_ASSERTIONS
-        if scenario_name == "ai-dev-stress"
-        else (
-            ("healthy", "Healthy blood sugar display"),
-            ("outage", "Outage handling (stale & no data)"),
-            ("recovered", "Automatic recovery"),
-            ("configuration_restored", "Settings cleanly restored"),
-            ("no_observed_reset", "No unexpected restarts"),
+    run_sha = data.get("candidate_sha256")
+    if expected_sha256 and (not run_sha or run_sha.lower() != expected_sha256.lower()):
+        failed_reasons.append(
+            "AI Dev tested a different build hash than the candidate under release"
         )
-    )
-    for key, label in required:
+
+    for key, label in DEV_REQUIRED_ASSERTIONS:
         ok = assertions.get(key) is True
         checks.append({"key": key, "label": label, "passed": ok})
         if not ok:
@@ -102,6 +123,9 @@ def evaluate_dev_run(run_id: str, *, expected_firmware: str | None = None) -> di
     return {
         "run": run_id,
         "firmware": data.get("firmware"),
+        "candidate_sha256": run_sha,
+        "identity": data.get("identity"),
+        "role": data.get("role"),
         "state": data.get("state"),
         "status": "pass" if passed else "fail",
         "passed": passed,
@@ -118,9 +142,12 @@ def evaluate_stable_soak(
     run_id: str,
     *,
     expected_firmware: str | None = None,
+    expected_sha256: str | None = None,
     min_duration_s: int = MIN_SOAK_SECONDS,
     min_heap_floor: int = MIN_HEAP_FLOOR_BYTES,
 ) -> dict:
+    if min_duration_s < MIN_SOAK_SECONDS:
+        raise BenchError("Release approval requires at least a 12-hour AI Stable soak")
     folder = directory(run_id)
     if not folder.is_dir():
         raise BenchError(f"Unknown run ID: {run_id}")
@@ -128,8 +155,10 @@ def evaluate_stable_soak(
     data = load(folder / "report.json")
     rows = list(samples(folder))
     scenario_name = data.get("scenario")
-    if scenario_name not in ("ai-stable-soak", "baseline"):
-        raise BenchError(f"Run {run_id} is not an AI Stable overnight run ({scenario_name})")
+    if scenario_name != "ai-stable-soak":
+        raise BenchError(
+            f"Run {run_id} is '{scenario_name}', not an AI Stable overnight run ('ai-stable-soak')"
+        )
 
     state = data.get("state")
     interval_s = data.get("interval_s") or 30
@@ -140,8 +169,14 @@ def evaluate_stable_soak(
     )
     deadline_ts = data.get("deadline") or 0
     planned_s = max(0, int(deadline_ts - start_ts))
+
+    # Positive evidence required: LAN ok, uptime advancing, Wi-Fi connected, and live reading valid.
     verified_samples = sum(
-        row.get("lan") == "ok" and row.get("uptime_s") is not None for row in rows
+        row.get("lan") == "ok"
+        and row.get("uptime_s") is not None
+        and row.get("wifi") is True
+        and row.get("valid") is True
+        for row in rows
     )
     total_samples = len(rows)
     verified_ratio = (verified_samples / total_samples) if total_samples else 0.0
@@ -153,7 +188,10 @@ def evaluate_stable_soak(
     )
     resets = data.get("resets", 0)
     assertions = data.get("assertions") or {}
-    real_data = (data.get("parameters") or {}).get("source") != 0
+    params = data.get("parameters") or {}
+    source = params.get("source")
+    enabled = params.get("enabled")
+    run_sha = data.get("candidate_sha256")
 
     if state == "running":
         now = time.time()
@@ -162,6 +200,9 @@ def evaluate_stable_soak(
         return {
             "run": run_id,
             "firmware": data.get("firmware"),
+            "candidate_sha256": run_sha,
+            "identity": data.get("identity"),
+            "role": data.get("role"),
             "state": state,
             "status": "in_progress",
             "passed": False,
@@ -178,42 +219,69 @@ def evaluate_stable_soak(
         }
 
     reasons = []
+    if data.get("role") != "ai-stable":
+        reasons.append(
+            f"Overnight run was recorded for role '{data.get('role')}', expected 'ai-stable'"
+        )
+    if not _valid_identity(data.get("identity")):
+        reasons.append("AI Stable run is missing verified clock identity metadata")
+    if data.get("short_test") is True or planned_s < MIN_SOAK_SECONDS:
+        reasons.append(
+            "Short test run is not eligible for release approval (12-24h real overnight soak required)"
+        )
     if expected_firmware and data.get("firmware") != expected_firmware:
         reasons.append(
             f"AI Stable ran v{data.get('firmware')}, expected v{expected_firmware}"
         )
+    if expected_sha256 and (not run_sha or run_sha.lower() != expected_sha256.lower()):
+        reasons.append(
+            "AI Stable ran a different build hash than the candidate under release"
+        )
     if state != "complete":
         reasons.append(f"Overnight run ended early (state: {state})")
-    if not real_data:
-        reasons.append("AI Stable must use real live readings, not synthetic test data")
-    if observed_s < max(0, min_duration_s - 600):
+    if source not in LIVE_DATA_SOURCES or enabled is not True:
         reasons.append(
-            f"Only {round(observed_s / 3600, 1)}h of verified observations (need at least {round(min_duration_s / 3600, 1)}h)"
+            "AI Stable must use a real live CGM provider (Dexcom or Libre, not synthetic or demo mode)"
+        )
+    if observed_s < min_duration_s - 600:
+        reasons.append(
+            f"Only {round(observed_s / 3600, 1)}h of verified live observations (need at least {round(min_duration_s / 3600, 1)}h)"
         )
     if total_samples == 0 or verified_ratio < MIN_VERIFIED_SAMPLE_RATIO:
         reasons.append(
-            f"Too many missed check-ins ({round(verified_ratio * 100, 1)}% verified; need >= 95%)"
+            f"Too many missed or invalid live samples ({round(verified_ratio * 100, 1)}% verified; need >= 95%)"
         )
     if resets > 0:
         reasons.append(f"Observed {resets} unexpected restart(s) overnight")
-    if min_heap is not None and min_heap < min_heap_floor:
+    if min_heap is None:
+        reasons.append("Memory telemetry missing from overnight observations")
+    elif min_heap < min_heap_floor:
         reasons.append(
             f"Memory dropped too low ({min_heap} bytes; minimum safe floor is {min_heap_floor})"
         )
     for key, label in (
         ("no_display_incident", "Display showed an error/stale screen"),
         ("no_lan_incident", "Clock dropped off Wi-Fi"),
+        ("no_provider_incident", "Blood sugar provider errors occurred"),
+        ("no_invalid_incident", "Live blood sugar readings became invalid"),
         ("no_stale_incident", "Live blood sugar readings went stale"),
         ("no_fleet_incident", "Fleet check-ins fell behind"),
+        ("no_fleet_probe_incident", "Fleet health checks became unavailable"),
         ("no_monitor_gap_incident", "Monitoring gap interrupted the overnight log"),
     ):
-        if assertions.get(key) is False:
+        val = assertions.get(key)
+        if val is False:
             reasons.append(label)
+        elif val is None:
+            reasons.append(f"Missing critical overnight telemetry ({key})")
 
     passed = len(reasons) == 0
     return {
         "run": run_id,
         "firmware": data.get("firmware"),
+        "candidate_sha256": run_sha,
+        "identity": data.get("identity"),
+        "role": data.get("role"),
         "state": state,
         "status": "pass" if passed else "fail",
         "passed": passed,
@@ -227,29 +295,69 @@ def evaluate_stable_soak(
     }
 
 
+def _distinct_clocks(dev_id: dict | None, stable_id: dict | None) -> bool:
+    if not (_valid_identity(dev_id) and _valid_identity(stable_id)):
+        return False
+    return (
+        dev_id["mac"] != stable_id["mac"]
+        and dev_id["installation_id"] != stable_id["installation_id"]
+        and dev_id["fleet_id"] != stable_id["fleet_id"]
+    )
+
+
 def build_scorecard(
     *,
     version: str,
-    software_checks: str = "pass",
+    software_checks: str = "pending",
     dev_run_id: str | None = None,
     stable_run_id: str | None = None,
+    candidate_sha256: str | None = None,
     min_soak_s: int = MIN_SOAK_SECONDS,
 ) -> dict:
     if software_checks not in ("pass", "fail", "pending"):
         raise BenchError("software_checks must be pass, fail, or pending")
 
     dev_eval = (
-        evaluate_dev_run(dev_run_id, expected_firmware=version)
+        evaluate_dev_run(
+            dev_run_id,
+            expected_firmware=version,
+            expected_sha256=candidate_sha256,
+        )
         if dev_run_id
         else {"status": "pending", "passed": False, "reasons": ["Not run yet"]}
     )
+    effective_sha = candidate_sha256 or dev_eval.get("candidate_sha256")
     stable_eval = (
         evaluate_stable_soak(
-            stable_run_id, expected_firmware=version, min_duration_s=min_soak_s
+            stable_run_id,
+            expected_firmware=version,
+            expected_sha256=effective_sha,
+            min_duration_s=min_soak_s,
         )
         if stable_run_id
         else {"status": "pending", "passed": False, "reasons": ["Not started yet"]}
     )
+
+    cross_errors = []
+    if dev_run_id and stable_run_id:
+        if not _distinct_clocks(dev_eval.get("identity"), stable_eval.get("identity")):
+            cross_errors.append(
+                "AI Dev and AI Stable runs must come from two distinct physical clocks"
+            )
+        dev_sha = dev_eval.get("candidate_sha256")
+        stable_sha = stable_eval.get("candidate_sha256")
+        if (dev_sha or stable_sha) and dev_sha != stable_sha:
+            cross_errors.append(
+                "AI Dev and AI Stable tested different candidate binary hashes"
+            )
+
+    if cross_errors:
+        stable_eval = {
+            **stable_eval,
+            "status": "fail",
+            "passed": False,
+            "reasons": [*stable_eval.get("reasons", []), *cross_errors],
+        }
 
     statuses = (software_checks, dev_eval["status"], stable_eval["status"])
     if "fail" in statuses:
@@ -267,6 +375,7 @@ def build_scorecard(
 
     return {
         "version": version,
+        "candidate_sha256": effective_sha,
         "generated_at": stamp(time.time()),
         "verdict": verdict,
         "recommendation": recommendation,
@@ -315,7 +424,7 @@ def render_scorecard_markdown(card: dict) -> str:
     sw_summary = {
         "pass": "Automatic build and software checks passed",
         "fail": "Build or software checks failed",
-        "pending": "Waiting on build and software checks",
+        "pending": "Waiting on verified build and software checks",
     }[sw["status"]]
 
     lines = [
@@ -346,7 +455,7 @@ def render_scorecard_html(card: dict) -> str:
         (
             "1. Build & Software Checks",
             _badge(sw["status"]),
-            "Automatic build and software checks" if sw["status"] == "pass" else sw["status"],
+            "Automatic build and software checks passed" if sw["status"] == "pass" else sw["status"],
         ),
         (
             "2. AI Dev Fast Stress Test (~15 min)",
@@ -387,11 +496,17 @@ def start_soak(device: Device, args) -> int:
     allow_short = bool(getattr(args, "allow_short", False))
     if not allow_short and not (MIN_SOAK_SECONDS <= duration_s <= MAX_SOAK_SECONDS):
         raise BenchError(
-            "AI Stable overnight soak must be between 12h and 24h (pass --allow-short only for testing)"
+            "AI Stable overnight soak must be between 12h and 24h (pass --allow-short only for non-release testing)"
         )
     dry_run = bool(getattr(args, "dry_run", False))
     dev_run_id = getattr(args, "after_dev_run", None)
     release_id = getattr(args, "release", None)
+    candidate_sha256 = getattr(args, "candidate_sha256", None)
+
+    if not dry_run and not dev_run_id:
+        raise BenchError(
+            "AI Stable overnight soak requires --after-dev-run pointing to a passing AI Dev stress run"
+        )
 
     fleet_row = verify_fleet(device)
     clock = locate(device)
@@ -399,23 +514,32 @@ def start_soak(device: Device, args) -> int:
     version = status["firmware_version"]
     cfg = clock.get("config")
 
-    if cfg.get("data_source") == 0:
+    if cfg.get("data_source") not in LIVE_DATA_SOURCES:
         raise BenchError(
-            "AI Stable is configured with a custom/synthetic URL. Real live readings are required."
+            "AI Stable must use a real live CGM provider (Dexcom or Libre); synthetic and demo modes are disallowed."
         )
     if not cfg.get("glucose_enabled"):
         raise BenchError("AI Stable must have live blood sugar readings enabled.")
+    if not dry_run and status.get("valid") is not True:
+        raise BenchError("AI Stable must have a valid live blood sugar reading before starting overnight soak.")
 
     dev_eval = None
     if dev_run_id:
         dev_eval = evaluate_dev_run(
-            dev_run_id, expected_firmware=None if dry_run else version
+            dev_run_id,
+            expected_firmware=None if dry_run else version,
+            expected_sha256=candidate_sha256,
         )
         if not dev_eval["passed"]:
             raise BenchError(
                 f"Cannot hand off to AI Stable: AI Dev run {dev_run_id} failed "
                 f"({'; '.join(dev_eval['reasons'])})"
             )
+        if not _distinct_clocks(dev_eval.get("identity"), flash.binding(device)):
+            raise BenchError(
+                "AI Dev stress run and AI Stable soak must run on two distinct physical clocks"
+            )
+        candidate_sha256 = candidate_sha256 or dev_eval.get("candidate_sha256")
 
     if dry_run:
         backup_status = "verified"
@@ -444,17 +568,25 @@ def start_soak(device: Device, args) -> int:
         resume=None,
     )
     run_id = launch(device, soak_args, scenario_name="ai-stable-soak")
+    # Tag metadata with candidate hash and short-test ineligibility flag.
+    run_meta_path = directory(run_id) / "run.json"
+    run_meta = load(run_meta_path)
+    run_meta["candidate_sha256"] = candidate_sha256
+    run_meta["short_test"] = bool(allow_short or duration_s < MIN_SOAK_SECONDS)
+    atomic(run_meta_path, run_meta)
 
     RELEASES.mkdir(parents=True, mode=0o700, exist_ok=True)
     rel_id = release_id or f"v{version}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
     record = {
         "release": rel_id,
         "version": version,
-        "software_checks": getattr(args, "software_checks", "pass"),
+        "candidate_sha256": candidate_sha256,
+        "software_checks": getattr(args, "software_checks", None) or "pending",
         "dev_run": dev_run_id,
         "stable_run": run_id,
         "stable_device": device.name,
         "duration_s": duration_s,
+        "short_test": bool(allow_short or duration_s < MIN_SOAK_SECONDS),
         "started_at": stamp(time.time()),
     }
     atomic(release_path(rel_id), record)
@@ -467,30 +599,44 @@ def soak_command(device: Device | None, args) -> int:
         return start_soak(device, args)
     if args.soak_action in ("status", "stop"):
         device_name = device.name if device else None
-        control(args.soak_action, device_name=device_name)
+        control(
+            args.soak_action,
+            device_name=device_name,
+            scenario_filter="ai-stable-soak",
+        )
         return 0
     raise BenchError(f"Unsupported soak action: {args.soak_action}")
 
 
 def scorecard_command(args) -> int:
     version = getattr(args, "version", None)
-    software_checks = getattr(args, "software_checks", "pass")
+    cli_sw = getattr(args, "software_checks", None)
     dev_run = getattr(args, "dev_run", None)
     stable_run = getattr(args, "stable_run", None)
-    min_soak_s = getattr(args, "min_soak", MIN_SOAK_SECONDS)
+    candidate_sha256 = getattr(args, "candidate_sha256", None)
     rel_id = getattr(args, "release", None)
 
+    saved_sw = None
     if rel_id:
         path = release_path(rel_id)
         if not path.exists():
             raise BenchError(f"Unknown release record: {rel_id}")
         rec = load(path)
         version = version or rec.get("version")
-        software_checks = rec.get("software_checks", software_checks)
+        saved_sw = rec.get("software_checks")
         dev_run = dev_run or rec.get("dev_run")
         stable_run = stable_run or rec.get("stable_run")
-        if rec.get("duration_s") and rec["duration_s"] < min_soak_s:
-            min_soak_s = rec["duration_s"]
+        candidate_sha256 = candidate_sha256 or rec.get("candidate_sha256")
+
+    # Never silently override an explicit failure, and default to pending when unset.
+    if cli_sw == "fail" or saved_sw == "fail":
+        software_checks = "fail"
+    elif cli_sw is not None:
+        software_checks = cli_sw
+    elif saved_sw is not None:
+        software_checks = saved_sw
+    else:
+        software_checks = "pending"
 
     if not version:
         if dev_run:
@@ -505,7 +651,8 @@ def scorecard_command(args) -> int:
         software_checks=software_checks,
         dev_run_id=dev_run,
         stable_run_id=stable_run,
-        min_soak_s=min_soak_s,
+        candidate_sha256=candidate_sha256,
+        min_soak_s=MIN_SOAK_SECONDS,
     )
     RELEASES.mkdir(parents=True, mode=0o700, exist_ok=True)
     stem = rel_id or f"v{version}"
@@ -516,8 +663,6 @@ def scorecard_command(args) -> int:
 
     fmt = getattr(args, "format", "markdown")
     if fmt == "json":
-        import json
-
         print(json.dumps(card, indent=2))
     elif fmt == "html":
         print(html_path)
