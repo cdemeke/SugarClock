@@ -4,9 +4,8 @@
 #include <DNSServer.h>
 #include <ESPAsyncWebServer.h>
 #include <Arduino.h>
-
-static DNSServer dns_server;
-static bool dns_running = false;
+#include <WiFi.h>
+#include <esp_wifi.h>
 
 // A deliberately minimal signpost, not the setup UI.
 //
@@ -43,10 +42,18 @@ static void send_signpost(AsyncWebServerRequest* request) {
     request->send(r);
 }
 
+static DNSServer dns_server;
+static bool dns_running = false;
+static constexpr uint32_t DNS_IDLE_POLL_MS = 50;
+static uint32_t last_station_check_ms;
+static bool poll_every_pass;
+
 void captive_portal_start(IPAddress ap_ip) {
     if (dns_running) return;
     dns_server.setErrorReplyCode(DNSReplyCode::NoError);
     if (dns_server.start(53, "*", ap_ip)) {
+        last_station_check_ms = millis() - DNS_IDLE_POLL_MS;
+        poll_every_pass = true;
         dns_running = true;
         Serial.printf("[PORTAL] DNS responder up, all names -> %s\n", ap_ip.toString().c_str());
     } else {
@@ -62,7 +69,24 @@ void captive_portal_stop() {
 }
 
 void captive_portal_loop() {
-    if (dns_running) dns_server.processNextRequest();
+    if (!dns_running) return;
+
+    // The wildcard socket also listens on STA during setup. A positive event
+    // bit resumes full service immediately, even between station checks.
+    const uint32_t now = millis();
+    if (WiFi.getStatusBits() & (AP_HAS_CLIENT_BIT | STA_CONNECTED_BIT)) {
+        poll_every_pass = true;
+    } else if (now - last_station_check_ms >= DNS_IDLE_POLL_MS) {
+        // Arduino can clear AP_HAS_CLIENT_BIT on a failed station lookup
+        // when one of several phones leaves. Only trust a confirmed empty AP.
+        last_station_check_ms = now;
+        wifi_sta_list_t stations;
+        poll_every_pass = esp_wifi_ap_get_sta_list(&stations) != ESP_OK || stations.num != 0;
+    } else if (!poll_every_pass) {
+        // WiFiUDP::parsePacket allocates 1460 bytes even for an empty socket.
+        return;
+    }
+    dns_server.processNextRequest();
 }
 
 void captive_portal_register_routes(AsyncWebServer& server) {
