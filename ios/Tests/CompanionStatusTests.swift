@@ -2,6 +2,7 @@ import XCTest
 @testable import SugarClockCore
 
 private actor StatusHTTP: LocalHTTP {
+    private(set) var hosts: [String] = []
     private(set) var paths: [String] = []
     private(set) var timeouts: [TimeInterval] = []
     private var losses: Set<Int> = []
@@ -36,6 +37,7 @@ private actor StatusHTTP: LocalHTTP {
             XCTAssertNil(request.value(forHTTPHeaderField: "X-SugarClock-Status"))
         }
         let index = paths.count
+        hosts.append(try XCTUnwrap(url.host))
         paths.append(url.path)
         timeouts.append(request.timeoutInterval)
         if let error { throw URLError(error) }
@@ -71,11 +73,14 @@ private actor StatusHTTP: LocalHTTP {
     private let hello = #"{"firmware_version":"0.3.6","hardware":"test","device_name":"Desk","glucose":90}"#
     private let config = #"{"brightness":42,"configuration_saved":true}"#
 
-    private func savedModel(_ http: StatusHTTP, retryDelay: UInt64 = 2_000_000_000) -> ClockModel {
+    private let wifiID = LocalClockIdentity.peripheralID(for: "ABCDEF123456")!
+
+    private func savedModel(_ http: StatusHTTP, retryDelay: UInt64 = 2_000_000_000,
+                            peripheral: UUID = UUID(), hosts: [String] = []) -> ClockModel {
         let model = ClockModel(enableBluetooth: false, loadSaved: false,
                                preferences: UserDefaults(suiteName: "Reconnect." + UUID().uuidString)!,
-                               retryDelay: retryDelay, localNetwork: LocalClockNetwork(http: http, probeHTTP: http, hosts: { [] }))
-        let clock = SavedClock(id: "ABCDEF123456", peripheral: UUID(), nickname: "Desk", host: "192.0.2.1")
+                               retryDelay: retryDelay, localNetwork: LocalClockNetwork(http: http, probeHTTP: http, hosts: { hosts }))
+        let clock = SavedClock(id: "ABCDEF123456", peripheral: peripheral, nickname: "Desk", host: "192.0.2.1")
         model.clocks = [clock]
         model.selected = clock
         return model
@@ -102,6 +107,126 @@ private actor StatusHTTP: LocalHTTP {
         }
         let calls = await http.paths
         XCTAssertEqual(calls, route + route)
+    }
+
+    // Saved connections retry indefinitely. Bound a broken script so it fails
+    // the assertion instead of waiting forever on the coordinator.
+    private func openSavedWiFi(_ model: ClockModel) async {
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(2))
+            model.suspend()
+        }
+        defer { deadline.cancel() }
+        await model.connect(wifiID)
+        XCTAssertTrue(model.canSend)
+    }
+
+    func testSavedWiFiGreetingRecoversWithoutDiscovery() async throws {
+        for drop in [false, true] {
+            let http = StatusHTTP((drop ? [""] : []) + [debug, hello, debug, config, try fixture],
+                                  greetings: [drop ? 2 : 1])
+            if drop { await http.drop([0]) }
+            let model = savedModel(http, peripheral: wifiID)
+            defer { model.suspend() }
+            await openSavedWiFi(model)
+            XCTAssertEqual(model.settings["brightness"] as? Int, 42)
+            XCTAssertEqual(model.localNetwork?.searched, false)
+            let paths = await http.paths, timeouts = await http.timeouts
+            XCTAssertEqual(paths, (drop ? ["/api/debug"] : []) +
+                           ["/api/debug", "/api/status", "/api/debug", "/api/config", "/api/status"])
+            XCTAssertEqual(timeouts, [2.5] + (drop ? [1] : []) + [2.5, 2.5, 6, 6])
+        }
+    }
+
+    func testGreetingRetryRejectsWrongMACAndSharesBudgetAcrossRediscovery() async throws {
+        let wrong = debug.replacingOccurrences(of: mac, with: other)
+        // Retry hits another clock. Discover the saved MAC at .2, then lose
+        // config. The next request must be a new greeting after backoff.
+        let http = StatusHTTP(["", wrong, hello, debug, debug, hello, debug, "",
+                               debug, hello, debug, config, try fixture], greetings: [2, 5, 9])
+        await http.drop([0, 7])
+        let model = savedModel(http, retryDelay: 1_000_000, peripheral: wifiID, hosts: ["192.0.2.2"])
+        defer { model.suspend() }
+        await openSavedWiFi(model)
+        XCTAssertEqual(model.selected?.host, "192.0.2.2")
+        let paths = await http.paths, hosts = await http.hosts
+        XCTAssertEqual(hosts, ["192.0.2.1", "192.0.2.1"] + Array(repeating: "192.0.2.2", count: 11))
+        XCTAssertEqual(paths, ["/api/debug", "/api/debug", "/api/status", "/api/debug",
+                               "/api/debug", "/api/status", "/api/debug", "/api/config",
+                               "/api/debug", "/api/status", "/api/debug", "/api/config", "/api/status"])
+    }
+
+    func testOnlyFirstSavedWiFiGreetingRetriesWithoutLANResults() async throws {
+        let http = StatusHTTP(["", "", "", debug, hello, debug, config, try fixture], greetings: [4])
+        await http.drop([0, 1, 2])
+        let model = savedModel(http, retryDelay: 1_000_000, peripheral: wifiID)
+        defer { model.suspend() }
+        await openSavedWiFi(model)
+        XCTAssertEqual(model.localNetwork?.searched, true)
+        let timeouts = await http.timeouts
+        XCTAssertEqual(timeouts, [2.5, 1, 2.5, 2.5, 2.5, 2.5, 6, 6])
+    }
+
+    func testGreetingExcludesUnmatchedPeripheralsAndPendingAdditions() async throws {
+        let mismatched = try XCTUnwrap(LocalClockIdentity.peripheralID(for: "010000000000"))
+        for peripheral in [UUID(), mismatched, wifiID] {
+            let http = StatusHTTP([], error: .networkConnectionLost)
+            let model = savedModel(http, peripheral: peripheral)
+            let adding = peripheral == wifiID
+            if adding { model.clocks = []; model.selected = nil }
+            let task = Task {
+                if adding {
+                    await model.addLocalClock(LocalClockCandidate(host: "192.0.2.1", identity: "ABCDEF123456", firmware: "0.3.6"))
+                } else { await model.connect(peripheral) }
+            }
+            for _ in 0..<500 {
+                if model.localNetwork?.searched == true { break }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            XCTAssertEqual(model.localNetwork?.searched, true)
+            model.suspend()
+            await task.value
+            let paths = await http.paths
+            XCTAssertEqual(paths, ["/api/debug"])
+        }
+    }
+
+    func testGreetingDoesNotRetryLateLossTimeoutOrSubsequentChecks() async throws {
+        for lost in 0...2 {
+            let http = StatusHTTP([debug, hello, debug], greetings: [1])
+            await http.drop([lost], after: lost == 0 ? .milliseconds(550) : .zero)
+            let net = LocalClockNetwork(http: http)
+            let found = await net.connect(host: "192.0.2.1", expecting: "ABCDEF123456", greetingRetry: OpeningRetry())
+            XCTAssertNil(found)
+            let paths = await http.paths
+            XCTAssertEqual(paths, Array(["/api/debug", "/api/status", "/api/debug"].prefix(lost + 1)))
+        }
+        let http = StatusHTTP([], error: .timedOut)
+        let net = LocalClockNetwork(http: http)
+        let found = await net.connect(host: "192.0.2.1", expecting: "ABCDEF123456", greetingRetry: OpeningRetry())
+        XCTAssertNil(found)
+        let paths = await http.paths
+        XCTAssertEqual(paths, ["/api/debug"])
+    }
+
+    func testCancelledGreetingCannotRetryDiscoverOrPublish() async throws {
+        for slow in [0, 1] {
+            let http = StatusHTTP(["", debug], slowAt: slow)
+            await http.drop([0])
+            let model = savedModel(http, peripheral: wifiID)
+            let task = Task { await model.connect(wifiID) }
+            for _ in 0..<500 {
+                if await http.paths.count > slow { break }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            model.suspend()
+            await task.value
+            let paths = await http.paths
+            XCTAssertEqual(paths, Array(repeating: "/api/debug", count: slow + 1))
+            XCTAssertEqual(model.localNetwork?.searched, false)
+            XCTAssertFalse(model.canSend)
+            XCTAssertTrue(model.hello.isEmpty)
+        }
     }
 
     func testCoordinatorBackoffDoesNotRenewOpeningRetry() async throws {

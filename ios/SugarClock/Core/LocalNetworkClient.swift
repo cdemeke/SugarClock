@@ -181,6 +181,11 @@ public enum LocalClockSchema {
     }
 }
 
+/// Shared across the saved address and rediscovery for one coordinator attempt.
+final class OpeningRetry {
+    @MainActor fileprivate var available = true
+}
+
 /// Speaks the clock's web API on the local network. The clock keeps this
 /// server running alongside glucose updates, so there is no pairing, idle
 /// timeout or radio pause to recover from between requests.
@@ -199,12 +204,16 @@ public enum LocalClockSchema {
     }
 
     public func request(_ operation: String, fields: [String: Any]) async throws -> [String: Any] {
+        try await request(operation, fields: fields, greetingRetry: nil)
+    }
+
+    fileprivate func request(_ operation: String, fields: [String: Any], greetingRetry: OpeningRetry?) async throws -> [String: Any] {
         let id = nextID
         nextID = nextID >= Int(UInt16.max) ? 1 : nextID + 1
         var response: [String: Any] = ["v": 1, "id": id, "state": "applied"]
         switch operation {
         case "hello":
-            response.merge(try await hello()) { $1 }
+            response.merge(try await hello(retry: greetingRetry)) { $1 }
         case "settings.get":
             let read = try await settings()
             response["settings"] = read.values
@@ -293,8 +302,10 @@ public enum LocalClockSchema {
             throw ClockError.rejected(response["error"] as? String ?? "http_\(code)")
         }
     }
-    func hello() async throws -> [String: Any] {
-        let identity = try await verifyIdentity()
+    private func hello(retry: OpeningRetry?) async throws -> [String: Any] {
+        let identity = try await withOpeningRetry(retry) { attempt in
+            try await verifyIdentity(opening: attempt)
+        }
         let status = try await get("/api/status")
         guard let firmware = status["firmware_version"] as? String, !firmware.isEmpty else { throw ClockError.malformed }
         var greeting: [String: Any] = ["device_id": identity, "name": LocalClockIdentity.name(for: identity), "firmware": firmware,
@@ -310,16 +321,24 @@ public enum LocalClockSchema {
     // The greeting has already pinned the host. Keep config private until the
     // very next read verifies it (in-band MAC, or debug on legacy firmware).
     // Derive both outputs from this response, never a previous lastConfig.
-    func reconnect(firmware: String, allowRetry: Bool = true, onSettings: (SettingsRead) throws -> Void) async throws
+    func reconnect(firmware: String, retry: OpeningRetry? = OpeningRetry(), onSettings: (SettingsRead) throws -> Void) async throws
         -> (status: [String: Any], fields: [[String: Any]]) {
+        // A lost status leaves config unverified. Always restart the pair.
+        try await withOpeningRetry(retry) { attempt in
+            try await readOpening(attempt, firmware: firmware, onSettings: onSettings)
+        }
+    }
+
+    private func withOpeningRetry<T>(_ retry: OpeningRetry?, read: (OpeningAttempt) async throws -> T) async throws -> T {
         let start = ContinuousClock.now
         do {
-            return try await readOpening(.first, firmware: firmware, onSettings: onSettings)
+            return try await read(.first)
         } catch is OpeningLoss {
-            guard allowRetry, start.duration(to: .now) < .milliseconds(500) else { throw ClockError.disconnected }
-            // A lost status leaves config unverified. Discard both and spend
-            // the one retry on a fresh pair, still pinned to the same greeting.
-            return try await readOpening(.retry, firmware: firmware, onSettings: onSettings)
+            try Task.checkCancellation()
+            guard let retry, retry.available, expectedIdentity != nil,
+                  start.duration(to: .now) < .milliseconds(500) else { throw ClockError.disconnected }
+            retry.available = false
+            return try await read(.retry)
         }
     }
 
@@ -478,8 +497,8 @@ public enum LocalClockSchema {
         let (code, response) = try await send("POST", "/api/wifi/connect", body: body)
         guard (200..<300).contains(code) else { throw ClockError.rejected(response["error"] as? String ?? "http_\(code)") }
     }
-    private func get(_ path: String) async throws -> [String: Any] {
-        let (code, body) = try await send("GET", path)
+    private func get(_ path: String, opening: OpeningAttempt? = nil) async throws -> [String: Any] {
+        let (code, body) = try await send("GET", path, opening: opening)
         // A clock mid-restart can briefly answer with errors; retrying is safe for reads.
         guard (200..<300).contains(code) else { throw ClockError.disconnected }
         // Validate after readback so a network/address change during the read
@@ -491,8 +510,8 @@ public enum LocalClockSchema {
     /// greeting (or the saved identity) and never rebind this client on DHCP or
     /// network changes. A retryable disconnect makes the coordinator rediscover
     /// the saved clock without replaying an uncertain mutation.
-    @discardableResult private func verifyIdentity() async throws -> String {
-        let debug = try await get("/api/debug")
+    @discardableResult private func verifyIdentity(opening: OpeningAttempt? = nil) async throws -> String {
+        let debug = try await get("/api/debug", opening: opening)
         return try verifyIdentity(mac: debug["mac"] as? String)
     }
     private func verifyIdentity(mac: String?) throws -> String {
@@ -577,9 +596,13 @@ public enum LocalClockSchema {
     /// Greets a clock at a known address. Nil when it is unreachable or is a
     /// different clock (for example after a DHCP address change).
     public func connect(host: String, expecting identity: String?) async -> (LocalNetworkClockClient, [String: Any])? {
+        await connect(host: host, expecting: identity, greetingRetry: nil)
+    }
+
+    func connect(host: String, expecting identity: String?, greetingRetry: OpeningRetry?) async -> (LocalNetworkClockClient, [String: Any])? {
         let client = client(host: host, expecting: identity)
         client.requestTimeout = 2.5
-        guard let greeting = try? await client.request("hello"),
+        guard let greeting = try? await client.request("hello", fields: [:], greetingRetry: greetingRetry),
               let found = greeting["device_id"] as? String, identity == nil || found == identity else { return nil }
         client.requestTimeout = 6
         return (client, greeting)
