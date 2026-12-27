@@ -315,6 +315,9 @@ class ClockCoordinator(
     private var selectionRequest: String = UUID.randomUUID().toString()
     private var healthJob: Job? = null
     private var lastStatusAttemptEndedMs: Long? = null
+    // A save includes its readback. Identify owns the wire without setting state.busy.
+    private class ForegroundControl { var succeeded = false }
+    private var latestControl: ForegroundControl? = null
 
     init {
         updateTransportMeta()
@@ -753,12 +756,43 @@ class ClockCoordinator(
                     lastStatusAttemptEndedMs == previous && upgradeCheck == null
                 ) checkConnection()
             }
+            var waitMs = HEALTH_INTERVAL_MS
             while (isActive) {
-                delay(HEALTH_INTERVAL_MS)
+                delay(waitMs)
                 if (!foreground) return@launch
-                checkConnection()
+                waitMs = foregroundHeartbeat()
             }
         }
+    }
+
+    private fun verifiedBluetooth(): SchemaIdentity? {
+        val s = _state.value
+        if (!s.sessionReady || s.activeLink != ClockLink.Bluetooth || !transport.connected || !transport.isPoweredOn ||
+            upgradeCheck != null || updateMonitor != null || transport.packetLimit < Frame.MAX_PACKET
+        ) return null
+        return SchemaIdentity.fromHello(s.hello)?.takeIf { it.device == s.selected?.id }
+    }
+
+    // One recheck inside the existing interval. A stalled control keeps its
+    // original next tick. An actual status attempt starts a fresh interval.
+    private suspend fun foregroundHeartbeat(): Long {
+        val active = client as? ClockClient
+        if (active != null && active.busy) {
+            val command = latestControl?.takeUnless { it.succeeded } ?: return HEALTH_INTERVAL_MS
+            val previous = lastStatusAttemptEndedMs ?: return HEALTH_INTERVAL_MS
+            val identity = verifiedBluetooth() ?: return HEALTH_INTERVAL_MS
+            val tick = elapsedMs()
+            delay(CONTROL_GRACE_MS)
+            val now = elapsedMs()
+            val elapsed = now - tick
+            if (!foreground || latestControl !== command || !command.succeeded ||
+                client !== active || active.busy || _state.value.busy || verifiedBluetooth() != identity ||
+                settingsUpdateJob != null || reconnectJob != null || lastStatusAttemptEndedMs != previous ||
+                now - previous < HEALTH_INTERVAL_MS || elapsed >= HEALTH_INTERVAL_MS
+            ) return (HEALTH_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+        }
+        checkConnection()
+        return HEALTH_INTERVAL_MS
     }
 
     fun suspend() {
@@ -1521,6 +1555,8 @@ class ClockCoordinator(
         if (patch.isEmpty() || !readyForOperationInternal()) return false
         if (s.settingsUpdatePhase != SettingsUpdatePhase.IDLE && !fromSettingsUpdate) return false
 
+        val command = ForegroundControl()
+        latestControl = command
         val receipt = SaveReceipt(
             id = UUID.randomUUID().toString(),
             clockId = clock.id,
@@ -1568,7 +1604,9 @@ class ClockCoordinator(
                     throw e
                 }
             }
-            _state.value.saveReceipts[clock.id]?.phase is SavePhase.Saved
+            val saved = _state.value.saveReceipts[clock.id]?.phase is SavePhase.Saved
+            command.succeeded = saved && coroutineContext.isActive
+            saved
         } catch (e: Exception) {
             if (canRetryConnection(e) || isUncertainPersistence(e) || !foreground || e is CancellationException) {
                 pendingSave = PendingSave(receipt.id, clock.id, expected, acknowledged = acknowledged, containsSecrets = containsSecrets)
@@ -1581,6 +1619,7 @@ class ClockCoordinator(
             }
             false
         } finally {
+            if (!command.succeeded && latestControl === command) latestControl = null
             _state.update { it.copy(busy = false) }
             if (!_state.value.sessionReady) startReconnect()
         }
@@ -1809,7 +1848,12 @@ class ClockCoordinator(
     suspend fun identifyClock(): Boolean {
         val activeClient = client ?: return false
         if (!_state.value.canSend) return false
-        return runCatching { activeClient.request("identify"); true }.getOrDefault(false)
+        val command = ForegroundControl()
+        latestControl = command
+        val reply = runCatching { activeClient.request("identify") }.getOrNull()
+        command.succeeded = reply != null && reply["state"] != "failed" && coroutineContext.isActive
+        if (!command.succeeded && latestControl === command) latestControl = null
+        return reply != null
     }
 
     suspend fun testAlarmSound(style: Int, hz: Int): Boolean {
@@ -1912,6 +1956,7 @@ class ClockCoordinator(
 
     companion object {
         private const val HEALTH_INTERVAL_MS = 20_000L
+        private const val CONTROL_GRACE_MS = 800L
 
         fun canRetryConnection(error: Throwable): Boolean =
             error is ClockError.Disconnected || error is ClockError.Timeout

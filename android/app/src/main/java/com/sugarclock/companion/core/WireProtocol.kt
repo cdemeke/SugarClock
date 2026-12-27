@@ -155,7 +155,8 @@ class ClockClient(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : ClockRequesting {
     private var nextId: Int = 1
-    private var busy: Boolean = false
+    internal var busy: Boolean = false
+        private set
 
     override suspend fun schema(progress: SchemaProgress?): List<Map<String, Any?>> {
         val state = progress ?: SchemaProgress()

@@ -877,6 +877,94 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertTrue(model.updatingClock)
         model.suspend()
     }
+    func testForegroundHeartbeatRechecksOnceAfterSaveOrIdentify() async {
+        for op in ["identify","settings.patch","settings.get"] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
+            await model.connect(id)
+            radio.operations=[]
+            radio.holdReadFor=op
+            let command=Task {op=="identify" ? await model.identifyClock() : await model.save(["brightness":66])}
+            await settle {radio.waiting != nil}
+            now += .seconds(20)
+            let next=await model.foregroundHeartbeat {grace in
+                XCTAssertEqual(grace,.milliseconds(800))
+                XCTAssertEqual(radio.operations.last,op)
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                let sent=await command.value
+                XCTAssertTrue(sent)
+                XCTAssertTrue(model.canSend)
+                XCTAssertFalse(radio.operations.contains("status.get"))
+                now += grace
+            }
+            XCTAssertEqual(next,.seconds(20))
+            let expected=op=="identify" ? [op] : ["settings.patch","settings.get"]
+            XCTAssertEqual(radio.operations,expected+["status.get"])
+            model.suspend()
+        }
+    }
+    func testForegroundHeartbeatDiscardsStaleGraceAndKeepsDeadline() async {
+        for mode in ["stall","failure","refresh","drop","switch","shrink","suspend","new command","cooldown"] {
+            var now=ContinuousClock.now
+            let (model,radio,_,id)=fixture(statusNow:{now})
+            await model.connect(id)
+            radio.operations=[]
+            radio.holdReadFor="identify"
+            let command=Task {await model.identifyClock()}
+            await settle {radio.waiting != nil}
+            now += .seconds(mode=="cooldown" ? 10:20)
+            let next=await model.foregroundHeartbeat {grace in
+                now += grace
+                if mode=="stall" {return}
+                radio.failNextRead=mode=="failure"
+                radio.holdReadFor=nil
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                let sent=await command.value
+                XCTAssertEqual(sent,mode != "failure")
+                switch mode {
+                case "refresh":await model.checkConnection()
+                case "drop":
+                    radio.close()
+                    await settle {radio.attempts==2 && model.canSend}
+                case "switch":
+                    radio.identity="clock-b"
+                    await model.connect(UUID())
+                case "shrink":radio.packetLimit=20
+                case "suspend":model.suspend()
+                case "new command":await model.identifyClock()
+                default:break
+                }
+            }
+            XCTAssertEqual(next,.milliseconds(19_200),mode)
+            if mode=="stall" {
+                let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+                let sent=await command.value
+                XCTAssertTrue(sent)
+            }
+            XCTAssertEqual(radio.operations.filter {$0=="status.get"}.count,["refresh","switch"].contains(mode) ? 1:0,mode)
+            model.suspend()
+        }
+    }
+    func testForegroundHeartbeatDoesNotDelayIdleOrUnverifiedLinks() async {
+        for mode in ["idle","tiny","legacy"] {
+            let (model,radio,_,id)=fixture()
+            if mode=="legacy" {radio.firmware=""}
+            await model.connect(id)
+            if mode=="tiny" {radio.packetLimit=20}
+            radio.operations=[]
+            radio.holdReadFor="identify"
+            let command=Task {mode=="idle" ? true : await model.identifyClock()}
+            if mode != "idle" {await settle {radio.waiting != nil}}
+            let next=await model.foregroundHeartbeat {_ in XCTFail("Unexpected grace for "+mode)}
+            XCTAssertEqual(next,.seconds(20))
+            XCTAssertEqual(radio.operations,mode=="idle" ? ["status.get"]:["identify"])
+            radio.holdReadFor=nil // Later fragments of the same reply must drain too.
+            let pending=radio.waiting;radio.waiting=nil;pending?.resume()
+            let sent=await command.value
+            XCTAssertTrue(sent)
+            model.suspend()
+        }
+    }
     func testShortResumeCountsForegroundTimeAndSpacesSuccessfulAndFailedChecks() async throws {
         for fail in [false,true] {
             var now=ContinuousClock.now

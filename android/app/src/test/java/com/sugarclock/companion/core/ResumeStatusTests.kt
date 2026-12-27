@@ -27,7 +27,7 @@ private class ResumeRadio : ClockConnectionTransport {
     var failStatus = false
     var age = 95_000
     var hold: String? = null
-    val release = CompletableDeferred<Unit>()
+    var release = CompletableDeferred<Unit>()
     val operations = mutableListOf<String>()
     private var incoming = byteArrayOf()
     private val replies = ArrayDeque<ByteArray>()
@@ -48,7 +48,11 @@ private class ResumeRadio : ClockConnectionTransport {
                 "device_id" to identity, "firmware" to "1", "hardware" to "tc001",
                 "boot_id" to boot, "capabilities" to listOf("settings.patch", "identify"),
             ))
-            "settings.get" -> reply["settings"] = mapOf("brightness" to 77)
+            "settings.patch" -> reply["saved"] = true
+            "settings.get" -> {
+                reply["settings"] = mapOf("brightness" to if ("settings.patch" in operations) 66 else 77)
+                reply["saved"] = true
+            }
             "status.get" -> reply["status"] = mapOf("data_age_ms" to age)
         }
         replies.clear()
@@ -80,6 +84,143 @@ class ResumeStatusTests {
         model.resume()
         model.state.first { it.canSend }
         return model
+    }
+
+    private suspend fun TestScope.beforeTick(radio: ResumeRadio): ClockCoordinator {
+        val model = coordinator(radio)
+        model.connect("AA:BB:CC:DD:EE:FF")
+        model.resume()
+        radio.operations.clear()
+        radio.age = 3_000
+        delay(19_950)
+        return model
+    }
+
+    @Test
+    fun foregroundTickGivesSaveAndIdentifyOneGraceCheck() = runTest {
+        for (operation in listOf("identify", "settings.patch", "settings.get")) {
+            val radio = ResumeRadio()
+            val model = beforeTick(radio)
+            radio.hold = operation
+            val command = async {
+                if (operation == "identify") model.identifyClock() else model.save(mapOf("brightness" to 66))
+            }
+            delay(100)
+            assertEquals(operation, radio.operations.last())
+            radio.release.complete(Unit)
+            assertTrue(command.await())
+            assertTrue(model.state.value.canSend)
+            delay(749)
+            val expected = if (operation == "identify") listOf(operation) else listOf("settings.patch", "settings.get")
+            assertEquals(expected, radio.operations)
+            delay(2)
+            assertEquals(expected + "status.get", radio.operations)
+            assertEquals(3_000, model.state.value.status["data_age_ms"].asIntOrNull())
+            delay(19_998)
+            assertEquals(1, radio.operations.count { it == "status.get" })
+            delay(2)
+            assertEquals(2, radio.operations.count { it == "status.get" })
+            model.suspend()
+        }
+    }
+
+    @Test
+    fun stalledIdentifyKeepsOriginalNextTickAndNoExtraPolls() = runTest {
+        val radio = ResumeRadio()
+        val model = beforeTick(radio)
+        radio.hold = "identify"
+        val command = async { model.identifyClock() }
+        delay(900)
+        radio.release.complete(Unit)
+        assertTrue(command.await())
+        delay(19_149)
+        assertEquals(listOf("identify"), radio.operations)
+        delay(2)
+        assertEquals(listOf("identify", "status.get"), radio.operations)
+        model.suspend()
+    }
+
+    @Test
+    fun changedOrUnverifiedSessionsCannotBorrowGrace() = runTest {
+        for (mode in listOf("legacy", "tiny", "shrink", "cancel", "suspend", "drop", "switch", "new command", "refresh", "failed refresh")) {
+            val radio = ResumeRadio()
+            if (mode == "legacy") radio.boot = null
+            if (mode == "tiny") radio.packetLimit = 20
+            val model = beforeTick(radio)
+            radio.hold = "identify"
+            val command = async { model.identifyClock() }
+            delay(100)
+            if (mode == "cancel") command.cancel()
+            radio.release.complete(Unit)
+            command.join()
+            when (mode) {
+                "shrink" -> radio.packetLimit = 20
+                "suspend" -> model.suspend()
+                "drop" -> radio.close()
+                "switch" -> {
+                    radio.identity = "clock-b"
+                    model.connect("11:22:33:44:55:66")
+                }
+                "new command" -> assertTrue(model.identifyClock())
+                "refresh", "failed refresh" -> {
+                    radio.failStatus = mode == "failed refresh"
+                    model.checkConnection()
+                }
+            }
+            runCurrent()
+            val before = radio.operations.toList()
+            delay(1_000)
+            assertEquals(mode, before, radio.operations)
+            model.suspend()
+        }
+    }
+
+    @Test
+    fun stalledGraceReadCannotOverlapAnotherTickOrSurviveSuspension() = runTest {
+        val radio = ResumeRadio()
+        val model = beforeTick(radio)
+        radio.hold = "identify"
+        val command = async { model.identifyClock() }
+        delay(100)
+        radio.release.complete(Unit)
+        assertTrue(command.await())
+        radio.hold = "status.get"
+        radio.release = CompletableDeferred()
+        delay(41_000)
+        assertTrue(model.state.value.checkingConnection)
+        assertEquals(listOf("identify", "status.get"), radio.operations)
+        model.suspend()
+        runCurrent()
+        assertFalse(model.state.value.busy)
+        assertEquals(95_000, model.state.value.status["data_age_ms"].asIntOrNull())
+        radio.hold = null
+        model.resume()
+        delay(500)
+        assertTrue(model.state.value.canSend)
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        model.suspend()
+    }
+
+    @Test
+    fun failedGraceReadHonorsCooldownAcrossRapidSwitches() = runTest {
+        val radio = ResumeRadio()
+        val model = beforeTick(radio)
+        radio.hold = "identify"
+        val command = async { model.identifyClock() }
+        delay(100)
+        radio.release.complete(Unit)
+        assertTrue(command.await())
+        radio.failStatus = true
+        delay(800)
+        assertEquals(95_000, model.state.value.status["data_age_ms"].asIntOrNull())
+        repeat(6) {
+            model.suspend()
+            delay(2_500)
+            model.resume()
+            delay(500)
+        }
+        assertEquals(1, radio.operations.count { it == "status.get" })
+        model.suspend()
     }
 
     @Test

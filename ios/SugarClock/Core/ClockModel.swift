@@ -220,6 +220,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     private let statusNow:()->ContinuousClock.Instant
     private var lastStatusAttemptEnded:ContinuousClock.Instant?
     private static let healthInterval:TimeInterval=20
+    private static let controlGrace=Duration.milliseconds(800)
+    // A save includes its readback. Identify owns the wire without setting model.busy.
+    private final class ForegroundControl {var succeeded=false}
+    private var latestControl:ForegroundControl?
     private var connectionSubscription:AnyCancellable?
     private var radioSubscription:AnyCancellable?
     @Published var updateMessage=""
@@ -457,12 +461,40 @@ private struct EstablishedRoute:@unchecked Sendable {
                     await self.checkConnection()
                 }
             }
+            var wait=Duration.seconds(Self.healthInterval)
             while !Task.isCancelled {
-                do {try await Task.sleep(for:.seconds(Self.healthInterval))} catch {return}
-                guard let self,self.foreground else {return}
-                await self.checkConnection()
+                do {try await Task.sleep(for:wait)} catch {return}
+                guard let self,self.foreground,!Task.isCancelled else {return}
+                wait=await self.foregroundHeartbeat()
             }
         }
+    }
+    private var verifiedBluetooth:SchemaIdentity? {
+        guard sessionReady,activeLink == .bluetooth,transport.connected,transport.isPoweredOn,
+              upgradeCheck==nil,updateMonitor==nil,
+              transport.packetLimit>=CompanionSpec.ProtocolConstants.maxPacketBytes,
+              let identity=SchemaIdentity(hello),identity.device==selected?.id else {return nil}
+        return identity
+    }
+    // One recheck inside the existing interval. A stalled control keeps its
+    // original next tick. An actual status attempt starts a fresh interval.
+    func foregroundHeartbeat(sleep:(Duration) async throws -> Void = {try await Task.sleep(for:$0)}) async -> Duration {
+        let interval=Duration.seconds(Self.healthInterval)
+        if let active=client as? ClockClient,active.busy {
+            guard let control=latestControl,!control.succeeded,let identity=verifiedBluetooth,
+                  let previous=lastStatusAttemptEnded else {return interval}
+            let tick=statusNow()
+            do {try await sleep(Self.controlGrace)} catch {return interval}
+            let now=statusNow(),elapsed=tick.duration(to:now)
+            guard !Task.isCancelled,foreground,latestControl === control,control.succeeded,
+                  client === active,!active.busy,!busy,verifiedBluetooth==identity,
+                  settingsUpdateTask==nil,reconnectTask==nil,lastStatusAttemptEnded==previous,
+                  previous.duration(to:now)>=interval,elapsed<interval else {
+                return max(.zero,interval-elapsed)
+            }
+        }
+        await checkConnection()
+        return interval
     }
     func suspend() {
         foreground=false;automaticReconnect=false
@@ -1008,6 +1040,9 @@ private struct EstablishedRoute:@unchecked Sendable {
     @discardableResult func save(_ patch:[String:Any],fromSettingsUpdate:Bool=false) async -> Bool {
         guard let clock=selected,!patch.isEmpty,readyForOperation,(settingsUpdatePhase == .idle || fromSettingsUpdate),let client else {return false}
         let receipt=SaveReceipt(id:UUID(),clockID:clock.id,keys:Set(patch.keys),phase:.saving)
+        let control=ForegroundControl()
+        latestControl=control
+        defer {if !control.succeeded,latestControl === control {latestControl=nil}}
         saveReceipts[clock.id]=receipt
         pendingSave=nil;busy=true;operationTitle="Saving…";message=""
         defer {busy=false;if !sessionReady {startReconnect()}}
@@ -1039,7 +1074,10 @@ private struct EstablishedRoute:@unchecked Sendable {
                     throw error
                 }
             }
-            if case .saved = saveReceipts[clock.id]?.phase {return true}
+            if case .saved = saveReceipts[clock.id]?.phase {
+                control.succeeded = !Task.isCancelled
+                return true
+            }
             return false
         } catch {
             if Self.canRetryConnection(error) || Self.isUncertainPersistence(error) || !foreground || error is CancellationError {
@@ -1228,8 +1266,14 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     @discardableResult func identifyClock() async -> Bool {
         guard canSend,let client else {return false}
-        do { _=try await client.request("identify"); return true }
-        catch { return false }
+        let control=ForegroundControl()
+        latestControl=control
+        defer {if !control.succeeded,latestControl === control {latestControl=nil}}
+        do {
+            let reply=try await client.request("identify")
+            control.succeeded = !Task.isCancelled && reply["state"] as? String != "failed"
+            return true
+        } catch {return false}
     }
     @discardableResult func testAlarmSound(style:Int,hz:Int) async -> Bool {
         guard canSend,let client else {return false}

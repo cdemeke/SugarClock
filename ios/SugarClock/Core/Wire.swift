@@ -80,7 +80,7 @@ public struct Reassembly {
 @MainActor public final class ClockClient {
     public let transport: ClockTransport
     private var nextID: UInt16=1
-    private var busy=false
+    private(set) var busy=false
     public var requestTimeout:TimeInterval
     private let pollDelay:UInt64
     public init(transport: ClockTransport,timeout:TimeInterval=45,pollDelay:UInt64=200_000_000) { self.transport=transport;self.requestTimeout=timeout;self.pollDelay=pollDelay }
