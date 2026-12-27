@@ -70,6 +70,47 @@ static void test_panel_reset() {
     assert(buzzer_active_alarm() == ALARM_TECHNICAL);
 }
 
+static void test_glucose_reset() {
+    cfg.auto_brightness = false;
+    cfg.brightness = 1;
+    reading.trend = TREND_FLAT;
+    for (int i = 0; i < 8; ++i) frame(50);
+    frame(600);
+    const auto glucose = FastLED;
+    assert(glucose.brightness == 1);
+
+    // Long Left selects the same reading after only the panel lost power.
+    for (auto& pixel : FastLED.last) pixel = {};
+    assert(memcmp(glucose.last, FastLED.last, sizeof(glucose.last)) != 0);
+    engine_clear_force();
+    engine_set_default_mode(STATE_GLUCOSE_DISPLAY);
+    assert(FastLED.shows == glucose.shows);
+    frame(50);
+    assert(FastLED.shows == glucose.shows + 1);
+    assert(memcmp(glucose.last, FastLED.last, sizeof(glucose.last)) == 0);
+    frame(50);
+    assert(FastLED.shows == glucose.shows + 1);
+
+    cfg.auto_cycle_enabled = true;
+    cfg.auto_cycle_sec = 10;
+    engine_reset_auto_cycle();
+    frame(9350);
+    frame(600); // Periodic refresh just before rotation.
+    const int before = FastLED.shows;
+    for (auto& pixel : FastLED.last) pixel = {};
+    frame(50);
+    assert(engine_get_user_mode() == STATE_TREND_DISPLAY);
+    assert(engine_get_state() == STATE_GLUCOSE_DISPLAY);
+    assert(FastLED.shows == before + 1 && FastLED.brightness == 1);
+    assert(memcmp(glucose.last, FastLED.last, sizeof(glucose.last)) == 0);
+    frame(50);
+    assert(FastLED.shows == before + 1);
+    frame(550);
+    assert(engine_get_state() == STATE_TREND_DISPLAY && FastLED.brightness == 0);
+    frame(600);
+    assert(FastLED.brightness == 1);
+}
+
 static void test_night_snooze() {
     cfg.night_mode_enabled = true;
     cfg.night_start_hour = 10; // Fixture clock is noon.
@@ -208,6 +249,10 @@ int main(int argc, char** argv) {
     frame(600);
     if (!strcmp(mode, "panel-reset")) {
         test_panel_reset();
+        return 0;
+    }
+    if (!strcmp(mode, "glucose-reset")) {
+        test_glucose_reset();
         return 0;
     }
     if (!strcmp(mode, "night-snooze")) {

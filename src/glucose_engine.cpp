@@ -38,6 +38,7 @@ static char connection_info_buf[96] = "";
 static bool connection_info_visible = false;
 static unsigned long connection_info_expires_ms = 0;
 static unsigned long last_render_ms = 0;
+static bool refresh_pending = false;
 static unsigned long boot_start_ms = 0;
 
 // Delta display flash
@@ -1048,6 +1049,11 @@ void engine_loop() {
     }
 
     if (transition_phase == TRANSITION_NONE && desired_state != current_state) {
+        // At minimum brightness the next distinct frame can be black.
+        // Restore the reading at the start of the fade to Trend.
+        if (current_state == STATE_GLUCOSE_DISPLAY && desired_state == STATE_TREND_DISPLAY) {
+            refresh_pending = true;
+        }
         transition_phase = TRANSITION_FADE_OUT;
         transition_target = desired_state;
         transition_started_ms = now;
@@ -1102,6 +1108,10 @@ void engine_loop() {
     }
 
     render_state(current_state);
+    if (refresh_pending) {
+        display_show(/*force=*/true);
+        refresh_pending = false;
+    }
     alarm_flash_on = false;  // render_state restored normal brightness
     update_alarm_flash();
 
@@ -1158,6 +1168,9 @@ void engine_set_message(const char* msg) {
 }
 
 void engine_set_default_mode(DisplayState mode) {
+    // A long-button reset can select the same glucose image after a panel
+    // reset. Wait for the next composed render before resending it.
+    if (mode == STATE_GLUCOSE_DISPLAY) refresh_pending = true;
     if (mode == STATE_TIME_DISPLAY && !config_get().time_display_enabled) {
         mode = STATE_GLUCOSE_DISPLAY;
     }
