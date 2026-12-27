@@ -1,5 +1,8 @@
 package com.sugarclock.companion.core
 
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -103,7 +106,7 @@ object LocalClockIdentity {
     fun identityFromMAC(mac: String): String? {
         val parts = mac.split(':')
         if (parts.size != 6) return null
-        if (!parts.all { it.length == 2 && it.toIntOrNull(16) != null }) return null
+        if (parts.any { it.length != 2 || it.any { c -> c !in "0123456789abcdefABCDEF" } }) return null
         return parts.reversed().joinToString("").uppercase(Locale.US)
     }
 
@@ -242,6 +245,44 @@ object LocalClockSchema {
     }
 }
 
+// Android's JSONObject accepts duplicate names, non-JSON syntax and trailing input.
+// Read only the fields needed for a greeting or MAC check, even on full diagnostics.
+private fun greetingFields(bytes: ByteArray): Map<String, Any?> {
+    try {
+        val reader = JsonReader(bytes.decodeToString(throwOnInvalidSequence = true).reader())
+        reader.strictness = Strictness.STRICT
+        val fields = mutableMapOf<String, Any?>()
+        val seen = mutableSetOf<String>()
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(seen.add(key))
+            when (key) {
+                "hello" -> {
+                    require(reader.peek() == JsonToken.NUMBER)
+                    fields[key] = reader.nextString().toIntOrNull()
+                }
+                "mac", "firmware_version", "hardware", "device_name" -> {
+                    // Non-strings count as missing. Legacy status may omit the name
+                    // and hardware, while v1 requires both to be strings.
+                    if (reader.peek() == JsonToken.STRING) {
+                        val value = reader.nextString()
+                        // JSON escapes can introduce unpaired surrogates even in valid UTF-8.
+                        require(Charsets.UTF_8.newEncoder().canEncode(value))
+                        fields[key] = value
+                    } else reader.skipValue()
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        require(reader.peek() == JsonToken.END_DOCUMENT)
+        return fields
+    } catch (_: Exception) {
+        throw ClockError.Malformed
+    }
+}
+
 class LocalNetworkClockClient(
     val host: String,
     private val http: LocalHTTP,
@@ -373,9 +414,18 @@ class LocalNetworkClockClient(
     }
 
     private suspend fun hello(): Map<String, Any?> {
-        val identity = verifyIdentity()
-        val status = get("/api/status")
-        val firmware = (status["firmware_version"] as? String)?.takeIf { it.isNotEmpty() }
+        val first = get("/api/debug", greeting = true)
+        val identity = verifyIdentity(first["mac"] as? String)
+        val status = if ("hello" in first) {
+            if (first["hello"] != 1 || first["hardware"] != "ulanzi-tc001-esp32-4mb" ||
+                first["device_name"] !is String
+            ) throw ClockError.Malformed
+            first
+        } else {
+            // Legacy MAC-only or full diagnostics. get rechecks the pin after status.
+            get("/api/status", greeting = true)
+        }
+        val firmware = (status["firmware_version"] as? String)?.takeIf { it.isNotBlank() }
             ?: throw ClockError.Malformed
         val greeting = LinkedHashMap<String, Any?>()
         greeting["device_id"] = identity
@@ -486,16 +536,16 @@ class LocalNetworkClockClient(
         }
     }
 
-    private suspend fun get(path: String): Map<String, Any?> {
-        val (code, body) = send("GET", path)
+    private suspend fun get(path: String, greeting: Boolean = false): Map<String, Any?> {
+        val (code, body) = send("GET", path, greeting = greeting)
         if (code !in 200..299) throw ClockError.Disconnected
         if (path != "/api/debug") verifyIdentity()
         return body
     }
 
-    private suspend fun verifyIdentity(): String {
-        val debug = get("/api/debug")
-        val mac = debug["mac"] as? String
+    private suspend fun verifyIdentity(): String = verifyIdentity(get("/api/debug")["mac"] as? String)
+
+    private fun verifyIdentity(mac: String?): String {
         val identity = mac?.let { LocalClockIdentity.identityFromMAC(it) }
         if (identity == null || (expectedIdentity != null && expectedIdentity != identity)) {
             lastConfig = null
@@ -509,6 +559,7 @@ class LocalNetworkClockClient(
         method: String,
         path: String,
         body: Map<String, Any?>? = null,
+        greeting: Boolean = false,
     ): Pair<Int, Map<String, Any?>> {
         if (method != "GET") verifyIdentity()
         val url = "http://$host$path"
@@ -518,6 +569,9 @@ class LocalNetworkClockClient(
                 LocalHttpRequest(
                     method = method,
                     url = url,
+                    headers = if (greeting && path == "/api/debug") {
+                        mapOf("X-SugarClock-Hello" to "1", "Cache-Control" to "no-cache")
+                    } else emptyMap(),
                     body = bodyBytes,
                     timeoutMs = requestTimeoutMs.toInt(),
                 ).withCompactIdentityRead()
@@ -532,6 +586,10 @@ class LocalNetworkClockClient(
             throw ClockError.Disconnected
         }
         coroutineContext.ensureActive()
+        if (greeting || path == "/api/debug") {
+            if (response.statusCode != 200) throw ClockError.Disconnected
+            return response.statusCode to greetingFields(response.body)
+        }
         if (response.body.isEmpty()) return response.statusCode to emptyMap()
         val parsed = JsonCodec.decodeObjectOrNull(response.body.toString(Charsets.UTF_8))
         if (parsed == null) {

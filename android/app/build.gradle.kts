@@ -146,6 +146,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.google.code.gson:gson:2.11.0") {
+        // The streaming reader does not need Error Prone's compile-time annotations.
+        exclude(group = "com.google.errorprone", module = "error_prone_annotations")
+    }
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

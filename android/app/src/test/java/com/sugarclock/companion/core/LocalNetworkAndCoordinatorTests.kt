@@ -20,7 +20,15 @@ private class StubLocalHTTP(
     private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
 ) : LocalHTTP {
     val requests = ArrayList<LocalHttpRequest>()
+    val helloIndices get() = requests.indices.filter { "X-SugarClock-Hello" in requests[it].headers }
+
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+        if ("X-SugarClock-Hello" in request.headers) {
+            assertEquals("GET", request.method)
+            assertTrue(request.url.endsWith("/api/debug"))
+            assertEquals("1", request.headers["X-SugarClock-Hello"])
+            assertEquals("no-cache", request.headers["Cache-Control"])
+        }
         val identityRead = request.method == "GET" && request.url.endsWith("/api/debug")
         assertEquals(if (identityRead) "1" else null, request.headers["X-SugarClock-Identity"])
         requests.add(request)
@@ -122,6 +130,121 @@ class LocalNetworkAndCoordinatorTests {
             http.requests.map { it.url.substringAfter("/api/") },
         )
         assertTrue(http.requests.all { it.method == "GET" })
+        assertEquals(listOf(2), http.helloIndices)
+    }
+
+    // Captured from handle_debug with the inputs in tests/test_debug_identity.cpp.
+    private val helloJson = """{"hello":1,"mac":"56:34:12:EF:CD:AB","firmware_version":"0.3.7","hardware":"ulanzi-tc001-esp32-4mb","device_name":"Clock \"A\" ☀"}"""
+    private val helloHost = "192.168.1.250"
+    private val helloId = "ABCDEF123456"
+
+    @Test
+    fun oneGetHelloReadsFreshMetadataAndNeverAuthorizesLaterOperations() = runTest {
+        var reply = helloJson
+        var drop = false
+        val http = StubLocalHTTP { req ->
+            if (drop) throw java.net.SocketTimeoutException()
+            val json = if (req.url.endsWith("/api/config")) """{"brightness":77}""" else reply
+            LocalHttpResponse(200, json.encodeToByteArray())
+        }
+        val client = LocalNetworkClockClient(helloHost, http)
+        val first = client.request("hello")
+        assertEquals(helloId, first["device_id"])
+        assertEquals("SugarClock-ABCDEF", first["name"])
+        assertEquals("Clock \"A\" ☀", first["device_name"])
+        assertEquals("0.3.7", first["firmware"])
+        assertEquals("ulanzi-tc001-esp32-4mb", first["hardware"])
+        assertEquals("wifi", first["transport"])
+        assertEquals(helloHost, first["host"])
+        assertEquals(1, http.requests.size)
+
+        drop = true
+        assertEquals(ClockError.Timeout, runCatching { client.request("hello") }.exceptionOrNull())
+        drop = false
+        reply = """{"hello":1,"mac":"56:34:12:EF:CD:AB","firmware_version":"0.3.8","hardware":"ulanzi-tc001-esp32-4mb","device_name":""}"""
+        val next = client.request("hello")
+        assertEquals("0.3.8", next["firmware"])
+        assertFalse("device_name" in next)
+
+        reply = helloJson.replace("CD:AB", "CD:AA")
+        assertEquals(ClockError.Disconnected, runCatching { client.request("hello") }.exceptionOrNull())
+        reply = """{"mac":"56:34:12:EF:CD:AB"}"""
+        client.request("settings.get")
+        reply = """{"mac":"56:34:12:EF:CD:AA"}"""
+        assertEquals(ClockError.Disconnected, runCatching { client.request("settings.get") }.exceptionOrNull())
+        assertEquals(ClockError.Disconnected, runCatching { client.save(mapOf("brightness" to 10)) }.exceptionOrNull())
+        assertEquals(
+            listOf("debug", "debug", "debug", "debug", "config", "debug", "config", "debug", "debug"),
+            http.requests.map { it.url.substringAfter("/api/") },
+        )
+        assertTrue(http.requests.all { it.method == "GET" })
+        assertEquals(listOf(0, 1, 2, 3), http.helloIndices)
+    }
+
+    @Test
+    fun badHelloCannotDowngradeToStatusOrReplaceAPin() = runTest {
+        val valid = JsonCodec.decodeObject(helloJson)
+        val badFields = listOf(
+            "mac" to "56:34:12:EF:CD:AA", "mac" to null, "mac" to "56:34:12:EF:CD:+1",
+            "hello" to null, "hello" to true, "hello" to "1", "hello" to 2,
+            "hardware" to "other", "device_name" to false,
+            "firmware_version" to "  ", "firmware_version" to 7,
+        )
+        val invalid = badFields.map { JsonCodec.encodeSorted(valid + it) } +
+            listOf("mac", "device_name", "hardware", "firmware_version").map { JsonCodec.encodeSorted(valid - it) } +
+            listOf(
+                "", "{", "$helloJson{}", "$helloJson\u0000", helloJson.dropLast(1) + ",}",
+                helloJson.replace("Clock", "\\uD800"),
+                helloJson.replace("\"hello\":1", "hello:1"),
+                helloJson.replace("\"hello\":1", "\"hello\":1.0"),
+                helloJson.replace("\"hello\":1", "\"hello\":2,\"he\\u006clo\":1"),
+                helloJson.replace("\"mac\":", "\"mac\":\"56:34:12:EF:CD:AA\",\"mac\":"),
+            )
+        val badUtf8 = helloJson.encodeToByteArray().also { it[helloJson.indexOf("Clock")] = 0xFF.toByte() }
+        val replies = invalid.map { LocalHttpResponse(200, it.encodeToByteArray()) } +
+            LocalHttpResponse(200, badUtf8) +
+            listOf(206, 302, 503).map { LocalHttpResponse(it, helloJson.encodeToByteArray()) }
+        for (reply in replies) {
+            val http = StubLocalHTTP { reply }
+            assertNull(LocalClockNetwork(http).connect(helloHost, helloId))
+            assertEquals(listOf("http://$helloHost/api/debug"), http.requests.map { it.url })
+        }
+        assertNull(LocalClockIdentity.identityFromMAC("56:34:12:EF:CD:+1"))
+        assertNull(LocalClockIdentity.identityFromMAC("56:34:12:EF:CD:１２"))
+    }
+
+    @Test
+    fun slowHelloAndBothLegacyShapesKeepTheOriginalTimeoutAndIdentityChecks() = runTest {
+        val compact = """{"mac":"56:34:12:EF:CD:AB"}"""
+        val diagnostics = """{"mac":"56:34:12:EF:CD:AB","free_heap":160000,"last_http_code":200}"""
+        for (debug in listOf(helloJson, compact, diagnostics)) {
+            val legacy = debug != helloJson
+            for (changed in listOf(false, true)) {
+                val http = StubLocalHTTP { req ->
+                    kotlinx.coroutines.delay(450)
+                    val body = when {
+                        req.url.endsWith("/api/status") -> """{"firmware_version":"0.3.6","glucose":112,"device_name":null}"""
+                        "X-SugarClock-Hello" in req.headers && legacy -> debug
+                        changed -> debug.replace("CD:AB", "CD:AA")
+                        else -> debug
+                    }
+                    LocalHttpResponse(200, body.encodeToByteArray())
+                }
+                val result = LocalClockNetwork(http).connect(helloHost, helloId)
+                if (changed) {
+                    assertNull(result)
+                } else {
+                    assertEquals(if (legacy) "0.3.6" else "0.3.7", result!!.second["firmware"])
+                    assertEquals(6_000L, result.first.requestTimeoutMs)
+                }
+                assertTrue(http.requests.all { it.timeoutMs == 2_500 })
+                assertEquals(listOf(0), http.helloIndices)
+                assertEquals(
+                    if (legacy) listOf("debug", "status", "debug") else listOf("debug"),
+                    http.requests.map { it.url.substringAfter("/api/") },
+                )
+            }
+        }
     }
 
     @Test
