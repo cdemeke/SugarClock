@@ -80,6 +80,92 @@ import Combine
         XCTAssertEqual(server.requests.count, 6)
     }
 
+    func testMovedLabelPrecedesSlowProbeButOnlySortedSweepSavesRoute() async throws {
+        let old = "192.168.1.3", higher = "192.168.1.11"
+        server.place(.init(mac: "AA:BB:CC:DD:EE:FF"), at: old)
+        // Two addresses answer for Kitchen. The lower one finishes last.
+        server.place(.init(mac: "A0:B7:65:01:02:03"), at: higher)
+        let http = HeldIdentity(server)
+        let model = fixture(http, hosts: [higher, old, kitchen.host!])
+        model.clocks[1].host = old
+        let network = try XCTUnwrap(model.localNetwork)
+        let connected = expectation(description: "Kitchen verified before discovery ends")
+        var labels: [String] = []
+        let token = model.$availability.sink { states in
+            guard case let .onWiFi(host) = states[self.kitchen.id] else { return }
+            labels.append(host)
+            if labels.count == 1 { connected.fulfill() }
+        }
+        defer { token.cancel() }
+        let refresh = Task { await model.refreshAvailability() }
+        await fulfillment(of: [http.waiting, connected], timeout: 2)
+        XCTAssertEqual(model.listStatus(for: kitchen)?.text, "Connected")
+        XCTAssertEqual(labels, [higher])
+        XCTAssertEqual(model.clocks[1].host, old)
+        XCTAssertNil(model.selected)
+        XCTAssertFalse(model.sessionReady)
+        XCTAssertTrue(network.candidates.isEmpty)
+        XCTAssertTrue(network.searching)
+        http.release()
+        await refresh.value
+        XCTAssertEqual(network.candidates.map(\.host), [kitchen.host!, old, higher])
+        XCTAssertEqual(model.clocks[1].host, higher)
+        XCTAssertEqual(labels, [higher], "A later reply cannot flicker the label or change the sorted winner")
+        XCTAssertEqual(server.requests.count, 10)
+    }
+
+    func testDiscoveryRejectsReassignmentBetweenStatusAndIdentity() async {
+        let model = fixture(server, hosts: [kitchen.host!])
+        model.clocks[1].host = nil
+        server.replace(after: "GET 192.168.1.2/api/status", with: .init(mac: "AA:BB:CC:DD:EE:FF"))
+        let token = model.$availability.sink {
+            if case .onWiFi = $0[self.kitchen.id] { XCTFail("A different clock answered the identity request") }
+        }
+        defer { token.cancel() }
+        await model.refreshAvailability()
+        XCTAssertEqual(model.availability[kitchen.id], .notFound)
+        XCTAssertNil(model.clocks[1].host)
+    }
+
+    func testLateDiscoveryCannotPublishOrSaveAfterOwnershipChanges() async throws {
+        for change in ["remove", "open", "replace", "move", "cancel", "suspend", "refresh", "search"] {
+            let server = FakeClockServer([office.host!: .init(mac: FakeClockServer.officeMAC),
+                                          kitchen.host!: .init(mac: "A0:B7:65:01:02:03")])
+            let http = HeldIdentity(server)
+            let model = fixture(http, hosts: [kitchen.host!])
+            model.clocks[1].host = nil
+            let network = try XCTUnwrap(model.localNetwork)
+            var published = false
+            let token = model.$availability.sink { if case .onWiFi = $0[self.kitchen.id] { published = true } }
+            defer { token.cancel() }
+            let refresh = Task { await model.refreshAvailability() }
+            await fulfillment(of: [http.waiting], timeout: 2)
+            XCTAssertFalse(published, "Status alone cannot confirm identity")
+            switch change {
+            case "remove": model.remove(kitchen)
+            case "open": model.selected = model.clocks[1]
+            case "replace": model.clocks[1].peripheral = UUID()
+            case "move": model.clocks[1].host = "192.168.1.4"
+            case "cancel": refresh.cancel()
+            case "suspend": model.suspend(); model.resume()
+            case "refresh": await model.refreshAvailability()
+            default:
+                server.place(.init(mac: "AA:BB:CC:DD:EE:FF"), at: kitchen.host!)
+                await network.discover()
+            }
+            http.release()
+            await refresh.value
+            XCTAssertFalse(published, change)
+            XCTAssertNil(model.selected?.host, change)
+            XCTAssertEqual(model.clocks.first { $0.id == kitchen.id }?.host, change == "move" ? "192.168.1.4" : nil, change)
+            if change == "search" {
+                XCTAssertEqual(model.availability[kitchen.id], .checking)
+                XCTAssertNotEqual(network.candidates.first?.identity, kitchen.id)
+            }
+            model.suspend()
+        }
+    }
+
     func testPendingDiscoveryCannotUndoRemovalOrSaveOverANewerRoute() async {
         for cancel in [false, true] {
             let http = HeldIdentity(server)
@@ -129,14 +215,21 @@ import Combine
 
     func testDuplicateAndLargeLibrariesKeepResultsBatched() async throws {
         for extra in [[office], (0..<1_000).map { SavedClock(id: "clock-\($0)", peripheral: UUID(), nickname: "Away") }] {
-            let model = fixture(server)
+            let model = fixture(server, hosts: [kitchen.host!])
+            model.clocks[1].host = nil
             model.clocks += extra + [SavedClock(id: "away", peripheral: UUID(), nickname: "Away")]
             let network = try XCTUnwrap(model.localNetwork)
             var beforeSweep: ClockAvailability?
             let token = network.$searching.filter { $0 }.sink { _ in beforeSweep = model.availability[self.office.id] }
-            defer { token.cancel() }
+            var beforeReconciliation: ClockAvailability?
+            let finished = network.$searching.dropFirst().filter { !$0 }.sink { _ in
+                beforeReconciliation = model.availability[self.kitchen.id]
+            }
+            defer { token.cancel(); finished.cancel() }
             await model.refreshAvailability()
             XCTAssertEqual(beforeSweep, .checking)
+            XCTAssertEqual(beforeReconciliation, .checking)
+            XCTAssertEqual(model.availability[kitchen.id], .onWiFi(kitchen.host!))
             XCTAssertEqual(model.availability[office.id], .onWiFi(office.host!))
             XCTAssertEqual(model.availability["away"], .notFound)
         }

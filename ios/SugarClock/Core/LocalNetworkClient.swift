@@ -473,7 +473,16 @@ public enum LocalClockSchema {
         return now.timeIntervalSince(lastSweep) >= minimumSweepInterval
     }
     @discardableResult public func discover() async -> [LocalClockCandidate] {
-        lastSweep = Date()
+        await sweep(started: Date(), onFound: { _ in })
+    }
+    /// A superseded sweep is not evidence that the missing clocks are offline.
+    func recoverForAvailability(onFound: (LocalClockCandidate) -> Void) async -> [LocalClockCandidate]? {
+        let started = Date()
+        let found = await sweep(started: started, onFound: onFound)
+        return lastSweep == started ? found : nil
+    }
+    private func sweep(started: Date, onFound: (LocalClockCandidate) -> Void) async -> [LocalClockCandidate] {
+        lastSweep = started
         activeSearches += 1; searching = true
         defer { activeSearches -= 1; searching = activeSearches > 0; searched = true }
         let addresses = hosts()
@@ -485,13 +494,16 @@ public enum LocalClockSchema {
             let width = min(64, addresses.count)
             while next < width { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             while let result = await group.next() {
-                if let result { found.append(result) }
+                if let result {
+                    found.append(result)
+                    if !Task.isCancelled, lastSweep == started { onFound(result) }
+                }
                 if Task.isCancelled { group.cancelAll(); continue }
                 if next < addresses.count { let host = addresses[next]; group.addTask { await Self.probe(host: host, http: http) }; next += 1 }
             }
         }
         found.sort { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
-        if !Task.isCancelled { candidates = found }
+        if !Task.isCancelled, lastSweep == started { candidates = found }
         return found
     }
     /// Checks a typed address. Uses the normal timeout: a person is waiting on it.

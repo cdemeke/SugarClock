@@ -780,7 +780,14 @@ private struct EstablishedRoute:@unchecked Sendable {
         func stillSaved(_ original:SavedClock)->Bool {
             clocks.contains {$0.id==original.id && $0.peripheral==original.peripheral && $0.host==original.host}
         }
-        let others=clocks.filter {$0.id != selected?.id}
+        func publishVerified(_ id:String,_ host:String) {
+            guard let original=direct.first(where:{$0.id==id}),isCurrent(),
+                  selected?.id != id,availability[id] != .onWiFi(host),
+                  smallUniqueLibrary(),stillSaved(original) else {return}
+            availability[id] = .onWiFi(host)
+        }
+        let openID=selected?.id
+        let others=clocks.filter {$0.id != openID}
         for clock in others where availability[clock.id]==nil {availability[clock.id] = .checking}
         func check(_ targets:[SavedClock]) async -> [String:String] {
             await withTaskGroup(of:(String,String?).self) {group in
@@ -796,10 +803,7 @@ private struct EstablishedRoute:@unchecked Sendable {
                     found[id]=host
                     // isAvailable verified the identity. A slow sibling or a
                     // subnet search shouldn't hold this clock's label back.
-                    guard let original=direct.first(where:{$0.id==id}),isCurrent(),
-                          selected?.id != id,availability[id] != .onWiFi(host),
-                          smallUniqueLibrary(),stillSaved(original) else {continue}
-                    availability[id] = .onWiFi(host)
+                    publishVerified(id,host)
                 }
                 return found
             }
@@ -811,12 +815,20 @@ private struct EstablishedRoute:@unchecked Sendable {
         if !missing.isEmpty,hostSearch==nil,localNetwork.shouldSweep(),
            lastAvailabilitySweep.map({Date().timeIntervalSince($0)>=availabilitySweepInterval}) ?? true {
             lastAvailabilitySweep=Date()
-            candidates=await localNetwork.discover()
-            guard isCurrent() else {return}
+            // Only the first verified match for a missing row can advance its
+            // label. The completed, sorted sweep still resolves saved routes.
+            var pending=direct.isEmpty ? [] : Set(missing.map(\.id))
+            let completed=await localNetwork.recoverForAvailability { match in
+                guard pending.remove(match.identity) != nil else {return}
+                publishVerified(match.identity,match.host)
+            }
+            guard isCurrent(),let completed else {return}
+            candidates=completed
         }
         // A reconnect may have replaced the saved route while a sibling
         // was pending. Neither a late probe nor discovery owns that new route.
-        let replaced=Set(direct.filter {!stillSaved($0)}.map(\.id))
+        var replaced=Set(direct.filter {!stillSaved($0)}.map(\.id))
+        if let id=selected?.id,id != openID {replaced.insert(id)}
         if !candidates.isEmpty {
             if !replaced.isEmpty {candidates.removeAll {replaced.contains($0.identity)}}
             rememberLocalHosts(candidates)
