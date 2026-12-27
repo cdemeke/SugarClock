@@ -67,7 +67,11 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published var message=""
     @Published private(set) var saveReceipts:[String:SaveReceipt]=[:]
     @Published private(set) var lastSettingsRefresh:Date?
-    @Published private(set) var lastStatusRefresh:Date?
+    @Published private(set) var lastStatusRefresh:Date? {
+        // Full snapshots (including verified Wi-Fi joins) can be published
+        // outside refreshStatus(). Start the interval at every such readback.
+        didSet {lastStatusAttemptEnded = lastStatusRefresh == nil ? nil : statusNow()}
+    }
     @Published private var refreshingSettings=false
     private var settingsDurable=false
     private var settingsDurabilityReported=true
@@ -897,13 +901,16 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     private func refreshStatus() async throws {
         guard let client else {throw ClockError.disconnected}
-        // Start the next interval at completion, even for failed or cancelled reads.
-        // Only a successful read updates the snapshot and its wall timestamp.
-        defer {lastStatusAttemptEnded=statusNow()}
-        let loadedStatus=try await client.request("status.get")["status"] as? [String:Any] ?? [:]
-        try Task.checkCancellation()
-        guard self.client === client else {throw ClockError.disconnected}
-        status=loadedStatus;lastStatusRefresh=Date()
+        do {
+            let loadedStatus=try await client.request("status.get")["status"] as? [String:Any] ?? [:]
+            try Task.checkCancellation()
+            guard self.client === client else {throw ClockError.disconnected}
+            status=loadedStatus;lastStatusRefresh=Date()
+        } catch {
+            // Failures and cancellations get the same cooldown without publishing a snapshot.
+            lastStatusAttemptEnded=statusNow()
+            throw error
+        }
     }
     private func verifyPendingSave(_ loaded:[String:Any],durable:Bool,durabilityReported:Bool=true) {
         guard let pending=pendingSave,pending.clockID==selected?.id,

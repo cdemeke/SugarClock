@@ -912,6 +912,41 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             model.suspend()
         }
     }
+    func testWiFiTrialReadbackRestartsResumeInterval() async throws {
+        var now=ContinuousClock.now
+        let (model,radio,_,id)=fixture(statusNow:{now})
+        defer {model.suspend()}
+        await model.connect(id)
+        now += .seconds(19)
+        await model.command("wifi.trial",fields:["patch":["wifi_ssid":"Home"]])
+        now += .seconds(2)
+        radio.storedSettings["wifi_ssid"]="Home"
+        try await model.refresh()
+        let readback=try XCTUnwrap(model.lastStatusRefresh)
+        XCTAssertEqual(model.settings["wifi_ssid"] as? String,"Home")
+
+        // A redundant read would fail and force an extra connection. Check both
+        // a brief return and the point when only the original command is overdue.
+        radio.failStatus=true
+        for seconds in [1,18] {
+            model.suspend()
+            radio.operations=[]
+            now += .seconds(seconds)
+            model.resume()
+            await settle {model.canSend}
+            try await Task.sleep(for:.milliseconds(350))
+            XCTAssertEqual(radio.operations,["hello","settings.get"])
+            XCTAssertEqual(model.lastStatusRefresh,readback)
+        }
+        model.suspend()
+        radio.operations=[]
+        radio.failStatus=false
+        now += .seconds(1)
+        model.resume()
+        await settle {model.canSend}
+        try await Task.sleep(for:.milliseconds(350))
+        XCTAssertEqual(radio.operations,["hello","settings.get","status.get"])
+    }
     func testDueResumeLeavesControlsReadyAndCancelsStalledStatusInBackground() async throws {
         var now=ContinuousClock.now
         let (model,radio,_,id)=fixture(statusNow:{now})

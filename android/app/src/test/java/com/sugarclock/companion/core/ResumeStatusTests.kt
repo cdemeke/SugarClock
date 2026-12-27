@@ -146,6 +146,40 @@ class ResumeStatusTests {
     }
 
     @Test
+    fun wifiTrialReadbackRestartsResumeInterval() = runTest {
+        val radio = ResumeRadio()
+        val model = coordinator(radio)
+        model.connect("AA:BB:CC:DD:EE:FF")
+        delay(19_000)
+        model.command("wifi.trial", mapOf("patch" to mapOf("wifi_ssid" to "Home")))
+        delay(2_000)
+        radio.age = 3_000
+        model.refresh()
+        assertEquals(3_000, model.state.value.status["data_age_ms"].asIntOrNull())
+
+        radio.failStatus = true
+        for (away in listOf(1_000L, 17_500L)) {
+            model.suspend()
+            radio.operations.clear()
+            delay(away)
+            model.resume()
+            delay(500)
+            assertEquals(listOf("hello", "settings.get"), radio.operations)
+            assertEquals(21_000L, model.state.value.lastStatusRefreshMs)
+            assertTrue(model.state.value.canSend)
+        }
+        // A full interval since the final readback, including time in the foreground.
+        model.suspend()
+        radio.operations.clear()
+        radio.failStatus = false
+        delay(500)
+        model.resume()
+        delay(251)
+        assertEquals(listOf("hello", "settings.get", "status.get"), radio.operations)
+        model.suspend()
+    }
+
+    @Test
     fun slowFailureKeepsSnapshotAndSpacesRetriesAcrossRapidSwitches() = runTest {
         val radio = ResumeRadio()
         val model = resumeClock(radio)
