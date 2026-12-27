@@ -88,7 +88,7 @@ def combine(root):
     return merged.replace(function, function + "\n    boot_connect_pending = false;")
 
 
-def measure(root, name, source):
+def build(root, source):
     (root / "src/wifi_manager.cpp").write_text(source)
     subprocess.run(["c++", "-std=c++17", "-O2", "-Itests/wifi_stubs", "-Iinclude", "-Isrc",
                     "tests/test_wifi_reconnect.cpp", "-o", "wifi"], cwd=root, check=True)
@@ -98,6 +98,29 @@ def measure(root, name, source):
         return [int(line.split()[0]) for line in log.split("mark")[-1].strip().splitlines()
                 if line.split()[1] == event]
 
+    return simulate
+
+
+def trial_recovery(root, release):
+    # Isolate #252 from any changes to the retry schedule.
+    begin = "static void trial_begin() {"
+    assert release.count(begin) == 1
+    fixed = release.replace(begin, begin + "\n    boot_connect_pending = false;")
+    for name, source in [("v0.3.12", release), ("#252 only", fixed)]:
+        simulate = build(root, source)
+        for ssid in ["HomeNet", "MissingNet"]:
+            recovered = []
+            for offset in range(0, 1601, 20):
+                trial = ["boot", f"run:{offset}", f"trial:{ssid}", "run:60000",
+                         "drop", "run:60000", "mark", "drop", "run:300000"]
+                if simulate(trial, "connected"):
+                    recovered.append(offset)
+            print(name, ssid, "recovered", len(recovered), "of 81, first offset", min(recovered))
+            assert recovered == list(range(1300 if name == "v0.3.12" else 0, 1601, 20))
+
+
+def measure(root, name, source):
+    simulate = build(root, source)
     # Spend the core's built-in first retry before measuring another drop.
     boot = ["boot", "run:60000", "drop", "run:60000", "mark"]
     ready, = simulate(boot + ["drop", "run:60000"], "connected")
@@ -125,6 +148,7 @@ if __name__ == "__main__":
         root = Path(directory)
         release = prepare(root)
         combined = combine(root)
+        trial_recovery(root, release)
         measure(root, "v0.3.12", release)
         measure(root, "Combined", combined)
         measure(root, "Guarded", combined.replace(
