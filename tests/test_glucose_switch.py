@@ -10,7 +10,7 @@ class GlucoseSwitchTests(unittest.TestCase):
         blocks = []
         for start, end in [('void engine_rebuild_toggle_order()', '// Get color for glucose'),
                            ('static bool alert_snooze_active()', '// Snooze alerts'),
-                           ('static DisplayState evaluate_state()', 'static void render_state(')]:
+                           ('static DisplayState selected_screen(', 'static void render_state(')]:
             blocks.append(source[source.index(start):source.index(end)])
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / 'glucose_switch.inc').write_text('\n'.join(blocks))

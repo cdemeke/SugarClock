@@ -135,6 +135,7 @@ static volatile bool toggle_rebuild_pending = false;
 
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
+static bool time_pages_active = false;
 
 void engine_rebuild_toggle_order() {
 #ifdef ARDUINO_ARCH_ESP32
@@ -370,6 +371,7 @@ void engine_init() {
     current_state = STATE_BOOT;
     weather_animation_reset(weather_animation);
     boot_start_ms = millis();
+    time_pages_active = false;
 
     AppConfig& cfg = config_get();
     if (cfg.default_mode == 3 && cfg.ambient_enabled) {
@@ -402,7 +404,33 @@ void engine_init() {
     display_show();
 }
 
+static DisplayState selected_screen(const AppConfig& cfg, bool continuing) {
+    if (user_mode != STATE_TIME_DISPLAY || !cfg.date_on_time_screen || !time_is_available()) {
+        return user_mode;
+    }
+
+    // Start each visit with Time. Split short turns evenly, but keep the
+    // usual five-second pages when nothing else will rotate into view.
+    static uint32_t entered_ms;
+    const uint32_t now = millis();
+    if (!continuing) entered_ms = now;
+    time_pages_active = true;
+    const int seconds = cfg.auto_cycle_sec;
+    const bool short_turn = cfg.auto_cycle_enabled && toggle_count > 1 && seconds >= 3 && seconds < 10;
+    const uint32_t page_ms = short_turn ? seconds * 500U : 5000U;
+
+    // A slow loop may still be fading into Time at the midpoint. Let
+    // that fade finish before Date can take over, without delaying rotation.
+    if (transition_target == STATE_TIME_DISPLAY && transition_phase != TRANSITION_NONE) {
+        return STATE_TIME_DISPLAY;
+    }
+    return ((now - entered_ms) / page_ms) % 2 ? STATE_DATE_DISPLAY : STATE_TIME_DISPLAY;
+}
+
 static DisplayState evaluate_state() {
+    // Any early return (including a forced Time or Date) ends this visit.
+    const bool continuing = time_pages_active;
+    time_pages_active = false;
     AppConfig& cfg = config_get();
     unsigned long stale_ms = (unsigned long)cfg.stale_timeout_min * 60UL * 1000UL;
 
@@ -431,9 +459,7 @@ static DisplayState evaluate_state() {
     if (!cfg.glucose_enabled) {
         if (cfg.notify_enabled && notify_has_active()) return STATE_NOTIFY_DISPLAY;
         if (user_mode==STATE_GLUCOSE_DISPLAY || user_mode==STATE_TREND_DISPLAY) engine_rebuild_toggle_order();
-        if (user_mode==STATE_TIME_DISPLAY && cfg.date_on_time_screen &&
-            time_is_available() && ((millis()/5000)%2==1)) return STATE_DATE_DISPLAY;
-        return user_mode;
+        return selected_screen(cfg, continuing);
     }
 
     // Demo mode synthesizes its own readings, so skip all the connectivity and
@@ -513,12 +539,7 @@ static DisplayState evaluate_state() {
         return STATE_MESSAGE_DISPLAY;
     }
 
-    if (user_mode == STATE_TIME_DISPLAY && cfg.date_on_time_screen &&
-        time_is_available() && ((millis() / 5000) % 2 == 1)) {
-        return STATE_DATE_DISPLAY;
-    }
-
-    return user_mode;
+    return selected_screen(cfg, continuing);
 }
 
 static void render_state(DisplayState state) {

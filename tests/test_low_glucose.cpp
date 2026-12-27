@@ -47,7 +47,8 @@ const char* netcheck_summary() { return "offline"; }
 bool notify_has_active() { return notification; }
 bool notify_is_urgent() { return true; }
 const char* notify_get_text() { return "message"; }
-bool time_is_available() { return true; }
+static bool clock_available = true;
+bool time_is_available() { return clock_available; }
 int time_get_hour() { return 12; }
 int time_get_minute() { return 0; }
 int time_get_second() { return 0; }

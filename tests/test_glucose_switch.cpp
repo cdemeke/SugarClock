@@ -14,6 +14,9 @@ unsigned long millis() {return now;}
 bool connection_info_visible=false,state_forced=false;
 DisplayState forced_state=STATE_GLUCOSE_DISPLAY,default_mode=STATE_GLUCOSE_DISPLAY,user_mode=STATE_GLUCOSE_DISPLAY;
 bool weather_startup_pending=false;
+bool time_pages_active=false;
+DisplayState transition_target=STATE_BOOT;
+enum { TRANSITION_NONE } transition_phase=TRANSITION_NONE;
 DisplayState toggle_order[12];int toggle_count=0,toggle_index=0;
 char message_buf[64]{};
 struct GlucoseReading {bool valid=true;int glucose=40,force_mode=-1;char message[64]{};} reading;
