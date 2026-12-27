@@ -230,7 +230,8 @@ void readStatus(JsonDocument& in,JsonObject o) {
   o["trial_id"]=wifi_trial_generation();
   if(in["trial_only"].as<bool>()) {
    o["trial"]=wifi_trial_status_str();
-   if(*wifi_trial_detail()) o["trial_detail"]=wifi_trial_detail();
+   // Success requires a full readback, which already carries the IP address.
+   if(wifi_trial_get_state()!=WIFI_TRIAL_CONNECTED && *wifi_trial_detail()) o["trial_detail"]=wifi_trial_detail();
    return;
   }
  }
