@@ -1487,10 +1487,58 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
         document.getElementById('customize_range_colors').addEventListener('change', updateRangeColorControls);
 
+        // Autofill and programmatic edits need not fire input/change. Only inspect
+        // the form on the recovery path, before sending and before applying it.
+        function configFormUntouched(form) {
+            for (const field of form.querySelectorAll('input, select, textarea')) {
+                if (field.tagName === 'SELECT') {
+                    const initial = field.querySelector('option[selected]') || field.options[0];
+                    if (field.options[field.selectedIndex] !== initial) return false;
+                } else if (field.type === 'checkbox') {
+                    if (field.checked !== field.defaultChecked) return false;
+                } else if (field.value !== field.defaultValue) return false;
+            }
+            return true;
+        }
+
+        let configLoading = false;
         async function loadConfig() {
+            if (configLoading) return;
+            configLoading = true;
+            const form = document.getElementById('config-form');
+            const recovery = !document.hidden && typeof AbortController === 'function' ? new AbortController() : null;
+            let retryTimeout;
             try {
-                const r = await fetch('/api/config');
+                if (recovery) {
+                    const cancel = () => recovery.abort();
+                    const options = { capture: true, signal: recovery.signal };
+                    for (const event of ['input', 'change', 'submit', 'reset']) {
+                        form.addEventListener(event, cancel, options);
+                    }
+                    form.addEventListener('click', e => {
+                        if (e.target.closest('button')) cancel();
+                    }, options);
+                    document.addEventListener('visibilitychange', cancel, options);
+                    window.addEventListener('pagehide', cancel, options);
+                }
+
+                const canRecover = () => recovery && !recovery.signal.aborted &&
+                    !document.hidden && configFormUntouched(form);
+                const start = performance.now();
+                const r = await fetch('/api/config').catch(async error => {
+                    // A short radio interruption can reject fetch before headers.
+                    // Never race a pending request or replay HTTP/body failures.
+                    if (!(error instanceof TypeError) || performance.now() - start > 1000 ||
+                        !recovery || recovery.signal.aborted || document.hidden) throw error;
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    if (!canRecover()) throw error;
+                    retryTimeout = setTimeout(() => recovery.abort(), 3000);
+                    return fetch('/api/config', { signal: recovery.signal });
+                });
+                if (!r.ok) throw new Error('Config request failed');
                 const c = await r.json();
+                if (retryTimeout !== undefined && (!canRecover() || !Number.isFinite(c?.brightness) ||
+                    !Number.isFinite(c?.poll_interval))) throw new Error('Invalid or stale config');
 
                 // Connection
                 document.getElementById('wifi_ssid').value = c.wifi_ssid || '';
@@ -1630,7 +1678,13 @@ curl -X POST http://DEVICE_IP/api/sysmon \
                 // Apply toggle card collapse state after values are loaded
                 setupToggleCards();
             } catch (e) {
-                showToast('Failed to load config', 'error');
+                if (!document.getElementById('toast').classList.contains('show')) {
+                    showToast('Failed to load config', 'error');
+                }
+            } finally {
+                clearTimeout(retryTimeout);
+                if (recovery) recovery.abort();
+                configLoading = false;
             }
         }
 
