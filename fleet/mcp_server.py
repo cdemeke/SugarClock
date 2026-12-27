@@ -30,6 +30,7 @@ from .client import (
     load_token,
     save_token,
     validate_base_url,
+    validate_device_rows,
     validate_profile,
 )
 
@@ -412,16 +413,19 @@ def _handle_list_devices(client: FleetClient, args: dict[str, Any]) -> dict[str,
     channel = _optional_str(args, "channel")
     query = _optional_str(args, "query")
     limit = _optional_int(args, "limit", default=50, minimum=1, maximum=200)
-    page = None
-    if not (state or channel):
-        page = client.search_devices(query, limit) if query else client.list_recent_devices(limit)
+    if query or state or channel:
+        page = client.search_devices(query or "", limit, state=state, channel=channel)
+    else:
+        page = client.list_recent_devices(limit)
     if page is not None:
         devices = page.get("devices", [])
         # Older servers ignore recent_limit and return the full list.
         total = page.get("total_matching", len(devices))
     else:
-        # A missing search route or additional filters require the full GET.
-        devices = client.list_devices(state=state, channel=channel).get("devices", [])
+        # Only a missing search route requires the legacy inventory GET.
+        inventory = client.list_devices(state=state, channel=channel)
+        devices = inventory.get("devices") if isinstance(inventory, dict) else None
+        validate_device_rows(devices, state=state, channel=channel)
         if query:
             needle = query.lower()
             devices = [

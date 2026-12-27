@@ -169,7 +169,9 @@ Agents can inspect fleet status, synchronize signed releases, and manage rollout
 
 When `fleet_list_devices` receives a search query without a state or channel filter,
 it sends the text and limit in the JSON body of a read-only `POST /admin/api/devices/search`.
-This route requires a bearer token with `read` scope. Keep request bodies out of proxy
-and application logs. Older servers without the route and searches with additional
-filters still use local matching after a full or filtered inventory GET, subject to
-the client's 4 MiB response limit.
+State or channel filters, with or without text, use `POST /admin/api/devices/filtered`.
+Both read-only routes require a bearer token with `read` scope and count all matches
+before applying the limit. Search text stays in the JSON body. Keep request bodies
+out of proxy and application logs. If an older server lacks the route, MCP falls
+back to an inventory GET with any state and channel filters, then matches text
+locally. That fallback remains subject to the client's 4 MiB response limit.

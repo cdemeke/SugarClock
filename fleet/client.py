@@ -32,6 +32,30 @@ class FleetClientError(RuntimeError):
         self.code = code
 
 
+def validate_device_rows(
+    devices: object, *, state: str | None = None, channel: str | None = None
+) -> None:
+    """Reject malformed rows before summarizing or matching a legacy response."""
+    if not isinstance(devices, list):
+        raise FleetClientError("Invalid Fleet device list")
+    seen = set()
+    for item in devices:
+        if (
+            not isinstance(item, dict)
+            or type(item.get("id")) is not int
+            or item["id"] <= 0
+            or item["id"] in seen
+            or (state and item.get("connectivity") != state)
+            or (channel and item.get("channel") != channel)
+            or any(
+                item.get(field) is not None and not isinstance(item[field], str)
+                for field in ("friendly_name", "installation_id", "firmware_version")
+            )
+        ):
+            raise FleetClientError("Invalid Fleet device search response")
+        seen.add(item["id"])
+
+
 def validate_profile(profile: str) -> str:
     if not isinstance(profile, str) or not PROFILE_RE.fullmatch(profile):
         raise FleetClientError(
@@ -274,6 +298,9 @@ class FleetClient:
                 if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
                     detail_code = parsed["error"].get("code")
                     detail_msg = parsed["error"].get("message") or detail_msg
+            except (OSError, http.client.HTTPException):
+                # An interrupted error body is not a missing-route signal.
+                detail_code = "incomplete_error_response"
             except Exception:
                 pass
             raise FleetClientError(
@@ -285,7 +312,7 @@ class FleetClient:
             raise FleetClientError(
                 self._scrub(f"Failed to connect to Fleet API at {self.base_url}: {exc.reason}")
             ) from None
-        except (OSError, ValueError, http.client.IncompleteRead) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise FleetClientError(
                 self._scrub(f"Fleet API request failed: {exc}")
             ) from None
@@ -298,12 +325,19 @@ class FleetClient:
             "GET", "/admin/api/devices", params={"recent_limit": str(limit)}
         )
 
-    def search_devices(self, query: str, limit: int) -> dict | None:
+    def search_devices(
+        self, query: str, limit: int, *, state: str | None = None, channel: str | None = None
+    ) -> dict | None:
         """Return a matching page, or None when the server lacks the search route."""
+        path = "/admin/api/devices/search"
+        body = {"query": query, "limit": limit}
+        if state or channel:
+            # Query-only servers reject extra fields, so use a distinct route
+            # that they can signal as missing without masking a validation error.
+            path = "/admin/api/devices/filtered"
+            body.update(state=state or "", channel=channel or "")
         try:
-            page = self.request(
-                "POST", "/admin/api/devices/search", body={"query": query, "limit": limit}
-            )
+            page = self.request("POST", path, body=body)
         except FleetClientError as exc:
             if exc.status_code == 404 and exc.code is None:
                 return None
@@ -315,9 +349,9 @@ class FleetClient:
             or page["total_matching"] < 0
             or not isinstance(page.get("devices"), list)
             or len(page["devices"]) != min(limit, page["total_matching"])
-            or not all(isinstance(item, dict) for item in page["devices"])
         ):
             raise FleetClientError("Invalid Fleet device search response")
+        validate_device_rows(page["devices"], state=state, channel=channel)
         return page
 
     def list_devices(

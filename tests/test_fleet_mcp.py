@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import call, patch
+from urllib.error import HTTPError
 
 from werkzeug.serving import make_server
 
@@ -72,13 +73,38 @@ class FleetClientSecurityTests(unittest.TestCase):
 
     def test_interrupted_device_page_does_not_retry_full_inventory(self):
         client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
-        for args in ({}, {"query": "desk"}):
+        for args in ({}, {"query": "desk"}, {"state": "online", "query": "desk"}):
             for failure in (TimeoutError(), ConnectionResetError(), IncompleteRead(b'{"devices":')):
                 with self.subTest(args=args, failure=failure), patch.object(client._opener, "open") as opener:
                     opener.return_value.__enter__.return_value.read.side_effect = failure
                     with self.assertRaisesRegex(FleetClientError, "request failed"):
                         _handle_list_devices(client, args)
                     opener.assert_called_once()
+
+    def test_interrupted_404_does_not_trigger_legacy_get(self):
+        client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
+        error = HTTPError("https://example.org", 404, "Not Found", {}, io.BytesIO())
+        with patch.object(error, "read", side_effect=TimeoutError()), patch.object(
+            client._opener, "open", side_effect=error
+        ) as opener:
+            with self.assertRaises(FleetClientError):
+                _handle_list_devices(client, {"channel": "stable"})
+            opener.assert_called_once()
+
+    def test_mixed_search_keeps_filters_in_post_body(self):
+        client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
+        args = {"state": " online ", "channel": "stable", "query": " private-desk ", "limit": 1}
+        row = {"id": 9, "connectivity": "online", "channel": "stable", "friendly_name": "Private-desk"}
+        reply = json.dumps({"devices": [row], "total_matching": 10000}).encode()
+        with patch.object(client._opener, "open", return_value=io.BytesIO(reply)) as opener:
+            result = _handle_list_devices(client, args)
+        self.assertEqual((result["total_matching"], result["returned"]), (10000, 1))
+        opener.assert_called_once()
+        request = opener.call_args.args[0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.full_url, "https://example.org/admin/api/devices/filtered")
+        self.assertNotIn("private-desk", str(request.header_items()))
+        self.assertEqual(json.loads(request.data), {**args, "state": "online", "query": "private-desk"})
 
     def test_device_search_only_sends_query_in_json_body(self):
         client = FleetClient("https://example.org", "scfleet_0123456789ab_" + "A" * 43)
@@ -116,8 +142,8 @@ class FleetListDevicesTests(unittest.TestCase):
         self.assertEqual((result["total_matching"], result["returned"]), (51, 1))
         self.assertEqual([row["id"] for row in result["devices"]], [0])
 
-    def test_filters_apply_before_limit(self):
-        self.request.return_value = {
+    def test_missing_filtered_route_applies_filters_before_limit(self):
+        inventory = {
             "devices": [{"id": 1}, {"id": 2, "friendly_name": "Desk"}, {"id": 3, "friendly_name": "desk"}]
         }
         for filters, total, first_id in (
@@ -127,11 +153,17 @@ class FleetListDevicesTests(unittest.TestCase):
             ({"channel": "preview"}, 3, 1),
         ):
             with self.subTest(filters=filters):
+                self.request.reset_mock()
+                rows = [{**row, "connectivity": "online", "channel": filters.get("channel", "stable")}
+                        for row in inventory["devices"]]
+                self.request.side_effect = [FleetClientError("HTTP 404", status_code=404), {"devices": rows}]
                 result = _handle_list_devices(self.client, {**filters, "limit": 1})
-                self.request.assert_called_with(
-                    "GET", "/admin/api/devices",
-                    params={"state": filters.get("state", ""), "channel": filters.get("channel", "")},
-                )
+                params = {"state": filters.get("state", ""), "channel": filters.get("channel", "")}
+                self.assertEqual(self.request.call_args_list, [
+                    call("POST", "/admin/api/devices/filtered",
+                         body={**params, "query": filters.get("query", ""), "limit": 1}),
+                    call("GET", "/admin/api/devices", params=params),
+                ])
                 self.assertEqual(result["total_matching"], total)
                 self.assertEqual([row["id"] for row in result["devices"]], [first_id])
 
@@ -148,6 +180,14 @@ class FleetListDevicesTests(unittest.TestCase):
         self.assertEqual(result["total_matching"], 2)
         self.assertEqual([row["id"] for row in result["devices"]], [2])
 
+    def test_bad_legacy_inventory_is_not_an_empty_result(self):
+        for inventory in (None, {}, {"devices": [{}]}, {"devices": [{"id": 1, "connectivity": "online", "friendly_name": 123}]}):
+            self.request.reset_mock()
+            self.request.side_effect = [FleetClientError("HTTP 404", status_code=404), inventory]
+            with self.subTest(inventory=inventory), self.assertRaises(FleetClientError):
+                _handle_list_devices(self.client, {"state": "online", "query": "desk"})
+            self.assertEqual(self.request.call_count, 2)
+
     def test_search_errors_never_retry_inventory_or_report_partial_results(self):
         for status, code in ((302, None), (401, None), (403, None), (404, "device_not_found"),
                              (413, None), (429, None), (500, None)):
@@ -163,6 +203,34 @@ class FleetListDevicesTests(unittest.TestCase):
             with self.subTest(page=page), self.assertRaises(FleetClientError):
                 _handle_list_devices(self.client, {"query": "desk"})
             self.request.assert_called_once()
+
+    def test_filtered_errors_and_invalid_pages_do_not_retry(self):
+        args = {"state": "online", "channel": "stable", "limit": 2}
+        row = {"id": 1, "connectivity": "online", "channel": "stable"}
+        for status, code in ((400, None), (401, None), (403, None), (404, "coded"),
+                             (413, None), (429, None), (503, None)):
+            self.request.reset_mock()
+            self.request.side_effect = FleetClientError("error", status_code=status, code=code)
+            with self.subTest(status=status), self.assertRaises(FleetClientError):
+                _handle_list_devices(self.client, args)
+            self.request.assert_called_once()
+        self.request.side_effect = None
+        for rows, count in (
+            ([], True), ([], -1), ([row], 2), ([row, row], 2), ([None], 1), ([{}], 1),
+            ([{**row, "id": True}], 1), ([{**row, "channel": "preview"}], 1),
+            ([{**row, "connectivity": "delayed"}], 1),
+        ):
+            self.request.reset_mock()
+            self.request.return_value = {"devices": rows, "total_matching": count}
+            with self.subTest(rows=rows, count=count), self.assertRaises(FleetClientError):
+                _handle_list_devices(self.client, args)
+            self.request.assert_called_once()
+
+    def test_invalid_filters_do_not_request_inventory(self):
+        for args in ({"state": True}, {"channel": []}, {"state": "online", "query": 1}):
+            with self.subTest(args=args), self.assertRaises(FleetClientError):
+                _handle_list_devices(self.client, args)
+        self.request.assert_not_called()
 
     def test_invalid_limits_do_not_request_inventory(self):
         for limit in (True, "50", 0, -1, 201):
@@ -281,6 +349,13 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertFalse(is_err, devices)
         self.assertEqual(devices["total_matching"], 1)
         self.assertEqual(devices["devices"][0]["installation_id"], self.desk_uuid)
+
+        args = {"query": "0.3.", "channel": "stable", "state": "online", "limit": 2}
+        with patch("fleet.client.MAX_RESPONSE_BYTES", 4096):
+            is_error, page = self._call(mcp, "fleet_list_devices", args)
+        self.assertFalse(is_error, page)
+        self.assertEqual(page["total_matching"], 9)
+        self.assertEqual([row["id"] for row in page["devices"]], [1, 9])
 
         is_err, detail = self._call(mcp, "fleet_get_device", {"installation_id": self.desk_uuid})
         self.assertFalse(is_err, detail)

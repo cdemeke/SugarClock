@@ -45,7 +45,11 @@ def handle_api_error(error):
     return error_response(error)
 
 
-def _device_json(row, *, detail=False):
+def _device_connectivity(last_seen, retired_at, blocked_at, now):
+    return "blocked" if blocked_at else connectivity_state(last_seen, retired_at, now)
+
+
+def _device_json(row, *, detail=False, now=None):
     detected_label = format_detected_location(
         row["detected_city"], row["detected_region"], row["detected_country_code"]
     )
@@ -70,10 +74,8 @@ def _device_json(row, *, detail=False):
             else None
         ),
         "verification_state": row["verification_state"],
-        "connectivity": (
-            "blocked"
-            if row["blocked_at"]
-            else connectivity_state(row["last_seen"], row["retired_at"])
+        "connectivity": _device_connectivity(
+            row["last_seen"], row["retired_at"], row["blocked_at"], now
         ),
         "blocked_at": row["blocked_at"],
         "retired_at": row["retired_at"],
@@ -222,17 +224,32 @@ def api_devices():
     return {"devices": devices}
 
 
+@bp.post("/api/devices/filtered", defaults={"filtered": True})
 @bp.post("/api/devices/search")
 @admin_required
 @scope_required("read")
-def search_devices():
+def search_devices(filtered=False):
     # Read-only POST keeps potentially identifying search text out of access logs.
     if not is_bearer_auth():
         raise ApiError("bearer_required", "administrator API token required", 403)
     body = json_body()
     query = body.get("query")
     limit = body.get("limit")
-    if set(body) != {"query", "limit"} or not isinstance(query, str) or not query.strip():
+    state = body.get("state", "")
+    channel = body.get("channel", "")
+    if filtered:
+        if (
+            set(body) != {"query", "limit", "state", "channel"}
+            or not all(isinstance(value, str) for value in (query, state, channel))
+            or not (state.strip() or channel.strip())
+        ):
+            raise ApiError("invalid_search", "expected query, limit and a state or channel filter")
+        # JSON can contain lone surrogates that SQLite cannot bind as TEXT.
+        try:
+            channel.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ApiError("invalid_search", "invalid channel text") from None
+    elif set(body) != {"query", "limit"} or not isinstance(query, str) or not query.strip():
         raise ApiError("invalid_search", "expected a nonempty query and limit")
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ApiError("invalid_limit", "limit must be an integer between 1 and 200")
@@ -245,6 +262,13 @@ def search_devices():
         return needle in name.lower() or needle in installation_id.lower() or needle in version.lower()
 
     connection = get_db()
+    # Use one timestamp for membership, count and output even across a cutoff.
+    now = now_epoch()
+
+    def matches_state(seen, retired, blocked):
+        return _device_connectivity(seen, retired, blocked, now) == state
+
+    connection.create_function("matches_state", 3, matches_state)
     connection.create_function("device_matches", 3, matches)
     # Count all matches in the same snapshot, fetching wide rows only for the page.
     rows = connection.execute(
@@ -252,15 +276,17 @@ def search_devices():
         SELECT d.*, page.total_matching FROM devices AS d
         JOIN (
             SELECT id, COUNT(*) OVER () AS total_matching FROM devices
-            WHERE device_matches(friendly_name, installation_id, firmware_version)
-            ORDER BY last_seen DESC, id LIMIT ?
+            WHERE (:channel = '' OR channel = :channel)
+              AND (:no_state OR matches_state(last_seen, retired_at, blocked_at))
+              AND (:no_query OR device_matches(friendly_name, installation_id, firmware_version))
+            ORDER BY last_seen DESC, id LIMIT :limit
         ) AS page ON page.id = d.id
         ORDER BY d.last_seen DESC, d.id
         """,
-        (limit,),
+        {"channel": channel, "no_state": not state, "no_query": not needle, "limit": limit},
     ).fetchall()
     return {
-        "devices": [_device_json(row) for row in rows],
+        "devices": [_device_json(row, now=now) for row in rows],
         "total_matching": rows[0]["total_matching"] if rows else 0,
     }
 

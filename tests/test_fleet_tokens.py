@@ -285,6 +285,75 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
                 expected = [row for row in full if row["id"] in ids]
                 self.assertEqual(response.json, {"devices": expected[:1], "total_matching": len(ids)})
 
+    def test_filtered_page_uses_one_timestamp_at_connectivity_boundaries(self):
+        _, secret = self._mint(["read"])
+        now = 1_800_000_000
+        for age, retired, blocked, state in (
+            (599, None, None, "online"), (600, None, None, "delayed"),
+            (1799, None, None, "delayed"), (1800, None, None, "offline"),
+            (2591999, None, None, "offline"), (2592000, None, None, "dormant"),
+            (0, 0, None, "retired"), (0, 1, 1, "blocked"), (0, None, 0, "online"),
+        ):
+            with self.subTest(age=age, retired=retired, blocked=blocked):
+                with self.app.app_context():
+                    get_db().execute(
+                        "UPDATE devices SET last_seen=?, retired_at=?, blocked_at=?",
+                        (now - age, retired, blocked),
+                    )
+                    get_db().commit()
+                # A fresh clock read while serializing would cross the boundary.
+                with patch("fleet.sugarfleet.admin.now_epoch", side_effect=[now]), patch(
+                    "fleet.sugarfleet.util.now_epoch", return_value=now + 1
+                ):
+                    response = self.client.post(
+                        "/admin/api/devices/filtered", headers=self._bearer(secret),
+                        json={"query": "", "state": state, "channel": "", "limit": 1},
+                    )
+                self.assertEqual(response.json["total_matching"], 2)
+                self.assertEqual([(d["id"], d["connectivity"]) for d in response.json["devices"]], [(1, state)])
+
+    def test_filtered_page_matches_legacy_get_with_literal_text(self):
+        _, secret = self._mint(["read"])
+        headers = self._bearer(secret)
+        with self.app.app_context():
+            get_db().execute("UPDATE devices SET friendly_name='Étage 50%_Straße İ', blocked_at=1")
+            get_db().execute("UPDATE devices SET channel='preview' WHERE id=2")
+            get_db().commit()
+        for state, channel, query in (
+            ("", "preview", ""), ("blocked", "preview", "ÉTAGE 50%_"),
+            ("blocked", "preview", "STRASSE"), ("blocked", "", "i̇"),
+            ("blocked", "stable", "7D57F5B0"), ("blocked", "stable", "0.3.0"),
+            ("online", "stable", "0.3.0"), ("BLOCKED", "", ""), ("", "unknown", ""),
+        ):
+            with self.subTest(state=state, channel=channel, query=query):
+                params = {"state": state, "channel": channel}
+                rows = self.client.get("/admin/api/devices", headers=headers, query_string=params).json["devices"]
+                expected = [row for row in rows if any(
+                    query.lower() in row[key].lower() for key in ("friendly_name", "installation_id", "firmware_version")
+                )]
+                response = self.client.post(
+                    "/admin/api/devices/filtered", headers=headers, json={**params, "query": query, "limit": 1}
+                )
+                self.assertEqual(response.json, {"devices": expected[:1], "total_matching": len(expected)})
+
+    def test_filtered_page_requires_read_bearer_and_strict_body(self):
+        path = "/admin/api/devices/filtered"
+        body = {"query": "", "state": "online", "channel": "", "limit": 5}
+        self.assertEqual(self.client.post(path, json=body).status_code, 401)
+        csrf = self._login_session()
+        self.assertEqual(self.client.post(path, json=body, headers=csrf).status_code, 403)
+        _, denied = self._mint(["releases:sync"])
+        self.assertEqual(self.client.post(path, json=body, headers=self._bearer(denied)).status_code, 403)
+        _, secret = self._mint(["read"])
+        for invalid in (
+            {"query": None}, {"state": 1}, {"channel": []}, {"channel": "\ud800"},
+            {"state": " "}, {"extra": 1},
+            {"limit": True}, {"limit": "5"}, {"limit": 0}, {"limit": 201},
+        ):
+            with self.subTest(invalid=invalid):
+                response = self.client.post(path, json={**body, **invalid}, headers=self._bearer(secret))
+                self.assertEqual(response.status_code, 400)
+
     def test_search_counts_before_limiting_large_inventory(self):
         _, secret = self._mint(["read"])
         with self.app.app_context():
@@ -302,6 +371,12 @@ class FleetAdminTokenSecurityTests(unittest.TestCase):
         self.assertEqual(response.json["total_matching"], 10)
         self.assertEqual([d["id"] for d in response.json["devices"]], [12, 11, 10, 9, 8])
         self.assertNotIn("credential_hash", response.text)
+
+        mixed = self.client.post(
+            "/admin/api/devices/filtered", headers=self._bearer(secret),
+            json={"query": "desk 0000", "state": "dormant", "channel": "stable", "limit": 5},
+        )
+        self.assertEqual(mixed.json, response.json)
 
     def test_search_requires_read_token_and_valid_body(self):
         path = "/admin/api/devices/search"
