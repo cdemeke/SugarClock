@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.EOFException
+import java.io.IOException
+import java.net.SocketException
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
@@ -58,13 +61,20 @@ class LiveDisplayPoller(
     private var activeIdentity: String? = null
     private var consecutiveFailures = 0
     private var etag: String? = null
+    private var retryArmed = false
+    private var lastRetryMs: Long? = null
+
+    private fun ClockState.ownsDisplay(host: String, identity: String) =
+        foreground && sessionReady && activeLink?.host == host && selected?.id == identity
+
+    private fun ClockState.displayBlocked() =
+        settingsUpdatePhase != SettingsUpdatePhase.IDLE || updateMonitorActive ||
+            updatingClock || reconnecting || (busy && !checkingConnection)
 
     internal fun updateDashboard(state: ClockState, host: String, identity: String) {
         when {
-            !state.foreground || !state.sessionReady || state.activeLink?.host != host ||
-                state.selected?.id != identity -> stop(clearFrame = true)
-            state.settingsUpdatePhase != SettingsUpdatePhase.IDLE || state.updateMonitorActive ||
-                state.updatingClock || state.reconnecting || (state.busy && !state.checkingConnection) -> stop()
+            !state.ownsDisplay(host, identity) -> stop(clearFrame = true)
+            state.displayBlocked() -> stop()
             state.checkingConnection -> pauseForHeartbeat()
             else -> start(host, identity)
         }
@@ -95,13 +105,14 @@ class LiveDisplayPoller(
         activeIdentity = expectedIdentity
         pollJob = scope.launch {
             while (isActive) {
-                val delayMs = fetchOnce(host, expectedIdentity)
+                val delayMs = if (_state.value.switching) FRAME_INTERVAL_MS else fetchOnce(host, expectedIdentity)
                 delay(delayMs)
             }
         }
     }
 
     private fun cancelRequests() {
+        retryArmed = false
         readingJob?.cancel()
         readingJob = null
         pollJob?.cancel()
@@ -155,6 +166,7 @@ class LiveDisplayPoller(
         val expected = activeIdentity ?: return
         val polling = pollJob ?: return
         if (_state.value.switching) return
+        retryArmed = false
         _state.value = _state.value.copy(switching = true)
         try {
             coordinator.stepDisplay(direction)?.let { mode ->
@@ -195,25 +207,57 @@ class LiveDisplayPoller(
         return verifyIdentity(host, expectedIdentity)
     }
 
+    // A poll can wake on the same tick as a dashboard change, before its collector runs.
+    private fun canPoll(host: String, identity: String): Boolean {
+        val state = dashboard?.state?.value ?: return true
+        return state.ownsDisplay(host, identity) && !state.displayBlocked() && !state.checkingConnection
+    }
+
+    private fun Throwable.isDroppedRead(): Boolean {
+        // Coroutine stack recovery can copy the exception across the IO dispatcher.
+        // Only unwrap that same-type copy. Connect and route errors subclass SocketException.
+        val error = cause?.takeIf { it.javaClass == javaClass && it.message == message } ?: this
+        return when (error.javaClass) {
+            EOFException::class.java -> error.cause == null
+            IOException::class.java -> error.cause is EOFException
+            SocketException::class.java -> error.cause !is IOException &&
+                error.message?.contains("connection reset", ignoreCase = true) == true
+            else -> false
+        }
+    }
+
     internal suspend fun fetchOnce(host: String, expectedIdentity: String): Long {
-        // A poll can wake on the same tick as the check, before its collector runs.
-        if (dashboard?.state?.value?.checkingConnection == true) return FRAME_INTERVAL_MS
+        val armed = retryArmed
+        retryArmed = false
+        if (!canPoll(host, expectedIdentity)) return FRAME_INTERVAL_MS
         val polling = pollJob
         val owner = dashboard?.dashboardSession(host, expectedIdentity)
         val headers = buildMap {
             etag?.let { put("If-None-Match", it) }
             if (owner != null) put("X-R", "1")
         }
-        val resp = runCatching {
+        val started = nowMs()
+        val result = runCatching {
             http.send(LocalHttpRequest("GET", "http://$host/api/display/frame", headers = headers, timeoutMs = 3_000))
-        }.getOrNull()
+        }
         coroutineContext.ensureActive()
-        if (pollJob !== polling) return 500L
+        if (pollJob !== polling || !canPoll(host, expectedIdentity)) return 500L
+        val resp = result.getOrNull()
         if (resp == null) {
             recordFailure()
+            // Advance just the next scheduled GET. A second loss follows normal
+            // backoff, and a stream alternating good and lost frames is rate limited.
+            val now = nowMs()
+            if (armed && polling != null && polling === coroutineContext[Job] && !_state.value.switching &&
+                result.exceptionOrNull()?.isDroppedRead() == true && now - started in 0 until EARLY_LOSS_MS &&
+                lastRetryMs?.let { now - it < RETRY_COOLDOWN_MS } != true) {
+                lastRetryMs = now
+                return RETRY_DELAY_MS
+            }
             return 1_500L
         }
-        val validStatus = resp.statusCode == 204 || resp.statusCode == 304 ||
+        val validStatus = (resp.statusCode == 204 && resp.body.isEmpty()) ||
+            (resp.statusCode == 304 && resp.body.isEmpty() && etag != null && _state.value.hasFrame) ||
             (resp.statusCode == 200 && resp.body.size == BYTE_COUNT)
         if (!validStatus) {
             readingJob?.cancel()
@@ -222,7 +266,7 @@ class LiveDisplayPoller(
         }
         val verified = verifyFrameIdentity(host, expectedIdentity, resp)
         coroutineContext.ensureActive()
-        if (pollJob !== polling) return 500L
+        if (pollJob !== polling || !canPoll(host, expectedIdentity)) return 500L
         if (!verified) {
             readingJob?.cancel()
             etag = null
@@ -248,11 +292,13 @@ class LiveDisplayPoller(
                 250L
             }
             304 -> {
+                retryArmed = armed
                 consecutiveFailures = 0
                 _state.value = _state.value.copy(modeName = nextMode, live = true)
                 FRAME_INTERVAL_MS
             }
             else -> {
+                retryArmed = !_state.value.switching
                 consecutiveFailures = 0
                 etag = resp.headers["etag"]
                 _state.value = _state.value.copy(
@@ -278,6 +324,9 @@ class LiveDisplayPoller(
 
     companion object {
         private const val FRAME_INTERVAL_MS = 350L
+        private const val EARLY_LOSS_MS = 250L
+        private const val RETRY_DELAY_MS = 50L
+        private const val RETRY_COOLDOWN_MS = 5_000L
         const val COLUMNS = 32
         const val ROWS = 8
         const val BYTE_COUNT = COLUMNS * ROWS * 3

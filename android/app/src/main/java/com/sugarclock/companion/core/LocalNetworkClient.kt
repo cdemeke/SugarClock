@@ -17,6 +17,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -67,20 +69,8 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                     conn.outputStream.use { it.write(payload) }
                 }
                 val code = conn.responseCode
-                val stream = if (code in 200..399) conn.inputStream else conn.errorStream
-                val data = if (stream != null) {
-                    stream.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(4096)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                        }
-                        out.toByteArray()
-                    }
-                } else {
-                    ByteArray(0)
+                val data = request.readResponseBody {
+                    if (code in 200..399) conn.inputStream else conn.errorStream
                 }
                 val respHeaders = LinkedHashMap<String, String>()
                 conn.headerFields?.forEach { (k, values) ->
@@ -93,6 +83,26 @@ class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
                 conn.disconnect()
             }
         }
+}
+
+internal inline fun LocalHttpRequest.readResponseBody(open: () -> InputStream?): ByteArray {
+    return try {
+        val stream = open() ?: return ByteArray(0)
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    } catch (error: IOException) {
+        // A truncated frame or HTTP error body is not a lost request.
+        if (method == "GET" && url.endsWith("/api/display/frame")) throw ClockError.Malformed
+        throw error
+    }
 }
 
 object LocalClockIdentity {
