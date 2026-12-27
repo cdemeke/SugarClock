@@ -706,8 +706,11 @@ void wifi_loop() {
     bool retry_due = state != WIFI_ST_CONNECTING &&
         (retry_now || (!wait_ahead && millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS));
 
-    // Router not on the air: look again soon, between the normal retries.
-    if (router_missing && !retry_due && !radio_needed && millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
+    // Router not on the air: look again soon, between the normal retries. Never
+    // once the setup portal is due, even if something else keeps it closed.
+    bool portal_due = millis() - first_failure_ms > WIFI_SETUP_AP_AFTER_MS;
+    if (router_missing && !retry_due && !radio_needed && !portal_due &&
+        millis() - attempt_start_ms > WIFI_LOOK_AGAIN_MS) {
         // Keep the retry time that the normal attempt's timeout would have set
         unsigned long wait_start_ms = state == WIFI_ST_CONNECTING && !attempt_is_extra
             ? attempt_start_ms + WIFI_CONNECT_TIMEOUT_MS : retry_wait_start_ms;

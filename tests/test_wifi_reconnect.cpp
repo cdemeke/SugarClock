@@ -37,7 +37,13 @@ void captive_portal_stop() {}
 void captive_portal_loop() {}
 void netcheck_configuration_changed() {}
 static bool ble_connected = false;
-bool ble_is_connected() { return ble_connected; }
+// Stands in for something that keeps a due setup portal closed, as #122's Wi-Fi
+// reset does. wifi_loop() asks about Bluetooth between opening it and looking.
+static bool portal_held = false;
+bool ble_is_connected() {
+    if (portal_held) portal_up = false;
+    return ble_connected;
+}
 static bool pairing_open = false;
 bool ble_pairing_open() { return pairing_open; }
 
@@ -85,6 +91,7 @@ int main(int argc, char** argv) {
         else if (name == "bluetooth") ble_connected = value;
         else if (name == "pairing") pairing_open = value;
         else if (name == "slow") WiFi.fail_ms = value;      // how long finding nothing takes
+        else if (name == "hold_portal") portal_held = value;
         else if (name == "give_up") WiFi.began = value ? give_up : nullptr;
         else if (name == "late_start") WiFi.late_result = true;
         else if (name == "late") WiFi.emit(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, WIFI_REASON_NO_AP_FOUND);

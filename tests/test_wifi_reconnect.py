@@ -269,6 +269,12 @@ class WifiReconnectTests(unittest.TestCase):
                                     "run:35000", "give_up:1", "run:15000", "give_up:0", "run:60000")
                 self.assertTimes(self.times(log, "attempt"), [0, 15000, 30000, 45000, 85000, 100000])
 
+    def test_looks_stop_when_the_portal_is_due_even_if_it_stays_closed(self):
+        # Otherwise looks could go on for good and keep #122's portal shut.
+        for clock in ([], ["clock:%d" % (WRAP - 120000 - 110000)]):
+            log = self.simulate(*clock, *BOOT_AND_FIRST_DROP, "hold_portal:1", "mark", "router:0", "drop", "run:300000")
+            self.assertTimes(self.times(log, "attempt"), sorted(NORMAL[:-1] + LOOKS))
+
     def test_phone_can_reconnect_after_its_bluetooth_link_drops(self):
         # Phones reconnect by themselves, so a look must not start the moment one
         # goes away, also when that happens again and again.
