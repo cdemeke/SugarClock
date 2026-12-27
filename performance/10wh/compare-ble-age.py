@@ -1,4 +1,4 @@
-"""Measure Bluetooth metadata freshness after suspension on #233 and later revisions."""
+"""Measure Bluetooth metadata freshness after suspension or during a save."""
 
 import shutil
 import subprocess
@@ -37,7 +37,7 @@ def ios(root):
     stub = replace(
         stub, marker, 'if op=="status.get" {reply["status"]=payload}\n        ' + marker
     )
-    driver = root / "BluetoothAge.swift"
+    driver = root / ("BluetoothOverlap.swift" if overlap else "BluetoothAge.swift")
     driver.write_text(stub + "\n" + (HERE / driver.name).read_text())
     binary = root / "measure"
     subprocess.run(
@@ -83,7 +83,25 @@ def android(root):
     )
     (tests / "resources").mkdir(exist_ok=True)
     shutil.copyfile(FIXTURE, tests / "resources" / FIXTURE.name)
-    driver = (HERE / "BluetoothAge.kt.in").read_text()
+    if overlap:
+        original = '"settings.get" -> reply["settings"] = mapOf("brightness" to 77)'
+        if '"settings.patch" ->' in stub:
+            original = stub[stub.index('"settings.patch" ->') : stub.index('"status.get" ->')].rstrip()
+        stub = replace(
+            stub,
+            original,
+            """"settings.patch" -> reply["saved"] = true
+            "settings.get" -> {
+                reply["saved"] = true
+                reply["settings"] = mapOf(
+                    "brightness" to if ("settings.patch" in operations) 66 else 77,
+                    "padding" to "x".repeat(1850)
+                )
+            }""",
+        )
+    driver = (
+        HERE / ("BluetoothOverlap.kt.in" if overlap else "BluetoothAge.kt.in")
+    ).read_text()
     if (
         "private val elapsedMs:"
         in (
@@ -118,6 +136,9 @@ def android(root):
             print("AGE", line.split("AGE ")[1].split("]]>")[0])
 
 
+overlap = sys.argv[1:2] == ["--overlap"]
+if overlap:
+    del sys.argv[1]
 if len(sys.argv) < 3 or sys.argv[1] not in ("ios", "android"):
     sys.exit(
         "Pass ios or android followed by one or more revisions or checkout directories"
