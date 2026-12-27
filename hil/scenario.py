@@ -53,7 +53,7 @@ def authorized(device, confirm, action):
         baseline.get("state") != "complete"
         or baseline.get("identity") != flash.binding(device)
         or baseline.get("scenario") != "baseline"
-        or baseline.get("firmware") != "0.3.10"
+        or not baseline.get("firmware")
         or baseline.get("count", 0) * baseline.get("interval_s", 0) < 86400 - 600
         or baseline["deadline"] - datetime.fromisoformat(baseline["start"]).timestamp()
         < 86400
@@ -258,16 +258,18 @@ def scenario(device, args):
         if (
             not isinstance(meta, dict)
             or pending.get("identity") != flash.binding(device)
-            or pending.get("firmware") != "0.3.10"
+            or not pending.get("firmware")
             or meta.get("run") != pending["run"]
             or meta.get("identity") != flash.binding(device)
-            or meta.get("firmware") != "0.3.10"
+            or meta.get("firmware") != pending["firmware"]
             or meta.get("state") not in ("running", "failed")
-            or meta.get("scenario") != "provider-outage"
+            or meta.get("scenario") not in ("provider-outage", "ai-dev-stress")
             or not isinstance(meta.get("assertions"), dict)
         ):
             raise BenchError("Invalid scenario binding")
-        observer, _ = preflight(device, restoring=True)
+        observer, _ = preflight(
+            device, restoring=True, expected_firmware=pending["firmware"]
+        )
         Transaction(observer, journal).restore()
         meta.update(state="interrupted", restoration="verified", end=stamp(time.time()))
         meta["assertions"]["configuration_restored"] = True

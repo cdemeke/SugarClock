@@ -13,6 +13,9 @@ from fleet.client import DEFAULT_BASE_URL, FleetClient, FleetClientError, load_t
 from . import HARDWARE, LOCAL, BenchError
 
 
+VALID_ROLES = ("ai-dev", "ai-stable")
+
+
 @dataclass(frozen=True)
 class Device:
     name: str
@@ -24,6 +27,7 @@ class Device:
     installation_id: str
     dev_test_confirmed: bool
     local_only: bool = False
+    role: str | None = None
 
     def __post_init__(self):
         try:
@@ -41,6 +45,7 @@ class Device:
             self.dev_test_confirmed is not True
             or type(self.local_only) is not bool
             or (self.local_only and not paired)
+            or (self.role is not None and self.role not in VALID_ROLES)
             or not re.fullmatch(r"clock-[a-z]+", self.name)
             or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", self.mac)
             or canonical_id != self.installation_id
@@ -54,6 +59,14 @@ class Device:
     def efuse_id(self):
         # ESP.getEfuseMac() prints a little-endian integer in X-Device-Id.
         return bytes.fromhex(self.mac.replace(":", ""))[::-1].hex().upper()
+
+    @property
+    def role_label(self):
+        if self.role == "ai-dev":
+            return "AI Dev"
+        if self.role == "ai-stable":
+            return "AI Stable"
+        return "local AI Dev Test" if self.local_only else "Dev Test"
 
 
 def check_ip(ip: str):
@@ -85,11 +98,22 @@ def devices(path: Path = LOCAL / "devices.json") -> dict[str, Device]:
         "ip",
         "fleet_id",
         "installation_id",
+        "role",
     ):
         values = [getattr(d, field) for d in clocks if getattr(d, field) is not None]
         if len(set(values)) != len(values):
             raise BenchError(f"Duplicate registry field {field}")
     return {d.name: d for d in clocks}
+
+
+def resolve_device(registry: dict[str, Device], selector: str) -> Device:
+    if selector in registry:
+        return registry[selector]
+    if selector in VALID_ROLES:
+        matches = [d for d in registry.values() if d.role == selector]
+        if len(matches) == 1:
+            return matches[0]
+    raise BenchError(f"Device or role '{selector}' not enrolled")
 
 
 def verify_fleet(device: Device):
@@ -102,11 +126,22 @@ def verify_fleet(device: Device):
         raise BenchError("Fleet device lookup failed. Check Fleet read access.") from None
     # Nicknames are mutable display metadata. An explicitly enrolled local
     # bench clock can be unnamed, but never inherit another device's name.
-    names = (
-        ("",)
-        if device.local_only
-        else ("Dev Test", "AI Dev Test", f"Dev Test {device.name[6:].upper()}")
-    )
+    if device.local_only:
+        names = ("",)
+    elif device.role == "ai-stable":
+        names = (
+            "AI Stable",
+            "AI Stable Test",
+            "Dev Test",
+            f"Dev Test {device.name[6:].upper()}",
+        )
+    else:
+        names = (
+            "Dev Test",
+            "AI Dev",
+            "AI Dev Test",
+            f"Dev Test {device.name[6:].upper()}",
+        )
     if (
         not isinstance(row, dict)
         or row.get("id") != device.fleet_id

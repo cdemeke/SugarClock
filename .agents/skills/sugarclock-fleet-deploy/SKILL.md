@@ -64,14 +64,65 @@ out of Chrome to work around authentication.
 5. Synchronize/import the immutable release in Fleet Manager. Review errors for
    the intended release rather than assuming an unrelated import error invalidates it.
 
+## 5-step release & testing pipeline
+
+Every SugarClock firmware release follows this 5-step flow on the Mac bench
+(see [docs/release-pipeline.md](../../docs/release-pipeline.md)):
+
+1. **Automatic build and software checks:** Run local/CI firmware builds and
+   software tests, publish the signed preview candidate via
+   `.github/workflows/preview-release.yml`, verify `ota-manifest.json` and
+   firmware SHA-256, and sync into Fleet.
+2. **AI Dev fast stress test (~15 min):** Install the candidate on **AI Dev**
+   (`clock-a`, role `ai-dev`, from your private local bench registry) — either
+   directly over USB via `hil flash --device ai-dev --firmware <bin> --expect-version <ver> --write --confirm-mac <mac> --backup-first --auto-restore-on-failure`
+   (fast everyday path; preserves NVS/Wi-Fi/credentials) or via Fleet candidate
+   deployment (`fleet_deploy_candidate`). Then run
+   `hil stress --device ai-dev --expect-version <ver> --approve-installation <uuid> --auto-restore-on-failure --confirm-mac <mac>`.
+   This verifies updates/Fleet health, display checks, blood sugar outages &
+   autonomous recovery, weather, alarms, and Bluetooth — and automatically
+   restores AI Dev from its verified USB backup if anything breaks.
+3. **AI Stable overnight real-life test (12–24 hrs):** Only after AI Dev passes,
+   install the same candidate on **AI Stable** (`clock-b`, role `ai-stable`,
+   from your private local bench registry) — preferring Fleet Wi-Fi candidate
+   deployment when allowlisted so the customer OTA path is also exercised
+   (or `hil flash --device ai-stable ...` over USB when iterating locally).
+   Take a fresh backup and run
+   `hil soak start --device ai-stable --duration 12h --after-dev-run <dev_run_id> --release v<ver>`
+   (12 to 24 hours on real Wi-Fi and live readings — **never** run synthetic
+   fake data or stress tests on AI Stable).
+4. **One pass/fail scorecard for owner approval:** Generate the single
+   plain-English scorecard via `hil scorecard --release v<ver>` and present it
+   to Chris. Wait for explicit approval before promoting to stable or touching
+   any customer clock.
+5. **Gradual customer rollout with smart guardrails:** Promote the exact tested
+   candidate bytes via `release.yml`, sync releases, and roll out across:
+   - **10% Canary:** soak 2 days
+   - **50% Expanded:** soak 2 days
+   - **100% Full Rollout:** monitor 3 days
+
+   Fleet enforces smart pause and auto-retry rules automatically on stable waves:
+   - **Keep rolling** for offline/unplugged clocks, auto-updates turned off,
+     daytime maintenance windows, or pre-download Wi-Fi hiccups.
+   - **Auto-retry once and note it** (without pausing the wave) if a single
+     isolated clock loses power or Wi-Fi mid-install or hits a one-off install
+     snag.
+   - **Auto-pause and alert immediately** if even **1** clock crashes on startup
+     and reverts (`rolled_back`), if **2+** clocks fail to install (or >5% of
+     the wave), or if **3+** clocks go silent right after starting install
+     (>30 min without check-in, or >10% of the wave).
+
 ## Target and validate a physical clock
 
-Match the selected clock using its permanent installation UUID, nickname,
-hardware, current firmware, and local/USB identity when relevant. Do not infer
-that every connected clock is the dev device. Historical dev identity from this
-thread is **USB test clock**, installation
-`7d57f5b0-fbb3-4b10-9394-27373a233487`, Fleet id 9; verify it still matches.
-IP addresses and USB paths are transient and must be rediscovered.
+Match the selected clock using its permanent installation UUID, role
+(`ai-dev` vs `ai-stable`), hardware, current firmware, and local/USB identity
+(`hil inventory`). Do not infer that every connected clock is the dev device.
+Keep concrete Fleet IDs, installation UUIDs, MAC addresses, and LAN IPs in the
+private local bench registry (`$HIL_HOME/devices.json`), never in tracked repo
+files. IP addresses and USB paths are transient and must be rediscovered via
+`hil inventory`. Both test clocks must be checked off on the Fleet API token's
+test-clock allowlist (`/admin/tokens`) before Fleet will allow over-the-air
+candidate deployments to them.
 
 Create a candidate deployment for the selected installation only. Read back the
 assignment. Prefer normal Fleet delivery. A user-requested immediate manual

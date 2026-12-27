@@ -77,6 +77,11 @@ def build_stage_summary(
     deferred = int(outcomes.get("deferred") or 0)
     failed = int(outcomes.get("failed") or 0)
     rolled_back = int(outcomes.get("rolled_back") or 0)
+    auto_retried = int(outcomes.get("auto_retried") or 0)
+    silent_after_start = int(outcomes.get("silent_after_start") or 0)
+    pause_reason = rollout.get("pause_reason")
+    auto_paused_at = rollout.get("auto_paused_at")
+    auto_pause_alert = bool(rollout.get("auto_pause_alert") or (paused and auto_paused_at))
     in_progress = pending + installing
     current = (
         int(datetime.datetime.now(datetime.timezone.utc).timestamp())
@@ -187,15 +192,35 @@ def build_stage_summary(
 
         if paused:
             gate = "paused"
-            next_action = (
-                f"Rollout #{rollout_id} (v{version}) is paused at {percentage}% ({target_count} clocks). "
-                "Investigate any issues before resuming or expanding."
-            )
-        elif failed > 0 or rolled_back > 0:
+            if auto_pause_alert:
+                reason_text = {
+                    "boot_rollback_detected": "a clock crashed on startup and reverted to the previous version",
+                    "install_failure_threshold_exceeded": "2+ clocks (or >5% of the wave) failed to install",
+                    "silent_after_start_threshold_exceeded": "3+ clocks (or >10% of the wave) went silent after starting the update",
+                }.get(pause_reason or "", pause_reason or "a safety threshold was reached")
+                next_action = (
+                    f"ALERT: Rollout #{rollout_id} (v{version}) was automatically paused at {percentage}% "
+                    f"({target_count} clocks) because {reason_text}. "
+                    "Inspect affected clocks via fleet_list_rollouts(include_targets=true) before taking action."
+                )
+            else:
+                next_action = (
+                    f"Rollout #{rollout_id} (v{version}) is paused at {percentage}% ({target_count} clocks). "
+                    "Investigate any issues before resuming or expanding."
+                )
+        elif failed > 0 or rolled_back > 0 or silent_after_start >= 3 or (
+            silent_after_start >= 2 and target_count > 0 and (silent_after_start / target_count) > 0.10
+        ):
             gate = "blocked_by_failure"
+            silent_note = (
+                f" and {silent_after_start} silent after install start"
+                if silent_after_start > 0
+                else ""
+            )
             next_action = (
-                f"Hold at {percentage}% ({target_count} clocks) — {failed} failed and {rolled_back} rolled back. "
-                "Inspect per-clock errors via fleet_list_rollouts(include_targets=true) before expanding or retrying."
+                f"Hold at {percentage}% ({target_count} clocks) — {failed} failed, {rolled_back} rolled back"
+                f"{silent_note}. Inspect per-clock errors via fleet_list_rollouts(include_targets=true) "
+                "before expanding or retrying."
             )
         elif percentage >= 100:
             if target_count > 0 and boot_validated == 0:
@@ -313,8 +338,17 @@ def build_stage_summary(
         "boot_validated": boot_validated,
         "failed": failed,
         "rolled_back": rolled_back,
+        "auto_retried": auto_retried,
+        "silent_after_start": silent_after_start,
+        "pause_reason": pause_reason,
+        "auto_paused_at": auto_paused_at,
+        "alert_required": auto_pause_alert or gate == "blocked_by_failure",
         "gate": gate,
-        "gate_label": gate_label_map[gate],
+        "gate_label": (
+            f"🚨 Auto-Paused on {gate_stage_name}"
+            if auto_pause_alert
+            else gate_label_map[gate]
+        ),
         "recommended_wait_days": recommended_wait_days,
         "days_remaining": days_remaining,
         "soak_complete": soak_complete,
@@ -568,10 +602,18 @@ def _handle_update_rollout(client: FleetClient, args: dict[str, Any]) -> dict[st
             outcomes = existing.get("outcomes") or {}
             failed = int(outcomes.get("failed") or 0)
             rolled_back = int(outcomes.get("rolled_back") or 0)
-            if failed > 0 or rolled_back > 0:
+            silent_after_start = int(outcomes.get("silent_after_start") or 0)
+            target_count = int(existing.get("target_count") or 0)
+            silent_tripped = silent_after_start >= 3 or (
+                silent_after_start >= 2
+                and target_count > 0
+                and (silent_after_start / target_count) > 0.10
+            )
+            if failed > 0 or rolled_back > 0 or silent_tripped or existing.get("auto_pause_alert"):
                 raise FleetClientError(
-                    f"Gradual rollout guardrail: rollout #{rollout_id} currently has {failed} failed and "
-                    f"{rolled_back} rolled-back clock(s). Inspect targets via fleet_list_rollouts(include_targets=true) "
+                    f"Gradual rollout guardrail: rollout #{rollout_id} currently has {failed} failed, "
+                    f"{rolled_back} rolled-back, and {silent_after_start} silent-after-start clock(s). "
+                    "Inspect targets via fleet_list_rollouts(include_targets=true) "
                     "first, or pass allow_expand_with_failures=true only with explicit user approval.",
                     code="expansion_blocked_by_failures",
                 )

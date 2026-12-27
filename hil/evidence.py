@@ -75,7 +75,7 @@ def summarize(meta, rows):
     assertions["no_observed_reset"] = (
         not resets if any(r.get("uptime_s") is not None for r in rows) else None
     )
-    if meta["scenario"] == "baseline":
+    if meta["scenario"] in ("baseline", "ai-stable-soak"):
         for key in (
             "display",
             "lan",
