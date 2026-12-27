@@ -787,11 +787,19 @@ private struct EstablishedRoute:@unchecked Sendable {
         libraryWait?.task.cancel();libraryWait=nil
         libraryCheck?.cancel();libraryCheck=nil
         var due=ContinuousClock.now
+        var interruptedPolls=0
         while !Task.isCancelled {
             if foreground {
                 let early=ContinuousClock.now<due
                 if early {lastLibraryWake = .now}
-                let check=Task {await refreshAvailability(savedOnly:early)}
+                let check=Task { [interruptedPolls] in
+                    // Retry once immediately. If that was interrupted too,
+                    // wait for a stable foreground before sending more GETs.
+                    if interruptedPolls>=2 {
+                        do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+                    }
+                    await refreshAvailability(savedOnly:early)
+                }
                 libraryCheck=check
                 // Bound an extra read by the original deadline, even on a miss.
                 let deadline=due
@@ -805,7 +813,13 @@ private struct EstablishedRoute:@unchecked Sendable {
                 timeout?.cancel()
                 guard libraryCheck==check else {return}
                 libraryCheck=nil
-                if !early {due = .now + interval}
+                if !early {
+                    // Resume may have run while the cancelled poll was draining.
+                    // Keep it due in either order until a regular check finishes.
+                    if check.isCancelled {interruptedPolls+=1;continue}
+                    interruptedPolls=0
+                    due = .now + interval
+                }
             }
             guard !Task.isCancelled else {return}
             // Keep the original due time if the timer expires in background.
