@@ -1,5 +1,5 @@
 // With fleet/requirements.txt installed, run:
-// npm install --prefix tests/browser --no-save jsdom@26.1.0
+// npm ci --prefix tests/browser
 // node --test tests/browser/fleet-devices.cjs
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
