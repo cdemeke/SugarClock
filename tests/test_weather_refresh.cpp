@@ -141,7 +141,13 @@ bool asked(const char* text) {return lastURL.find(text)!=std::string::npos;}
 float cityCelsius(const char* city) {return !strcmp(city,"Paris,FR") ? 5:!strcmp(city,"Oslo,NO") ? -10:20;}
 constexpr int HTTP_CODE_OK=200;
 struct String {std::string text;const char* c_str() const {return text.c_str();}size_t length() const {return text.size();}};
-struct WiFiClientSecure {void setInsecure() {}void setTimeout(int) {}void setHandshakeTimeout(int) {}};
+unsigned handshakeSeconds=0; // The limit the last request used.
+struct WiFiClientSecure {
+    WiFiClientSecure() {handshakeSeconds=120;} // The library's default.
+    void setInsecure() {}
+    void setTimeout(int) {}
+    void setHandshakeTimeout(int seconds) {handshakeSeconds=seconds;}
+};
 struct HTTPClient {
     bool begin(WiFiClientSecure&,const char* url) {lastURL=url;return true;}
     void setTimeout(int) {}
@@ -441,6 +447,17 @@ void test_glucose_goes_first() {
         assert(until("Paris,FR",60)>=0);run(60);
         assert(glucose::latest<=50);
     }
+    // A weather server that connects, then says nothing, holds the network until
+    // the handshake limit. That must end before the next glucose request is due.
+    unsigned long latest=0;
+    for(int source:{0,1}) for(int second=0;second<(source ? 330:60);second+=3) {
+        begin(60,source);run(second);
+        weatherOK=false;weatherReply=handshakeSeconds*1000;glucose::latest=0;
+        city("Paris,FR");run(source ? 700:240);
+        assert(weatherRequests==1);latest=max(latest,glucose::latest);
+    }
+    printf("Silent weather server: glucose at most %.2f s late\n",latest/1000.0);
+    assert(latest<=50);
     // One save that also changes the glucose source: glucose is fetched first.
     begin(180);AppConfig next=active;strcpy(next.weather_city,"Paris,FR");next.data_source=0;
     const unsigned before=glucose::requests;settings_apply(next);
