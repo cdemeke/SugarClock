@@ -15,22 +15,40 @@ const ota = {current_version:'1.2.3', state:'idle', auto_update_hour:4};
 const response = body => ({ok:true, json:async () => body});
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function page() {
+function page(hidden = false) {
+    let now = 0;
     const nodes = {}, requests = [], timers = new Map();
     const node = id => nodes[id] ??= {style:{}, appendChild(){}, addEventListener(){}};
     const document = {
-        hidden:false, getElementById:node, querySelector:node, createElement:() => ({}),
+        hidden, getElementById:node, querySelector:node, createElement:() => ({}),
         documentElement:{getAttribute(){}}, addEventListener(name, fn){this[name] = fn;},
     };
     function fetch(path, options = {}) {
-        return new Promise((resolve, reject) => requests.push({path, method:options.method || 'GET', resolve, reject}));
+        return new Promise((resolve, reject) => requests.push({path, method:options.method || 'GET', signal:options.signal, resolve, reject}));
     }
-    vm.runInNewContext(script, {document, I18n, fetch, AbortController, performance,
-        setTimeout(fn, ms){timers.set(fn, ms); return fn;}, clearTimeout(fn){timers.delete(fn);}});
-    assert.deepEqual(requests.map(r => [r.method, r.path]), [
+    vm.runInNewContext(script, {document, I18n, fetch, AbortController, performance:{now:()=>now},
+        setTimeout(fn, ms){timers.set(fn, now+ms); return fn;}, clearTimeout(fn){timers.delete(fn);}});
+    assert.deepEqual(requests.map(r => [r.method, r.path]), hidden ? [] : [
         ['GET','/api/status'], ['GET','/api/debug'], ['GET','/api/ota/status'],
     ]);
-    return {requests, node, document, timers, value:id => node(id).textContent};
+    async function advance(ms) {
+        const end = now + ms;
+        await settle();
+        while (timers.size) {
+            const [fn, due] = [...timers].sort((a,b)=>a[1]-b[1])[0];
+            if (due > end) break;
+            timers.delete(fn);
+            now = due;
+            fn();
+            await settle();
+        }
+        now = end;
+    }
+    function hide(value) {
+        document.hidden = value;
+        document.visibilitychange();
+    }
+    return {requests, node, document, timers, advance, hide, value:id => node(id).textContent};
 }
 
 test('status renders before debug headers, and late diagnostics fill in every value', async () => {
@@ -84,19 +102,134 @@ test('a failed read leaves its fields untouched without suppressing the other gr
     for (const failed of [0, 1]) {
         for (const fail of [
             r => r.reject(Error('offline')),
+            r => r.reject(new DOMException('aborted', 'AbortError')),
+            r => r.resolve({ok:true, json:async () => {throw new TypeError('truncated');}}),
             r => r.resolve({...response({...status, ...debug}), ok:false}),
             r => r.resolve({ok:true, json:async () => JSON.parse('{')}),
             r => r.resolve(response(null)),
             r => r.resolve(response([])),
         ]) {
-            const {requests, value} = page();
+            const {requests, value, advance} = page();
             fail(requests[failed]);
             await settle();
             requests[1 - failed].resolve(response(failed === 0 ? debug : status));
-            await settle();
+            await advance(1000);
             assert.equal(value('installation-id'), failed === 0 ? undefined : status.installation_id);
             assert.equal(value('mac'), failed === 1 ? undefined : debug.mac);
             assert.equal(requests.length, 3);
         }
+    }
+});
+
+test('only the dropped GET retries after 250 ms while the healthy group renders', async () => {
+    for (const missed of [0, 1]) {
+        const {requests, value, advance} = page();
+        await advance(50);
+        requests[missed].reject(new TypeError('offline'));
+        requests[1-missed].resolve(response(missed ? status : debug));
+        requests[2].resolve(response({...ota, current_version:'2.0'}));
+        await advance(249);
+        assert.equal(requests.length, 3);
+        assert.equal(value('installation-id'), missed ? status.installation_id : undefined);
+        assert.equal(value('mac'), missed ? undefined : debug.mac);
+        await advance(1);
+        assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [['GET', requests[missed].path]]);
+        await advance(50);
+        requests[3].resolve(response(missed ? debug : status));
+        await settle();
+        assert.equal(value('installation-id'), status.installation_id);
+        assert.equal(value('mac'), debug.mac);
+        assert.equal(value('fw-version'), 'v2.0');
+    }
+});
+
+test('two fast failures get one retry each even if the clock stays offline', async () => {
+    const {requests, value, advance} = page();
+    await advance(499);
+    requests[0].reject(new TypeError());
+    requests[1].reject(new TypeError());
+    await advance(250);
+    assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [['GET','/api/status'], ['GET','/api/debug']]);
+    requests[3].reject(new TypeError());
+    requests[4].reject(new TypeError());
+    await advance(60000);
+    assert.equal(requests.filter(r=>r.path!=='/api/ota/status').length, 4);
+    assert.equal(value('installation-id'), undefined);
+    assert.equal(value('mac'), undefined);
+});
+
+test('a rejection at 500 ms does not retry or suppress the other recovery', async () => {
+    const {requests, value, advance} = page();
+    requests[0].reject(new TypeError());
+    await advance(500);
+    requests[1].reject(new TypeError());
+    requests[3].resolve(response({wifi_ip:status.wifi_ip}));
+    await advance(1000);
+    assert.equal(requests.length, 4);
+    assert.equal(value('ip'), status.wifi_ip);
+    assert.equal(value('installation-id'), 'Unavailable');
+    assert.equal(value('mac'), undefined);
+});
+
+test('recovered legacy responses still use the missing field fallbacks', async () => {
+    const {requests, value, advance} = page();
+    requests[0].reject(new TypeError());
+    requests[1].reject(new TypeError());
+    requests[2].resolve(response(ota));
+    await advance(250);
+    requests[3].resolve(response({wifi_ip:status.wifi_ip}));
+    requests[4].resolve(response({mac:debug.mac}));
+    await advance(1000);
+    assert.equal(value('ip'), status.wifi_ip);
+    assert.equal(value('installation-id'), 'Unavailable');
+    assert.equal(value('fw-version'), 'v1.2.3');
+    assert.equal(value('mac'), debug.mac);
+    assert.equal(value('bat-v'), '--');
+    assert.equal(value('bat-pct'), '--');
+    assert.equal(requests.length, 5);
+});
+
+test('an initially hidden page reads details only on its first visible opening', async () => {
+    const {requests, hide, advance} = page(true);
+    await advance(60000);
+    assert.equal(requests.length, 0);
+    hide(false);
+    hide(true);
+    hide(false);
+    assert.deepEqual(requests.filter(r=>r.path!=='/api/ota/status').map(r=>r.path), ['/api/status','/api/debug']);
+});
+
+test('hiding before rejection or during the delay retires the retry even after return', async () => {
+    for (const before of [true, false]) {
+        const {requests, hide, advance} = page();
+        if (!before) requests[1].reject(new TypeError());
+        await advance(20);
+        hide(true);
+        hide(false);
+        if (before) requests[1].reject(new TypeError());
+        await advance(1000);
+        assert.equal(requests.filter(r=>r.path==='/api/debug').length, 1);
+    }
+});
+
+test('late retry bodies cannot render after hiding or timing out', async () => {
+    for (const hidden of [true, false]) {
+        const {requests, hide, advance, value} = page();
+        requests[1].reject(new TypeError());
+        await advance(250);
+        let finish;
+        requests[3].resolve(response(new Promise(resolve=>{finish=resolve;})));
+        await settle();
+        if (hidden) {
+            hide(true);
+            hide(false);
+        } else {
+            await advance(10000);
+        }
+        assert.equal(requests[3].signal.aborted, true);
+        finish(debug);
+        await settle();
+        assert.equal(value('mac'), undefined);
+        assert.equal(requests.filter(r=>r.path==='/api/debug').length, 2);
     }
 });

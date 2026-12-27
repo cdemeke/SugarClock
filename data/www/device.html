@@ -136,13 +136,18 @@
         const hourSelect=document.getElementById('ota-hour');
         for(let h=0;h<24;h++){const o=document.createElement('option');o.value=h;I18n.text(o, (h===0?'12':h>12?h-12:h)+(h<12?' AM':' PM'));hourSelect.appendChild(o);}
 
-        let otaTimer=null;
+        let otaTimer=null,otaVersionKnown=false;
         async function loadOta(){
             clearTimeout(otaTimer);
+            if(document.hidden)return;
             let nextMs=15000;
             try{
                 const r=await fetch('/api/ota/status'),o=await r.json();
-                I18n.text(document.getElementById('fw-version'), 'v'+o.current_version, false);
+                // A late details read must not replace a version already reported by OTA.
+                if(r.ok && o.current_version){
+                    otaVersionKnown=true;
+                    I18n.text(document.getElementById('fw-version'), 'v'+o.current_version, false);
+                }
                 I18n.text(document.getElementById('ota-current'), 'v'+o.current_version, false);
                 I18n.text(document.getElementById('ota-available'), o.available_version ? 'v'+o.available_version : 'None');
                 I18n.text(document.getElementById('ota-state'), otaLabel(o.state));
@@ -166,16 +171,38 @@
             catch(e){showToast(otaLabel(e.message),'error');loadOta();}
         }
 
+        let detailsStarted=false;
+        const detailRetries=new Set();
         async function load(){
+            if(document.hidden || detailsStarted)return;
+            detailsStarted=true;
             async function read(path,render){
+                const retry=new AbortController();
+                detailRetries.add(retry);
+                const started=performance.now();
+                let timeout;
                 try{
-                    const response=await fetch(path);
+                    let response;
+                    try{
+                        response=await fetch(path);
+                    }catch(e){
+                        // Only a fast transport failure before headers gets one more GET.
+                        if(e?.name!=='TypeError' || performance.now()-started>=500 || document.hidden || retry.signal.aborted)return;
+                        await new Promise(resolve=>setTimeout(resolve,250));
+                        if(document.hidden || retry.signal.aborted)return;
+                        timeout=setTimeout(()=>retry.abort(),10000);
+                        response=await fetch(path,{signal:retry.signal,cache:'no-store'});
+                    }
                     if(!response.ok)return;
                     const data=await response.json();
+                    if(timeout!==undefined && (document.hidden || retry.signal.aborted))return;
                     if(!data || typeof data!=='object' || Array.isArray(data))return;
                     render(data);
                 }catch(e){
                     // Keep this group's placeholders if the clock drops the request or sends invalid JSON.
+                }finally{
+                    clearTimeout(timeout);
+                    detailRetries.delete(retry);
                 }
             }
 
@@ -183,7 +210,7 @@
                 read('/api/status',s=>{
                     I18n.text(document.getElementById('ip'), s.wifi_ip || '--', false);
                     I18n.text(document.getElementById('installation-id'), s.installation_id || 'Unavailable');
-                    if(s.firmware_version)I18n.text(document.getElementById('fw-version'), 'v'+s.firmware_version, false);
+                    if(s.firmware_version && !otaVersionKnown)I18n.text(document.getElementById('fw-version'), 'v'+s.firmware_version, false);
                 }),
                 read('/api/debug',d=>{
                     I18n.text(document.getElementById('mac'), d.mac || '--', false);
@@ -207,7 +234,14 @@
         document.getElementById('reset-btn').addEventListener('click',async()=>{if(!confirm(I18n.t('Factory reset? All settings erased.')))return;try{await fetch('/api/factory-reset',{method:'POST'});showToast('Resetting...');}catch(e){showToast('Failed','error');}});
         load();
         loadOta();
-        document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadOta();});
+        document.addEventListener('visibilitychange',()=>{
+            if(document.hidden){
+                detailRetries.forEach(retry=>retry.abort());
+            }else{
+                load();
+                loadOta();
+            }
+        });
 
         function toggleTheme(){
             const d=document.documentElement;
