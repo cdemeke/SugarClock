@@ -68,7 +68,7 @@ def main():
             sub.add_argument("--confirm-mac")
     sub = commands.add_parser("monitor")
     sub.add_argument("action", nargs="?", choices=("status", "stop"))
-    sub.add_argument("--device", default="clock-a")
+    sub.add_argument("--device", default=None)
     sub.add_argument("--duration", type=duration, default="24h")
     sub.add_argument("--interval", type=duration, default="30s")
     sub.add_argument("--supervise", action="store_true")
@@ -232,10 +232,13 @@ def main():
         from .release_gate import scorecard_command
 
         return scorecard_command(args)
-    if args.command == "monitor" and args.action:
-        control(args.action)
-        return 0
     registry = devices()
+    if args.command == "monitor" and args.action:
+        target_name = None
+        if args.device is not None:
+            target_name = resolve_device(registry, args.device).name
+        control(args.action, device_name=target_name)
+        return 0
     if args.command == "inventory":
         return inventory(registry)
     if args.command == "soak" and args.soak_action in ("status", "stop"):
@@ -243,7 +246,7 @@ def main():
 
         target = resolve_device(registry, args.device) if args.device else None
         return soak_command(target, args)
-    device = resolve_device(registry, args.device)
+    device = resolve_device(registry, args.device or "clock-a")
     with (LOCAL / f"{device.name}.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

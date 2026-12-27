@@ -40,7 +40,7 @@ def _cleanup(action, *, completed, writing):
         print("Warning: USB cleanup failed. Check the clock's boot state.", file=sys.stderr)
 
 
-def with_loader(device, operation, *, writing=False):
+def with_loader(device, operation, *, writing=False, validate=None):
     # An interrupted write remains a hazard throughout the fallback attempt,
     # even when that attempt stops before reaching the write operation.
     partial = False
@@ -79,6 +79,10 @@ def with_loader(device, operation, *, writing=False):
                     esp.flash_set_parameters(FLASH_SIZE)
                     # Never let esptool reconnect and write by path without rechecking MAC.
                     esp.WRITE_FLASH_ATTEMPTS = 1
+                    # Run any read-only pre-write validation before marking write active,
+                    # so a rejected layout cleanly hard-resets the untouched clock.
+                    if validate is not None:
+                        validate(esp)
                     partial = writing
                     result = operation(esp)
                     partial = False
@@ -265,19 +269,9 @@ def app_slot_from_backup(backup_image: bytes, slot_name: str) -> tuple[int, int]
     return offset, size
 
 
-def validate_app_binary(
-    firmware_path: Path, max_size: int, *, expected_sha256: str | None = None
-) -> bytes:
-    try:
-        data = firmware_path.read_bytes()
-    except OSError:
-        raise BenchError(f"Cannot read firmware binary: {firmware_path}") from None
+def _parse_esp32_app_length(data: bytes, max_size: int) -> int:
     if len(data) < 0x120 or data[0] != 0xE9:
         raise BenchError("Not a valid ESP32 application binary (missing 0xE9 header)")
-    if len(data) > max_size:
-        raise BenchError(
-            f"Firmware binary ({len(data)} bytes) exceeds app slot capacity ({max_size} bytes)"
-        )
     segment_count = data[1]
     hash_appended = data[23]
     if not 1 <= segment_count <= 16 or hash_appended not in (0, 1):
@@ -290,33 +284,55 @@ def validate_app_binary(
         )
     pos = 24
     checksum = 0xEF
-    payload_limit = len(data) - (32 if hash_appended else 0)
+    limit = min(len(data), max_size)
     for _ in range(segment_count):
-        if pos + 8 > payload_limit:
+        if pos + 8 > limit:
             raise BenchError("Truncated ESP32 application segment header")
         _, seg_len = struct.unpack_from("<II", data, pos)
         pos += 8
-        if seg_len == 0 or pos + seg_len > payload_limit:
+        if seg_len == 0 or pos + seg_len > limit:
             raise BenchError("Invalid or truncated ESP32 application segment")
         for b in data[pos : pos + seg_len]:
             checksum ^= b
         pos += seg_len
     padded_end = ((pos + 16) // 16) * 16
-    if padded_end > payload_limit or data[padded_end - 1] != checksum:
+    total_end = padded_end + (32 if hash_appended else 0)
+    if total_end > limit or data[padded_end - 1] != checksum:
         raise BenchError("ESP32 application image checksum mismatch")
     if hash_appended:
-        if len(data) != padded_end + 32:
-            raise BenchError("Unexpected trailing bytes after ESP32 application SHA-256")
-        if hashlib.sha256(data[:padded_end]).digest() != data[padded_end:]:
+        if hashlib.sha256(data[:padded_end]).digest() != data[padded_end:total_end]:
             raise BenchError("ESP32 application embedded SHA-256 verification failed")
-    elif len(data) != padded_end:
-        raise BenchError("Unexpected trailing bytes after ESP32 application checksum")
+    return total_end
+
+
+def validate_app_binary(
+    firmware_path: Path, max_size: int, *, expected_sha256: str | None = None
+) -> bytes:
+    try:
+        data = firmware_path.read_bytes()
+    except OSError:
+        raise BenchError(f"Cannot read firmware binary: {firmware_path}") from None
+    if len(data) > max_size:
+        raise BenchError(
+            f"Firmware binary ({len(data)} bytes) exceeds app slot capacity ({max_size} bytes)"
+        )
+    total_end = _parse_esp32_app_length(data, max_size)
+    if len(data) != total_end:
+        raise BenchError("Unexpected trailing bytes in ESP32 application image")
     actual_sha = digest(data)
     if expected_sha256 and actual_sha.lower() != expected_sha256.strip().lower():
         raise BenchError(
             f"Firmware SHA-256 mismatch (got {actual_sha}, expected {expected_sha256})"
         )
     return data
+
+
+def app_sha256_from_backup(backup_image: bytes, slot_name: str) -> str:
+    """Independently compute the exact SHA-256 of the installed ESP32 app image in a verified backup."""
+    offset, slot_size = app_slot_from_backup(backup_image, slot_name)
+    slot_data = backup_image[offset : offset + slot_size]
+    total_end = _parse_esp32_app_length(slot_data, slot_size)
+    return digest(slot_data[:total_end])
 
 
 def flash_app(
@@ -360,15 +376,19 @@ def flash_app(
 
     expected_table_bytes = backup_image[PART_TABLE_OFFSET : PART_TABLE_OFFSET + PART_TABLE_SIZE]
 
-    def _verify_and_write(esp):
+    def _validate_live_table(esp):
         live_table = esp.read_flash(PART_TABLE_OFFSET, PART_TABLE_SIZE)
         if live_table != expected_table_bytes:
             raise BenchError(
                 "Live partition table does not match verified backup; refusing to write"
             )
-        write_region(esp, offset, app_bytes, name=firmware_path.name)
 
-    with_loader(device, _verify_and_write, writing=True)
+    with_loader(
+        device,
+        lambda esp: write_region(esp, offset, app_bytes, name=firmware_path.name),
+        writing=True,
+        validate=_validate_live_table,
+    )
     print(
         f"App image verified on {slot_name} (0x{offset:x}). Waiting for {device.name} to reboot and reconnect…"
     )

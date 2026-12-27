@@ -195,8 +195,10 @@ class StressLab(Lab):
         self.clock = StressFakeClock(firmware=firmware)
 
     def visual(self):
+        if self.clock.restarted:
+            return Mock(capture=lambda: Frame(pixels(112), '"frame-bbbbbbbb-1"'))
         if self.clock.state == "WEATHER":
-            return Mock(capture=lambda: Frame('"frame-aaaaaaaa-9"', pixels(111)))
+            return Mock(capture=lambda: Frame(pixels(111), '"frame-aaaaaaaa-9"'))
         return super().visual()
 
 
@@ -287,6 +289,9 @@ class PipelineTests(unittest.TestCase):
                     "fleet": "online",
                     "events": [],
                 }
+                if i % 4 == 0:
+                    row["source"] = source
+                    row["glucose_enabled"] = True
                 f.write(json.dumps(row) + "\n")
 
     def test_role_registry_and_isolation_guards(self):
@@ -411,13 +416,56 @@ class PipelineTests(unittest.TestCase):
         )
         self.assertEqual(invalid_card["verdict"], "FAIL")
 
-        # S24: Mismatched candidate SHA-256 MUST FAIL!
+        # S24: Mismatched or missing candidate SHA-256 MUST FAIL!
         mismatch_run = "20261226T183500Z-bbbb2227"
         self._write_stable_soak(mismatch_run, candidate_sha256="b" * 64)
         mismatch_card = release_gate.build_scorecard(
             version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=mismatch_run
         )
         self.assertEqual(mismatch_card["verdict"], "FAIL")
+
+        missing_hash_run = "20261226T183600Z-bbbb2228"
+        self._write_stable_soak(missing_hash_run, candidate_sha256=None)
+        missing_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=missing_hash_run
+        )
+        self.assertEqual(missing_card["verdict"], "FAIL")
+
+        # N2: min_heap=0 must NOT fall back to free_heap=64000!
+        zero_heap_run = "20261226T183700Z-bbbb2229"
+        self._write_stable_soak(zero_heap_run, candidate_sha256=cand_sha)
+        zpath = self.root / "runs" / zero_heap_run / "samples.jsonl"
+        zrows = [json.loads(line) for line in zpath.read_text().splitlines()]
+        zrows[5]["min_heap"] = 0
+        zpath.write_text("\n".join(json.dumps(r) for r in zrows) + "\n")
+        zero_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=zero_heap_run
+        )
+        self.assertEqual(zero_card["verdict"], "FAIL")
+
+        # S1: Switching to demo mode mid-soak MUST FAIL scorecard!
+        mid_demo_run = "20261226T183800Z-bbbb2230"
+        self._write_stable_soak(mid_demo_run, candidate_sha256=cand_sha)
+        mpath = self.root / "runs" / mid_demo_run / "samples.jsonl"
+        mrows = [json.loads(line) for line in mpath.read_text().splitlines()]
+        mrows[8]["source"] = 2
+        mpath.write_text("\n".join(json.dumps(r) for r in mrows) + "\n")
+        mid_demo_card = release_gate.build_scorecard(
+            version="0.3.13", software_checks="pass", dev_run_id=dev_run, stable_run_id=mid_demo_run
+        )
+        self.assertEqual(mid_demo_card["verdict"], "FAIL")
+
+        # S23: BLE advertising name must target the specific enrolled clock's eFuse ID!
+        self.assertEqual(stress.expected_ble_name(DEV_CLOCK), f"SugarClock-{DEV_CLOCK.efuse_id[:6]}")
+        self.assertNotEqual(stress.expected_ble_name(DEV_CLOCK), stress.expected_ble_name(STABLE_CLOCK))
+
+        # S17: Unroled non-local-only clock-a is consistently eligible for recovery.
+        named_dev = Device(
+            "clock-a", "2-1.2", 1234, "00:11:22:33:44:55", "192.168.0.5",
+            10, "11111111-1111-4111-8111-111111111111", True, False, role=None,
+        )
+        stress.ensure_ai_dev(named_dev)
+        scenario.authorized(named_dev, named_dev.installation_id, "recover")
 
     @patch("hil.restoration.port_for")
     @patch("hil.stress.auto_restore_from_backup")
@@ -626,7 +674,7 @@ class PipelineTests(unittest.TestCase):
         }
         t_wrong = SimpleNamespace(_t=0.0, monotonic=lambda: t_wrong._t, sleep=lambda s: setattr(t_wrong, "_t", t_wrong._t + s))
         with (
-            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(fake_esp)),
+            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing, validate=None: (validate(fake_esp) if validate else None, op(fake_esp))[1]),
             patch("hil.flash.write_region"),
             patch("hil.clock.locate", return_value=wrong_slot_clock),
             self.assertRaisesRegex(BenchError, "expected written slot ota_1"),
@@ -653,7 +701,7 @@ class PipelineTests(unittest.TestCase):
         t_good = SimpleNamespace(_t=0.0, monotonic=lambda: t_good._t, sleep=lambda s: setattr(t_good, "_t", t_good._t + s))
         written = {}
         with (
-            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing: op(fake_esp)),
+            patch("hil.flash.with_loader", side_effect=lambda d, op, *, writing, validate=None: (validate(fake_esp) if validate else None, op(fake_esp))[1]),
             patch("hil.flash.write_region", side_effect=lambda esp, off, data, name="": written.update(offset=off, size=len(data))),
             patch("hil.clock.locate", return_value=good_clock),
         ):
@@ -670,3 +718,28 @@ class PipelineTests(unittest.TestCase):
             )
         self.assertEqual(written, {"offset": 0x1D0000, "size": len(app_bytes)})
         self.assertEqual(res["running_partition"], "ota_1")
+
+        # N1: Mismatched live partition table MUST hard-reset cleanly with NO partial-write warning!
+        with (
+            patch("hil.flash.open_port") as opening,
+            patch("hil.flash.esptool.ESP32ROM") as esp32,
+        ):
+            rom = esp32.return_value
+            rom.read_mac.return_value = bytes.fromhex(DEV_CLOCK.efuse_id)[::-1]
+            stub = rom.run_stub.return_value
+            stub.secure_download_mode = False
+            stub.flash_id.return_value = 0x164000
+            stub.read_flash.return_value = b"\x00" * flash.PART_TABLE_SIZE
+            with self.assertRaisesRegex(BenchError, "Live partition table does not match") as ctx:
+                flash.flash_app(
+                    DEV_CLOCK,
+                    fw_path,
+                    slot_name="ota_1",
+                    backup_dir=backup_dir,
+                    current_firmware="0.3.13",
+                    write=True,
+                    confirm_mac=DEV_CLOCK.mac,
+                )
+            self.assertNotIn("partially written", str(ctx.exception))
+            rom.hard_reset.assert_called_once()
+            opening.return_value.close.assert_called_once()

@@ -244,6 +244,8 @@ def monitor(device, args):
         observer, _ = preflight(device)
         meta = reserve(device, args, run, observer)
     repair_tail(folder)
+    if meta["scenario"] == "ai-stable-soak":
+        observer.poll_config = True
     interval = meta["interval_s"]
     timeline = Timeline(interval)
     frames = total = 0
@@ -274,6 +276,9 @@ def monitor(device, args):
         meta.update(heartbeat=int(time.time()), count=total)
         if row["lan"] in ("identity_mismatch", "firmware_changed"):
             meta["state"] = row["lan"]
+        elif meta["scenario"] == "ai-stable-soak" and "source" in row:
+            if row["source"] not in (1, 3) or row.get("glucose_enabled") is not True:
+                meta["state"] = "settings_changed"
         atomic(folder / "run.json", meta)
         if total == 1 or total % 30 == 0:
             report(folder)

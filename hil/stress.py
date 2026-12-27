@@ -25,7 +25,7 @@ from .checks import roundtrip
 from .clock import locate
 from .evidence import atomic, directory, report, stamp
 from .monitor import new_run, preflight
-from .registry import Device, verify_fleet
+from .registry import Device, is_ai_dev, verify_fleet
 from .restoration import Transaction, eligible, fingerprint
 from .scenario import Exercise, interrupted, local_address
 from .synthetic import Origin
@@ -38,7 +38,8 @@ import CoreBluetooth
 import Foundation
 
 let targetService = CBUUID(string: CommandLine.arguments[1])
-let timeoutSec = Double(CommandLine.arguments[2]) ?? 8.0
+let expectedName = CommandLine.arguments[2]
+let timeoutSec = Double(CommandLine.arguments[3]) ?? 8.0
 
 final class Scanner: NSObject, CBCentralManagerDelegate {
     var manager: CBCentralManager!
@@ -63,10 +64,12 @@ final class Scanner: NSObject, CBCentralManagerDelegate {
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        found = true
-        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "SugarClock"
-        print("FOUND:\\(name):\\(RSSI)")
-        exit(0)
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? ""
+        if name == expectedName {
+            found = true
+            print("FOUND:\\(name):\\(RSSI)")
+            exit(0)
+        }
     }
 }
 
@@ -74,15 +77,28 @@ Scanner().start()
 """
 
 
+def expected_ble_name(device: Device) -> str:
+    # Matches include/ble_discovery.h: "SugarClock-%.6s" using ESP.getEfuseMac().
+    return f"SugarClock-{device.efuse_id[:6]}"
+
+
 def scan_ble_advertising(device: Device, *, timeout_s: int = 8) -> dict:
-    """Verify over-the-air BLE advertising for the SugarClock GATT service UUID."""
+    """Verify over-the-air BLE advertising for this exact enrolled SugarClock."""
     if sys.platform != "darwin" or not shutil.which("swift"):
         raise BenchError(
-            "Over-the-air BLE scanner unavailable on this host (pass --skip-ble-scan to run without BLE radio verification)"
+            "Over-the-air BLE scanner unavailable on this host (pass --skip-ble-scan for non-release testing)"
         )
+    target_name = expected_ble_name(device)
     try:
         proc = subprocess.run(
-            ["swift", "-e", _MACOS_BLE_SCAN_SWIFT, BLE_SERVICE_UUID, str(timeout_s)],
+            [
+                "swift",
+                "-e",
+                _MACOS_BLE_SCAN_SWIFT,
+                BLE_SERVICE_UUID,
+                target_name,
+                str(timeout_s),
+            ],
             capture_output=True,
             text=True,
             timeout=timeout_s + 10,
@@ -95,7 +111,8 @@ def scan_ble_advertising(device: Device, *, timeout_s: int = 8) -> dict:
         parts = out.split(":", 2)
         return {
             "advertising_observed": True,
-            "advertised_name": parts[1] if len(parts) > 1 else "SugarClock",
+            "advertised_name": parts[1] if len(parts) > 1 else target_name,
+            "expected_name": target_name,
             "rssi": parts[2] if len(parts) > 2 else None,
         }
     if proc.returncode == 3 or out.startswith("BLE_UNAVAILABLE"):
@@ -103,7 +120,7 @@ def scan_ble_advertising(device: Device, *, timeout_s: int = 8) -> dict:
             "macOS Bluetooth radio is powered off or unauthorized for BLE scanning"
         )
     raise BenchError(
-        f"SugarClock BLE service ({BLE_SERVICE_UUID}) was not observed advertising within {timeout_s}s"
+        f"Enrolled clock '{target_name}' ({BLE_SERVICE_UUID}) was not observed advertising within {timeout_s}s"
     )
 
 
@@ -112,12 +129,8 @@ def ensure_ai_dev(device: Device) -> None:
         raise BenchError(
             "Refusing to run active stress tests on AI Stable. Use AI Dev (clock-a)."
         )
-    if device.role not in ("ai-dev", None) or (
-        device.role is None and device.name != "clock-a"
-    ):
+    if not is_ai_dev(device):
         raise BenchError("Stress tests require the enrolled AI Dev clock.")
-    if not device.dev_test_confirmed:
-        raise BenchError("AI Dev clock must be confirmed before stress testing.")
 
 
 def check_updates_health(
@@ -187,55 +200,80 @@ def check_weather(
     folder,
     *,
     original_fingerprint: str,
+    state_tracker: dict | None = None,
     wait_timeout_s: int = 45,
     timer=time,
 ) -> dict:
-    """Exercise weather mock, verify WEATHER display, then clear forced state via controlled restart."""
+    """Exercise weather mock, verify WEATHER display, and always clear forced state via controlled restart."""
     visual = observer.visual()
     epoch_before = visual.capture().epoch
-    observer.clock.weather_mock(
-        observer.device, temp=72.0, description="Clear", condition_id=800
-    )
-    timer.sleep(0.5)
-    status = observer.clock.get("status")
-    if status.get("state") != "WEATHER":
-        raise BenchError(
-            f"Expected WEATHER screen after mock, got {status.get('state')!r}"
-        )
-    if status.get("weather_desc") != "Clear":
-        raise BenchError("Weather mock description did not match")
-    frame = visual.capture()
-    if frame.epoch != epoch_before:
-        raise BenchError("Unexpected reboot during weather test")
-    if not any(frame.rgb):
-        raise BenchError("Weather screen rendered completely blank")
+    mock_sent = False
+    check_error = None
+    status = {}
     frame_path = folder / "frame-weather.png"
-    frame.render(frame_path)
-
-    # /api/test/weather-mock sets engine_force_state(STATE_WEATHER_DISPLAY) in RAM
-    # and mutates RAM cfg.weather_enabled=true without saving to NVS. Perform an
-    # approved controlled restart to clear forced state cleanly, then verify both
-    # display exit and exact original config restoration.
-    observer.clock.restart(observer.device)
-    deadline = timer.monotonic() + wait_timeout_s
-    last_error = "Clock did not reconnect after controlled weather reset"
-    reconnected = False
-    while timer.monotonic() < deadline:
-        timer.sleep(3)
-        try:
-            observer.clock = locate(observer.device)
-            post_status = observer.clock.ready(observer.device)
-            post_cfg = observer.clock.get("config")
-            if fingerprint(post_cfg) != original_fingerprint:
-                raise BenchError("Configuration did not match baseline after weather reset")
-            if post_status.get("state") == "WEATHER" and not post_cfg.get("weather_enabled"):
-                raise BenchError("Display remained stuck in WEATHER after controlled reset")
-            reconnected = True
-            break
-        except BenchError as error:
-            last_error = str(error)
-    if not reconnected:
-        raise BenchError(f"Weather cleanup failed: {last_error}")
+    try:
+        observer.clock.weather_mock(
+            observer.device, temp=72.0, description="Clear", condition_id=800
+        )
+        mock_sent = True
+        if state_tracker is not None:
+            state_tracker["weather_forced"] = True
+        timer.sleep(0.5)
+        status = observer.clock.get("status")
+        if status.get("state") != "WEATHER":
+            raise BenchError(
+                f"Expected WEATHER screen after mock, got {status.get('state')!r}"
+            )
+        if status.get("weather_desc") != "Clear":
+            raise BenchError("Weather mock description did not match")
+        frame = visual.capture()
+        if frame.epoch != epoch_before:
+            raise BenchError("Unexpected reboot during weather test")
+        if not any(frame.rgb):
+            raise BenchError("Weather screen rendered completely blank")
+        frame.render(frame_path)
+    except Exception as error:
+        check_error = error
+    finally:
+        if mock_sent:
+            # /api/test/weather-mock sets engine_force_state(STATE_WEATHER_DISPLAY)
+            # in RAM and mutates RAM cfg.weather_enabled=true. Always perform a
+            # controlled restart and verify boot epoch change + baseline config.
+            cleanup_error = None
+            try:
+                observer.clock.restart(observer.device)
+                deadline = timer.monotonic() + wait_timeout_s
+                last_error = "Clock did not reconnect after controlled weather reset"
+                reconnected = False
+                while timer.monotonic() < deadline:
+                    timer.sleep(3)
+                    try:
+                        observer.clock = locate(observer.device)
+                        observer.clock.ready(observer.device)
+                        post_cfg = observer.clock.get("config")
+                        post_epoch = observer.visual().capture().epoch
+                        if post_epoch == epoch_before:
+                            raise BenchError(
+                                "Boot epoch did not change after controlled weather reset"
+                            )
+                        if fingerprint(post_cfg) != original_fingerprint:
+                            raise BenchError(
+                                "Configuration did not match baseline after weather reset"
+                            )
+                        reconnected = True
+                        break
+                    except BenchError as error:
+                        last_error = str(error)
+                if not reconnected:
+                    raise BenchError(f"Weather cleanup failed: {last_error}")
+                if state_tracker is not None:
+                    state_tracker["weather_forced"] = False
+            except Exception as err:
+                cleanup_error = err
+            if check_error is not None:
+                raise check_error
+            if cleanup_error is not None:
+                raise cleanup_error
 
     return {
         "temp": status.get("weather_temp"),
@@ -317,7 +355,11 @@ def _reconcile_markers(device: Device) -> list[str]:
     return removed
 
 
-def _mutations_clean(observer, original_fingerprint: str) -> bool:
+def _mutations_clean(
+    observer, original_fingerprint: str, *, state_tracker: dict | None = None
+) -> bool:
+    if state_tracker and state_tracker.get("weather_forced"):
+        return False
     for name in (
         f"{observer.device.name}-provider.json",
         f"{observer.device.name}-restore.txt",
@@ -380,6 +422,7 @@ def execute_stress(
     assertions = meta["assertions"]
     details = meta.setdefault("details", {})
     original_fingerprint = fingerprint(observer.clock.get("config"))
+    state_tracker = {"weather_forced": False}
     atomic(folder / "run.json", meta)
     try:
         # 1. Updates & Fleet health
@@ -431,12 +474,15 @@ def execute_stress(
             observer,
             folder,
             original_fingerprint=original_fingerprint,
+            state_tracker=state_tracker,
             timer=timer,
         )
         assertions["weather_check"] = True
 
         # Final verification across every mutation & marker.
-        if not _mutations_clean(observer, original_fingerprint):
+        if not _mutations_clean(
+            observer, original_fingerprint, state_tracker=state_tracker
+        ):
             raise BenchError("Post-stress configuration or restoration marker verification failed")
 
         meta["state"] = "passed"
@@ -447,7 +493,7 @@ def execute_stress(
             str(error) if isinstance(error, BenchError) else type(error).__name__
         )
         clean = tx.result != "unverified" and _mutations_clean(
-            observer, original_fingerprint
+            observer, original_fingerprint, state_tracker=state_tracker
         )
         if auto_restore:
             if not clean:
@@ -473,7 +519,9 @@ def execute_stress(
         meta["restoration"] = tx.result
         restored_ok = (
             tx.result != "unverified"
-            and _mutations_clean(observer, original_fingerprint)
+            and _mutations_clean(
+                observer, original_fingerprint, state_tracker=state_tracker
+            )
         ) or meta.get("auto_restore") == "verified"
         assertions["configuration_restored"] = restored_ok
         atomic(folder / "run.json", meta)
@@ -564,11 +612,26 @@ def run_stress(device: Device, args) -> int:
     observer, cfg = preflight(device, expected_firmware=expect_version)
     tx = Transaction(observer, journal)
     eligible(cfg)
+    current_backup_dir = flash.latest(device)
+    current_backup_image = flash.verify_backup(
+        device, current_backup_dir, firmware=observer.firmware
+    )
+    active_slot = observer.clock.get("ota/status").get("running_partition")
+    verified_app_sha = flash.app_sha256_from_backup(current_backup_image, active_slot)
+    if candidate_sha256 and candidate_sha256.strip().lower() != verified_app_sha:
+        raise BenchError(
+            f"Installed AI Dev binary SHA-256 ({verified_app_sha}) does not match "
+            f"--candidate-sha256 ({candidate_sha256})"
+        )
+    candidate_sha256 = verified_app_sha
+
     if rollback_backup:
+        if rollback_backup.resolve().parent != (flash.BACKUPS / device.name).resolve():
+            raise BenchError("Choose a rollback backup directory inside this clock's backup root")
         flash.verify_backup(device, rollback_backup)
         restore_source = rollback_backup
     else:
-        restore_source = flash.latest(device)
+        restore_source = current_backup_dir
 
     run_id = new_run()
     folder = directory(run_id)

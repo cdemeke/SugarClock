@@ -115,7 +115,8 @@ class Observer:
     def __init__(self, device, clock, firmware, cfg):
         self.device, self.clock, self.firmware, self.cfg = device, clock, firmware, cfg
         self.poll_fleet = True
-        self.fleet_at = self.seen = self.connectivity = None
+        self.poll_config = False
+        self.fleet_at = self.config_at = self.seen = self.connectivity = None
         self.rediscover = False
 
     def visual(self) -> Visual:
@@ -191,6 +192,13 @@ class Observer:
                 status, debug, optional("ota/status"), optional("wifi/status"), self.cfg
             ),
         )
+        if self.poll_config and (self.config_at is None or now - self.config_at >= 120):
+            self.config_at = now
+            live_cfg = optional("config")
+            if live_cfg:
+                parsed = settings(live_cfg)
+                row["source"] = parsed["source"]
+                row["glucose_enabled"] = parsed["enabled"]
         return row
 
 

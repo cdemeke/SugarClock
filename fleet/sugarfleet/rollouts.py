@@ -124,6 +124,29 @@ def evaluate_health(connection, rollout_id, now=None):
     return {"reason": reason, "paused_at": current, "metrics": metrics}
 
 
+def evaluate_rollout(connection, rollout_id, now=None):
+    """Evaluate a single stable rollout inside a serialized write transaction and notify after commit."""
+    current = now_epoch() if now is None else int(now)
+    connection.execute("BEGIN IMMEDIATE")
+    decision = None
+    try:
+        decision = evaluate_health(connection, rollout_id, current)
+        connection.commit()
+    except Exception:
+        if connection.in_transaction:
+            connection.rollback()
+        raise
+    if decision:
+        _notify_auto_pause(
+            rollout_id,
+            decision["reason"],
+            decision["paused_at"],
+            decision["metrics"],
+        )
+        return decision["reason"]
+    return None
+
+
 def evaluate_active_rollouts(connection, now=None):
     """Evaluate all unpaused stable rollouts (e.g. to detect silent-after-start clocks)."""
     current = now_epoch() if now is None else int(now)

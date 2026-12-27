@@ -76,25 +76,29 @@ Every SugarClock firmware release follows this 5-step flow on the Mac bench
 2. **AI Dev fast stress test (~15 min):** Install the candidate on **AI Dev**
    (`clock-a`, role `ai-dev`, from your private local bench registry) — either
    directly over USB via `hil flash --device ai-dev --firmware <bin> --expect-version <ver> --write --confirm-mac <mac> --backup-first --auto-restore-on-failure`
-   (fast everyday path; preserves NVS/Wi-Fi/credentials) or via Fleet candidate
-   deployment (`fleet_deploy_candidate`). Then run
-   `hil stress --device ai-dev --expect-version <ver> --approve-installation <uuid> --auto-restore-on-failure --confirm-mac <mac>`.
+   (fast everyday path; preserves NVS/Wi-Fi/credentials and saves a fresh
+   pre-upgrade rollback backup) or via Fleet candidate deployment
+   (`fleet_deploy_candidate`). Then run
+   `hil stress --device ai-dev --expect-version <ver> --approve-installation <uuid> --backup-first --rollback-backup <pre_upgrade_backup_dir> --auto-restore-on-failure --confirm-mac <mac>`
+   so a post-upgrade snapshot is verified for preflight/binary-hash extraction
+   while the known-good pre-upgrade backup stays pinned for USB auto-restore.
    This verifies updates/Fleet health, display checks, blood sugar outages &
-   autonomous recovery, weather, alarms, and Bluetooth — and automatically
-   restores AI Dev from its verified USB backup if anything breaks.
+   autonomous recovery, alarms, over-the-air Bluetooth advertising, and weather
+   display (with controlled reset cleanup).
 3. **AI Stable overnight real-life test (12–24 hrs):** Only after AI Dev passes,
    install the same candidate on **AI Stable** (`clock-b`, role `ai-stable`,
    from your private local bench registry) — preferring Fleet Wi-Fi candidate
    deployment when allowlisted so the customer OTA path is also exercised
    (or `hil flash --device ai-stable ...` over USB when iterating locally).
-   Take a fresh backup and run
-   `hil soak start --device ai-stable --duration 12h --after-dev-run <dev_run_id> --release v<ver>`
-   (12 to 24 hours on real Wi-Fi and live readings — **never** run synthetic
-   fake data or stress tests on AI Stable).
+   Take a fresh backup (`hil backup --device ai-stable`) so AI Stable's
+   installed binary SHA-256 is independently verified, then run
+   `hil soak start --device ai-stable --duration 12h --after-dev-run <dev_run_id> --release v<ver> --software-checks pass`
+   (12 to 24 hours on real Wi-Fi and live Dexcom/Libre readings — **never** run
+   synthetic fake data, demo mode, or stress tests on AI Stable).
 4. **One pass/fail scorecard for owner approval:** Generate the single
-   plain-English scorecard via `hil scorecard --release v<ver>` and present it
-   to Chris. Wait for explicit approval before promoting to stable or touching
-   any customer clock.
+   plain-English scorecard via `hil scorecard --release v<ver> --software-checks pass`
+   and present it to Chris. Wait for explicit approval before promoting to
+   stable or touching any customer clock.
 5. **Gradual customer rollout with smart guardrails:** Promote the exact tested
    candidate bytes via `release.yml`, sync releases, and roll out across:
    - **10% Canary:** soak 2 days

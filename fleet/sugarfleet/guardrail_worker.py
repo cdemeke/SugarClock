@@ -54,7 +54,6 @@ class GuardrailMonitor:
         with self._lock:
             if key in self._notified:
                 return False
-            self._notified.add(key)
         payload = {
             "event": "rollout_auto_paused",
             "rollout_id": int(rollout_id),
@@ -72,6 +71,9 @@ class GuardrailMonitor:
                 _post_alert_webhook(self.webhook_url, payload)
         except Exception:
             log.exception("Failed to dispatch auto-pause alert for rollout #%s", rollout_id)
+            return False
+        with self._lock:
+            self._notified.add(key)
         return True
 
     def tick(self, now: int | None = None) -> list[tuple[int, str]]:
@@ -81,12 +83,18 @@ class GuardrailMonitor:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 5000")
             paused = rollouts.evaluate_active_rollouts(connection, now=now)
-            for rollout_id, reason in paused:
-                row = connection.execute(
-                    "SELECT auto_paused_at FROM rollouts WHERE id=?", (rollout_id,)
-                ).fetchone()
-                paused_at = row["auto_paused_at"] if row and row["auto_paused_at"] else (now or 0)
-                self.notify(rollout_id, reason, paused_at)
+            # Deliver alerts for both newly auto-paused rollouts and any prior
+            # auto-paused rollouts whose previous alert delivery failed.
+            rows = connection.execute(
+                "SELECT id, pause_reason, auto_paused_at FROM rollouts "
+                "WHERE kind='stable' AND paused=1 AND auto_paused_at IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                self.notify(
+                    row["id"],
+                    row["pause_reason"] or "guardrail_triggered",
+                    row["auto_paused_at"],
+                )
             return paused
         finally:
             connection.close()

@@ -888,3 +888,23 @@ class RolloutTests(unittest.TestCase):
         )
         self.assertTrue(f2.json.get("rollout_auto_paused"))
         self.assertEqual(f2.json.get("pause_reason"), "install_failure_threshold_exceeded")
+
+        # N6: A transient webhook/handler error must NOT consume the deduplication key;
+        # the next guardrail tick retries and delivers once, then deduplicates.
+        monitor = self.app.extensions["guardrail_monitor"]
+        attempts = []
+
+        def flaky_alert(payload):
+            attempts.append(payload)
+            if len(attempts) == 1:
+                raise RuntimeError("transient webhook outage")
+
+        monitor.alert_handler = flaky_alert
+        self.assertFalse(monitor.notify(r2["id"], "install_failure_threshold_exceeded", 999999))
+        self.assertEqual(len(attempts), 1)
+        # Retry succeeds and marks delivered.
+        self.assertTrue(monitor.notify(r2["id"], "install_failure_threshold_exceeded", 999999))
+        self.assertEqual(len(attempts), 2)
+        # Subsequent duplicate is suppressed.
+        self.assertFalse(monitor.notify(r2["id"], "install_failure_threshold_exceeded", 999999))
+        self.assertEqual(len(attempts), 2)

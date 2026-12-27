@@ -106,6 +106,12 @@ def devices(path: Path = LOCAL / "devices.json") -> dict[str, Device]:
     return {d.name: d for d in clocks}
 
 
+def is_ai_dev(device: Device) -> bool:
+    if device.dev_test_confirmed is not True or device.role == "ai-stable":
+        return False
+    return device.role == "ai-dev" or (device.role is None and device.name == "clock-a")
+
+
 def resolve_device(registry: dict[str, Device], selector: str) -> Device:
     if selector in registry:
         return registry[selector]

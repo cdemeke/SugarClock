@@ -10,6 +10,7 @@ from . import LOCAL, BenchError, flash
 from .evidence import append, atomic, directory, load, report, samples, stamp
 from .monitor import new_run, preflight
 from .observations import Timeline
+from .registry import is_ai_dev
 from .restoration import Transaction, eligible
 from .synthetic import Origin
 
@@ -35,10 +36,10 @@ def authorized(device, confirm, action):
         raise BenchError(
             "Requires explicit approval and the AI Dev installation ID"
         )
-    # Recovery still owns the device lock and needs an approved, bound
-    # journal. Allow any enrolled AI Dev clock to recover its own journal.
+    # Recovery uses the exact same AI Dev eligibility predicate as stress tests
+    # so no enrolled AI Dev clock can ever be stranded with an active journal.
     if action == "recover":
-        if device.role == "ai-dev" or (device.name == "clock-a" and device.local_only):
+        if is_ai_dev(device):
             return
         raise BenchError("Recovery requires an enrolled AI Dev clock")
     if device.name != "clock-a" or not device.local_only:

@@ -75,6 +75,10 @@ def _valid_identity(identity) -> bool:
     )
 
 
+def _valid_sha256(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{64}", value))
+
+
 def evaluate_dev_run(
     run_id: str,
     *,
@@ -88,6 +92,7 @@ def evaluate_dev_run(
             f"Run {run_id} is '{scenario_name}', not a release AI Dev stress run ('ai-dev-stress')"
         )
     assertions = data.get("assertions") or {}
+    details = data.get("details") or {}
     checks = []
     failed_reasons = []
 
@@ -103,9 +108,17 @@ def evaluate_dev_run(
             f"AI Dev tested v{data.get('firmware')}, expected v{expected_firmware}"
         )
     run_sha = data.get("candidate_sha256")
-    if expected_sha256 and (not run_sha or run_sha.lower() != expected_sha256.lower()):
+    if not _valid_sha256(run_sha):
+        failed_reasons.append("AI Dev run is missing a verified candidate binary SHA-256")
+    elif expected_sha256 and run_sha.lower() != expected_sha256.lower():
         failed_reasons.append(
             "AI Dev tested a different build hash than the candidate under release"
+        )
+
+    ble_detail = details.get("bluetooth_check") or {}
+    if ble_detail.get("advertising_observed") is not True:
+        failed_reasons.append(
+            "Over-the-air Bluetooth advertising was not verified on AI Dev"
         )
 
     for key, label in DEV_REQUIRED_ASSERTIONS:
@@ -182,16 +195,21 @@ def evaluate_stable_soak(
     verified_ratio = (verified_samples / total_samples) if total_samples else 0.0
     observed_s = verified_samples * interval_s
 
-    min_heap = (
-        (data.get("memory_bytes") or {}).get("min_heap", {}).get("minimum")
-        or (data.get("memory_bytes") or {}).get("free_heap", {}).get("minimum")
-    )
+    mem = data.get("memory_bytes") or {}
+    min_heap = (mem.get("min_heap") or {}).get("minimum")
+    if min_heap is None:
+        min_heap = (mem.get("free_heap") or {}).get("minimum")
     resets = data.get("resets", 0)
     assertions = data.get("assertions") or {}
     params = data.get("parameters") or {}
     source = params.get("source")
     enabled = params.get("enabled")
     run_sha = data.get("candidate_sha256")
+    config_rows = [row for row in rows if "source" in row]
+    live_config_ok = bool(config_rows) and all(
+        row.get("source") in LIVE_DATA_SOURCES and row.get("glucose_enabled") is True
+        for row in config_rows
+    )
 
     if state == "running":
         now = time.time()
@@ -233,15 +251,17 @@ def evaluate_stable_soak(
         reasons.append(
             f"AI Stable ran v{data.get('firmware')}, expected v{expected_firmware}"
         )
-    if expected_sha256 and (not run_sha or run_sha.lower() != expected_sha256.lower()):
+    if not _valid_sha256(run_sha):
+        reasons.append("AI Stable run is missing a verified candidate binary SHA-256")
+    elif expected_sha256 and run_sha.lower() != expected_sha256.lower():
         reasons.append(
             "AI Stable ran a different build hash than the candidate under release"
         )
     if state != "complete":
         reasons.append(f"Overnight run ended early (state: {state})")
-    if source not in LIVE_DATA_SOURCES or enabled is not True:
+    if source not in LIVE_DATA_SOURCES or enabled is not True or not live_config_ok:
         reasons.append(
-            "AI Stable must use a real live CGM provider (Dexcom or Libre, not synthetic or demo mode)"
+            "AI Stable must stay on a real live CGM provider throughout the soak (Dexcom or Libre, not synthetic or demo mode)"
         )
     if observed_s < min_duration_s - 600:
         reasons.append(
@@ -346,9 +366,13 @@ def build_scorecard(
             )
         dev_sha = dev_eval.get("candidate_sha256")
         stable_sha = stable_eval.get("candidate_sha256")
-        if (dev_sha or stable_sha) and dev_sha != stable_sha:
+        if (
+            not _valid_sha256(dev_sha)
+            or not _valid_sha256(stable_sha)
+            or dev_sha.lower() != stable_sha.lower()
+        ):
             cross_errors.append(
-                "AI Dev and AI Stable tested different candidate binary hashes"
+                "AI Dev and AI Stable must independently verify the same candidate binary SHA-256"
             )
 
     if cross_errors:
@@ -539,7 +563,6 @@ def start_soak(device: Device, args) -> int:
             raise BenchError(
                 "AI Dev stress run and AI Stable soak must run on two distinct physical clocks"
             )
-        candidate_sha256 = candidate_sha256 or dev_eval.get("candidate_sha256")
 
     if dry_run:
         backup_status = "verified"
@@ -561,7 +584,23 @@ def start_soak(device: Device, args) -> int:
         print("Dry run complete. No overnight monitor launched and no clock state changed.")
         return 0
 
-    preflight(device, expected_firmware=version)
+    observer, _ = preflight(device, expected_firmware=version)
+    stable_backup_image = flash.verify_backup(
+        device, flash.latest(device), firmware=version
+    )
+    active_slot = observer.clock.get("ota/status").get("running_partition")
+    verified_stable_sha = flash.app_sha256_from_backup(stable_backup_image, active_slot)
+    if candidate_sha256 and candidate_sha256.strip().lower() != verified_stable_sha:
+        raise BenchError(
+            f"Installed AI Stable binary SHA-256 ({verified_stable_sha}) does not match "
+            f"--candidate-sha256 ({candidate_sha256})"
+        )
+    if dev_eval and dev_eval.get("candidate_sha256", "").lower() != verified_stable_sha:
+        raise BenchError(
+            "AI Stable's installed binary SHA-256 does not match the build tested on AI Dev"
+        )
+    candidate_sha256 = verified_stable_sha
+
     soak_args = SimpleNamespace(
         duration=duration_s,
         interval=args.interval,

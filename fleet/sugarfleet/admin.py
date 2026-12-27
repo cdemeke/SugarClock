@@ -535,15 +535,7 @@ def api_rollouts():
 @scope_required("read")
 def api_rollout(rollout_id):
     connection = get_db()
-    decision = rollouts.evaluate_health(connection, rollout_id)
-    if decision:
-        connection.commit()
-        rollouts._notify_auto_pause(
-            rollout_id,
-            decision["reason"],
-            decision["paused_at"],
-            decision["metrics"],
-        )
+    rollouts.evaluate_rollout(connection, rollout_id)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
