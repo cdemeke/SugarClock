@@ -992,6 +992,15 @@ void engine_loop() {
     // Auto-cycle display modes
     AppConfig& cfg = config_get();
     const bool low_glucose_active = engine_low_glucose_lock_active();
+    // A 3s or 4s turn can expire behind the 3s marquee and two 600ms fades.
+    // Start the first turn on the frame that begins fading out of boot, even
+    // after a slow tick. Leave the current selection and later fades alone.
+    if (current_state == STATE_BOOT && transition_phase == TRANSITION_NONE &&
+        !cfg.glucose_enabled && cfg.auto_cycle_enabled && cfg.auto_cycle_sec <= 4 &&
+        toggle_count > 1 && !connection_info_visible) {
+        // Zero means unstarted below. Use the preceding millisecond at wrap.
+        last_cycle_ms = last_render_ms ? last_render_ms : ~0UL;
+    }
     if (low_glucose_active) {
         // Preserve the selected screen, and give it a full cycle after recovery.
         last_cycle_ms = millis();
