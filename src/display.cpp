@@ -118,8 +118,7 @@ void display_show() {
     if (composing_frame) {frame_pending = true;return;}
 
     static_assert(FASTLED_SCALE8_FIXED == 1, "Low-brightness floor requires fixed FastLED scaling");
-    uint8_t output_brightness = (uint8_t)(((uint16_t)current_brightness *
-        transition_level + 127) / 255);
+    const uint8_t output_brightness = display_output_brightness(current_brightness, transition_level);
     const uint8_t minimum = output_brightness == 0 ? 0 :
         (256u + output_brightness) / (output_brightness + 1u);
     for (int i = 0; i < MATRIX_NUM_LEDS; ++i) {

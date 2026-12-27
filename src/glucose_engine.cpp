@@ -67,6 +67,41 @@ static unsigned long transition_started_ms = 0;
 static uint8_t transition_level = 255;
 static uint8_t transition_start_level = 255;
 
+// Only the first pass pauses on "Visit". Later passes enter from the
+// right with the usual full matrix-width gap.
+static bool setup_prompt_visible = false;
+
+static void draw_setup_prompt(uint8_t brightness) {
+    constexpr uint32_t hold_ms = 600;
+    constexpr uint32_t pixel_ms = 80;
+    static uint32_t start_ms;
+    static IPAddress last_ip;
+    static char text[sizeof("Visit 255.255.255.255")];
+
+    const uint32_t now = millis();
+    const IPAddress ip = wifi_is_connected() ? WiFi.localIP() : IPAddress(192, 168, 4, 1);
+    // Keep the outgoing address during a brief Wi-Fi loss instead of
+    // flashing the AP address as we fade to NO_WIFI.
+    if (!setup_prompt_visible || (transition_phase != TRANSITION_FADE_OUT && !(ip == last_ip))) {
+        last_ip = ip;
+        snprintf(text, sizeof(text), "Visit %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+        start_ms = now;
+    }
+    // Black frames during fade-in must not consume the opening hold.
+    setup_prompt_visible = display_output_brightness(brightness, transition_level) != 0;
+    int x = 0;
+    const uint32_t elapsed = now - start_ms;
+    if (elapsed >= hold_ms) {
+        const int span = display_text_width(text) + MATRIX_WIDTH;
+        const uint32_t phase_ms = (elapsed - hold_ms) % (span * pixel_ms);
+        // Keep the origin within one cycle even across millis() rollover.
+        start_ms = now - hold_ms - phase_ms;
+        const int pixels = phase_ms / pixel_ms;
+        x = MATRIX_WIDTH - (MATRIX_WIDTH + pixels) % span;
+    }
+    display_draw_text(text, x, 0, display_color(0, 200, 200));
+}
+
 // Helper: convert uint32_t packed RGB to 16-bit display color
 static uint16_t color_from_uint32(uint32_t c) {
     return display_color((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
@@ -523,8 +558,10 @@ static DisplayState evaluate_state() {
 
 static void render_state(DisplayState state) {
     AppConfig& cfg = config_get();
-    display_set_brightness(effective_brightness());
+    const uint8_t brightness = effective_brightness();
+    display_set_brightness(brightness);
     display_set_transition_level(transition_level);
+    if (state != STATE_NO_CFG) setup_prompt_visible = false;
 
     switch (state) {
         case STATE_BOOT: {
@@ -952,21 +989,7 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_CFG: {
             display_clear();
-            char setup_msg[64];
-            if (wifi_is_connected()) {
-                // WiFi connected but no glucose source — show device IP
-                IPAddress ip = WiFi.localIP();
-                snprintf(setup_msg, sizeof(setup_msg), "Visit %d.%d.%d.%d",
-                         ip[0], ip[1], ip[2], ip[3]);
-            } else {
-                // No WiFi — AP mode, show AP address
-                snprintf(setup_msg, sizeof(setup_msg), "Visit 192.168.4.1");
-            }
-            int msg_len = strlen(setup_msg);
-            int total_w = msg_len * 6;
-            int scroll_offset = (millis() / 80) % (total_w + MATRIX_WIDTH);
-            display_draw_text(setup_msg, MATRIX_WIDTH - scroll_offset, 0,
-                              display_color(0, 200, 200));
+            draw_setup_prompt(brightness);
             display_show();
             break;
         }

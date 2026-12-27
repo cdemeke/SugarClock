@@ -59,6 +59,11 @@ uint8_t display_get_brightness();
 // 0 is fully dark and 255 is fully visible.
 void display_set_transition_level(uint8_t level);
 
+// A nonzero fade level can still round to black at low brightness.
+inline uint8_t display_output_brightness(uint8_t brightness, uint8_t level) {
+    return ((uint16_t)brightness * level + 127) / 255;
+}
+
 // Draw glucose value centered on matrix with specified color
 // color is a 16-bit RGB565 color for GFX compatibility
 // Returns the trend-arrow x position; callers must explicitly supply units.

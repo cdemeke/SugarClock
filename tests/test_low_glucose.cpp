@@ -21,12 +21,13 @@ static uint16_t drawn_color = 0, trend_color = 0;
 static uint8_t brightness = 0;
 static uint8_t frame_level = 0;
 static bool connected = true, ap_mode = false, notification = false, ever_received = true;
+static bool has_wifi = true, has_server = true;
 static NetCheckResult network = NC_OK, data_network = NC_OK;
 
 unsigned long millis() { return now_ms; }
 AppConfig& config_get() { return cfg; }
-bool config_has_wifi() { return true; }
-bool config_has_server() { return true; }
+bool config_has_wifi() { return has_wifi; }
+bool config_has_server() { return has_server; }
 GlucoseReading http_get_reading() { return reading; }
 unsigned long http_time_since_last_reading() { return age_ms; }
 int http_get_failure_count() { return failures; }
@@ -91,7 +92,13 @@ void display_clear() {}
 void display_show() {}
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
-void display_draw_text(const char*, int, int, uint16_t) {}
+static char drawn_text[128];
+static int drawn_text_x;
+int display_text_width(const char* text) { return strlen(text) * 6; }
+void display_draw_text(const char* text, int x, int, uint16_t) {
+    snprintf(drawn_text, sizeof(drawn_text), "%s", text);
+    drawn_text_x = x;
+}
 void display_draw_pixel(int, int, uint16_t) {}
 void display_draw_time(int, int, bool, bool, uint16_t) {}
 void display_draw_trend(int, int, int, uint16_t color) { trend_color = color; }
@@ -115,6 +122,81 @@ static void assert_low_frame() {
     assert(drawn_glucose == reading.glucose);
     assert(frame_level == 255);
     assert(delta_frames == 0);
+}
+
+static void test_setup_prompt() {
+    cfg = {};
+    cfg.glucose_enabled = true;
+    cfg.brightness = 1;
+    cfg.stale_timeout_min = 20;
+    cfg.thresh_low = 80;
+    cfg.thresh_urgent_low = 65;
+    cfg.thresh_urgent_high = 250;
+    reading = {};
+    reading.valid = true;
+    reading.force_mode = -1;
+    reading.glucose = 110;
+    has_server = false;
+    WiFi.ip = IPAddress(192, 168, 100, 200);
+    now_ms = UINT32_MAX - 4250;
+    engine_init();
+    tick(3000);
+    tick(600);
+    assert(engine_get_state() == STATE_NO_CFG && frame_level == 0);
+    tick(300);
+    assert(frame_level == 127 && brightness == 1);
+    tick();
+    assert(frame_level >= 128 && drawn_text_x == 0);
+    assert(!strcmp(drawn_text, "Visit 192.168.100.200"));
+
+    // Cross the 32-bit timer boundary during the hold. Delayed ticks
+    // catch up by elapsed time, including the exact inter-pass gap.
+    tick(600); assert(drawn_text_x == 0);
+    tick(80); assert(drawn_text_x == -1);
+    tick(92 * 80); assert(drawn_text_x == -93); // final glyph fully visible
+    tick(33 * 80); assert(drawn_text_x == 32);
+    tick(32 * 80); assert(drawn_text_x == 0);
+    tick(80); assert(drawn_text_x == -1); // no second hold
+
+    WiFi.ip = IPAddress(192, 168, 1, 42);
+    tick(); assert(drawn_text_x == 0 && !strcmp(drawn_text, "Visit 192.168.1.42"));
+    tick(1400); assert(drawn_text_x == -10);
+    WiFi.ip = IPAddress(192, 168, 1, 43);
+    tick(); assert(drawn_text_x == 0 && !strcmp(drawn_text, "Visit 192.168.1.43"));
+    tick(1400); assert(drawn_text_x == -10);
+    connected = false;
+    tick(80); assert(drawn_text_x == -11 && !strcmp(drawn_text, "Visit 192.168.1.43"));
+    connected = true;
+    tick(80); assert(drawn_text_x == -12);
+    connected = false;
+    settle(); assert(engine_get_state() == STATE_NO_WIFI);
+    connected = true;
+    settle(); assert(engine_get_state() == STATE_NO_CFG && drawn_text_x == 0);
+    tick(600 + 75 * 80); assert(drawn_text_x == -75); // shorter address complete
+    cfg.brightness = 0;
+    tick();
+    cfg.brightness = 40;
+    tick(2000); assert(drawn_text_x == 0);
+    tick(1400); assert(drawn_text_x == -10);
+
+    // Connection info and immediate low-glucose alerts still preempt setup.
+    engine_show_connection_info();
+    settle(); assert(engine_get_state() == STATE_CONNECTION_INFO_DISPLAY);
+    engine_dismiss_connection_info();
+    settle(); assert(engine_get_state() == STATE_NO_CFG && drawn_text_x == 0);
+    cfg.glucose_only_when_low = true;
+    cfg.alert_enabled = true;
+    reading.glucose = 55;
+    assert_low_frame();
+    assert(buzzer_alarm == ALARM_URGENT);
+    reading.glucose = 110;
+    settle(); assert(engine_get_state() == STATE_NO_CFG && drawn_text_x == 0);
+
+    has_wifi = connected = false;
+    tick(); assert(drawn_text_x == 0 && !strcmp(drawn_text, "Visit 192.168.4.1"));
+    tick(1400); assert(drawn_text_x == -10);
+    ap_mode = true;
+    settle(); assert(engine_get_state() == STATE_SETUP_AP);
 }
 
 int main() {
@@ -323,5 +405,6 @@ int main() {
     const DisplayState chosen = user_mode;
     weather_data = true; engine_rebuild_toggle_order();
     assert(user_mode == chosen && chosen != STATE_WEATHER_DISPLAY);
+    test_setup_prompt();
     return 0;
 }
