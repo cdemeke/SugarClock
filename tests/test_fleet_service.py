@@ -381,6 +381,82 @@ class FleetServiceTests(unittest.TestCase):
             ]
             self.assertTrue(all(value == 2 for value in attempts))
 
+    def queue_command(self, kind, payload):
+        response = self.client.post(
+            "/admin/api/devices/1/commands",
+            json={"type": kind, "payload": payload},
+            headers=self.admin_headers(),
+        )
+        self.assertEqual(response.status_code, 201, response.json)
+        return response.json["command"]["id"]
+
+    def test_large_patch_queue_retries_only_the_returned_command(self):
+        self.register()
+        changes = {
+            key: "OFFICE" if kind is str else False if kind is bool else high
+            for key, (kind, _, high) in CONFIG_FIELDS.items()
+        }
+        with mock.patch("fleet.sugarfleet.admin.now_epoch", return_value=int(time.time())):
+            ids = sorted(
+                self.queue_command("config_patch", {"changes": dict(changes, brightness=i)})
+                for i in range(120, 132)
+            )
+        # Same-second commands sort by UUID. Lose the first response and retry.
+        for _ in range(2):
+            reply = self.checkin()
+            self.assertLessEqual(len(reply.data), 8192)
+            self.assertEqual([c["id"] for c in reply.json["commands"]], ids[:1])
+        with self.app.app_context():
+            rows = get_db().execute(
+                "SELECT status, attempt_count, delivered_at FROM commands ORDER BY id"
+            ).fetchall()
+            self.assertEqual(rows[0][:2], ("delivered", 2))
+            self.assertIsNotNone(rows[0]["delivered_at"])
+            self.assertEqual([tuple(r) for r in rows[1:]], [("queued", 0, None)] * 11)
+
+        for expected in ("recorded", "already_recorded"):
+            result = self.client.post(
+                f"/device/v1/commands/{ids[0]}/result",
+                json={"installation_id": INSTALLATION_ID, "status": "succeeded"},
+                headers=self.auth_headers(),
+            )
+            self.assertEqual(result.json["status"], expected)
+        # The remaining batch now fits, including on a legacy check-in.
+        self.assertEqual([c["id"] for c in self.checkin().json["commands"]], ids[1:])
+
+    def test_command_budget_includes_offer_and_flask_encoding(self):
+        self.register()
+        self.queue_command("ota_check", {"reason": "☀" * 600})
+        self.queue_command("ota_check", {"reason": "☀" * 600})
+        offer = fixture("check-in-response.json")["update_offer"]
+        with mock.patch("fleet.sugarfleet.rollouts.offer", return_value=offer):
+            initial = self.checkin()
+            self.assertEqual(len(initial.json["commands"]), 2)
+            offer["manifest_url"] += "x" * (8192 - len(initial.data))
+            exact = self.checkin()
+            self.assertEqual(len(exact.data), 8192)
+            self.assertEqual(exact.json["commands"], initial.json["commands"])
+            offer["manifest_url"] += "x"
+            over = self.checkin()
+            self.assertLessEqual(len(over.data), 8192)
+            self.assertEqual(over.json["commands"], initial.json["commands"][:1])
+            self.assertEqual(over.json["update_offer"], offer)
+
+    def test_oversized_first_command_waits_for_expiry_without_blocking_checkin(self):
+        self.register()
+        now = int(time.time())
+        with mock.patch("fleet.sugarfleet.admin.now_epoch", return_value=now - 1):
+            first = self.queue_command("ota_check", {"reason": "x" * 8192})
+        self.assertEqual(self.checkin().json["commands"], [])
+        second = self.queue_command("ota_check", {})
+        self.assertEqual(self.checkin().json["commands"], [])
+        with self.app.app_context():
+            db = get_db()
+            self.assertEqual(db.execute("SELECT sum(attempt_count) FROM commands").fetchone()[0], 0)
+            db.execute("UPDATE commands SET expires_at=? WHERE id=?", (now, first))
+            db.commit()
+        self.assertEqual([c["id"] for c in self.checkin().json["commands"]], [second])
+
     def test_expired_commands_are_not_delivered(self):
         self.register()
         headers = self.admin_headers()

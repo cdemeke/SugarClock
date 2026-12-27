@@ -18,6 +18,7 @@ from .util import ApiError, error_response, json_body, json_text, now_epoch, val
 from .validation import validate_checkin, validate_register, validate_result
 
 bp = Blueprint("device", __name__, url_prefix="/device/v1")
+CHECKIN_RESPONSE_BYTES = 8192  # FleetResponseStream in src/fleet_manager.cpp
 
 
 def _refresh_detected_location(device, now):
@@ -252,17 +253,7 @@ def check_in():
         "ORDER BY created_at, id LIMIT 16",
         (device["id"], now),
     ).fetchall()
-    if pending:
-        command_ids = [row["id"] for row in pending]
-        placeholders = ",".join("?" for _ in command_ids)
-        connection.execute(
-            f"UPDATE commands SET status='delivered', delivered_at=COALESCE(delivered_at, ?), "
-            f"attempt_count=attempt_count+1 WHERE id IN ({placeholders})",
-            (now, *command_ids),
-        )
-    connection.commit()
-    _refresh_detected_location(device, now)
-    return {
+    reply = {
         "server_time": now,
         "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],
         "update_offer": update_offer,
@@ -277,6 +268,29 @@ def check_in():
             for row in pending
         ],
     }
+    response = reply
+    if pending:
+        # Measure the actual Flask body, including the offer, escapes and final
+        # newline. Keep a fitting batch intact. Firmware handles only its head.
+        response = current_app.json.response(reply)
+        if response.content_length > CHECKIN_RESPONSE_BYTES and len(pending) > 1:
+            reply["commands"] = reply["commands"][:1]
+            response = current_app.json.response(reply)
+        if response.content_length > CHECKIN_RESPONSE_BYTES:
+            # Never truncate a command or let later commands overtake it.
+            reply["commands"] = []
+            response = reply
+    if reply["commands"]:
+        command_ids = [command["id"] for command in reply["commands"]]
+        placeholders = ",".join("?" for _ in command_ids)
+        connection.execute(
+            f"UPDATE commands SET status='delivered', delivered_at=COALESCE(delivered_at, ?), "
+            f"attempt_count=attempt_count+1 WHERE id IN ({placeholders})",
+            (now, *command_ids),
+        )
+    connection.commit()
+    _refresh_detected_location(device, now)
+    return response
 
 
 @bp.post("/commands/<command_id>/result")

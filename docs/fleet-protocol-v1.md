@@ -153,11 +153,22 @@ hardware attestation.
 
 ## Legacy command transport
 
-Check-in returns at most 16 pending commands; current firmware executes at most
-one per visit to bound fleet traffic. Commands carry UUIDs and creation/expiration
-Unix timestamps. The service can redeliver unacknowledged commands. There is no
-implemented general NVS cache of the last 32 command results and no exactly-once
-guarantee: notification/restart side effects can repeat after a lost receipt.
+Check-in returns up to 16 pending commands ordered by creation time, then UUID.
+Current firmware executes at most one per visit. If the full JSON body including
+any update offer would exceed the clock's 8,192-byte limit, Fleet sends only the
+first command. If even that command does not fit, Fleet returns the usual
+check-in fields and offer with an empty command list. The first command keeps
+its place until it fits or expires. Only returned commands count as delivery
+attempts.
+
+This applies to legacy and fleet-aware check-ins without a new request field,
+firmware change or database migration. Existing unacknowledged deliveries remain
+eligible. Older servers can still send oversized batches that clocks reject.
+
+Commands carry UUIDs and creation/expiration Unix timestamps. The service can
+redeliver unacknowledged commands. Firmware has no general NVS cache of the last
+32 command results. Notification and restart side effects can repeat after a
+lost receipt.
 Do not rely on this legacy queue for rollout authorization.
 
 The reserved v1 command names remain `config_patch`, `set_channel`,
