@@ -509,6 +509,66 @@ class RolloutTests(unittest.TestCase):
             prune_history(db, now)
             self.assertEqual({r[0] for r in db.execute("SELECT id FROM rollouts")}, {1, 4})
 
+    def test_prune_small_candidate_set_uses_id_order_and_ignores_stable_targets(self):
+        from fleet.sugarfleet.telemetry import _candidate_assignments_to_keep, prune_history
+
+        pinned, replaced, unrelated = self.clock(), self.clock(), self.clock()
+        release = self.release(channel="preview")
+        for ids in ([pinned], [pinned], [replaced], [replaced], [unrelated]):
+            self.create(release, "candidate", ids=ids)
+        self.create(self.release("1.2.0"), percentage=100)
+        now = now_epoch()
+        cutoff = now - 180 * 86400
+        with self.app.app_context():
+            db = get_db()
+            # The higher ID wins even when its timestamp is older or it has ended.
+            db.execute("UPDATE rollouts SET created_at=? WHERE id IN (1,4)", (cutoff,))
+            db.execute(
+                "UPDATE rollouts SET created_at=?,ended_at=?,paused=1 WHERE id IN (2,3)",
+                (cutoff - 1, now),
+            )
+            # The unrelated current preview need not enter the keep set.
+            self.assertEqual(set(_candidate_assignments_to_keep(db, cutoff)), {2, 4})
+            prune_history(db, now)
+            self.assertEqual(
+                {r[0] for r in db.execute("SELECT id FROM rollouts")}, {1, 2, 4, 5, 6}
+            )
+            for table in ("rollout_targets", "rollout_cohort"):
+                self.assertIsNone(
+                    db.execute(f"SELECT 1 FROM {table} WHERE rollout_id=3").fetchone()
+                )
+
+    def test_prune_candidate_probe_overflow_keeps_every_pinned_rollout(self):
+        from fleet.sugarfleet.telemetry import prune_history
+
+        clocks = [self.clock() for _ in range(6)]
+        release = self.release(channel="preview")
+        for clock in clocks:
+            self.create(release, "candidate", ids=[clock])
+        self.create(release, "candidate", ids=clocks[:2])
+        now = now_epoch()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("UPDATE rollouts SET created_at=? WHERE id<7", (now - 181 * 86400,))
+            prune_history(db, now)
+            self.assertEqual(
+                {r[0] for r in db.execute("SELECT id FROM rollouts")}, {3, 4, 5, 6, 7}
+            )
+
+    def test_prune_expired_candidate_without_targets(self):
+        from fleet.sugarfleet.telemetry import prune_history
+
+        clock = self.clock()
+        self.create(self.release(channel="preview"), "candidate", ids=[clock])
+        now = now_epoch()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("DELETE FROM rollout_targets")
+            db.execute("UPDATE rollouts SET created_at=?", (now - 181 * 86400,))
+            prune_history(db, now)
+            self.assertIsNone(db.execute("SELECT 1 FROM rollouts").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM rollout_cohort").fetchone())
+
     def test_registration_cleanup_recovers_ceiling_and_preserves_retired(self):
         active = self.clock()
         retired = self.clock()

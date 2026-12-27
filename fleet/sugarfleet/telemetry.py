@@ -257,6 +257,40 @@ def cleanup(connection, now):
     return len(ids)
 
 
+def _candidate_assignments_to_keep(connection, cutoff):
+    # CROSS JOIN keeps rollouts first so we only visit expired candidate targets.
+    # SQLite can probe every candidate ID per installation, so cap this filter
+    # even when many previews have just one target.
+    probe_limit = 2
+    installations = [
+        row[0]
+        for row in connection.execute(
+            """SELECT DISTINCT t.installation_id
+               FROM rollouts r CROSS JOIN rollout_targets t ON t.rollout_id=r.id
+               WHERE r.kind='candidate' AND r.created_at<?
+               LIMIT ?""",
+            (cutoff, probe_limit + 1),
+        )
+    ]
+    if not installations:
+        return
+
+    # On overflow use the original grouping across all candidates. In either
+    # case a newer, unexpired assignment must still supersede an expired one.
+    query = (
+        "SELECT MAX(t.rollout_id) FROM rollout_targets t "
+        "JOIN devices d ON d.installation_id=t.installation_id "
+        "WHERE t.rollout_id IN (SELECT id FROM rollouts WHERE kind='candidate') "
+    )
+    if len(installations) <= probe_limit:
+        placeholders = ",".join("?" for _ in installations)
+        query += f"AND t.installation_id IN ({placeholders}) "
+    else:
+        installations = []
+    for row in connection.execute(query + "GROUP BY t.installation_id", installations):
+        yield row[0]
+
+
 def prune_history(connection, now):
     """Bound history while preserving live stable fallback and candidate assignments."""
     cutoff = now - 180 * 86400
@@ -271,16 +305,7 @@ def prune_history(connection, now):
         if latest:
             keep.update(item for item in latest if item is not None)
     if "candidate" in expired.values():
-        # Look up targets by candidate rollout ID, including newer assignments.
-        keep.update(
-            row[0]
-            for row in connection.execute(
-                "SELECT MAX(t.rollout_id) FROM rollout_targets t "
-                "JOIN devices d ON d.installation_id=t.installation_id "
-                "WHERE t.rollout_id IN (SELECT id FROM rollouts WHERE kind='candidate') "
-                "GROUP BY t.installation_id"
-            )
-        )
+        keep.update(_candidate_assignments_to_keep(connection, cutoff))
     for rollout_id in expired:
         if rollout_id in keep:
             continue
