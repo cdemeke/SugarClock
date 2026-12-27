@@ -379,6 +379,10 @@
             "$ref": "#/$defs/command"
           }
         },
+        "auto_update_disabled_ack": {
+          "$ref": "#/$defs/uuid",
+          "description": "Current target with a recent recorded auto_update_disabled deferral. Applies only to this check-in."
+        },
         "update_offer": {
           "anyOf": [
             {

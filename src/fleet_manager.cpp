@@ -550,7 +550,7 @@ static bool handle_command(JsonObjectConst command) {
     return post_result(id, "failed", "unsupported_command");
 }
 
-static void handle_update_offer(JsonObjectConst offer, bool manual) {
+static void handle_update_offer(JsonObjectConst offer, bool manual, JsonString disabled_ack) {
     if (offer.isNull() || pending_ota_command[0] || ota_is_busy()) return;
     const char* id = offer["target_id"] | "";
     const char* version = offer["version"] | "";
@@ -558,7 +558,10 @@ static void handle_update_offer(JsonObjectConst offer, bool manual) {
     const char* local_block = fleet_local_install_block(
         manual, config_get().auto_update_enabled && maintenance_automatic, minute_in_window());
     if (local_block) {
-        post_result(id, "deferred", local_block, nullptr, true);
+        // Only this check-in can acknowledge the current target. Never skip
+        // window reports: changing poll timing can miss a short window.
+        if (strcmp(local_block, "auto_update_disabled") != 0 || disabled_ack != JsonString(id))
+            post_result(id, "deferred", local_block, nullptr, true);
         return;
     }
     if (!save_pending_ota(id, version, offer["channel"] | "")) {
@@ -697,7 +700,8 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
         break;
     }
     if (!restart_requested && allow_offer)
-        handle_update_offer(result["update_offer"].as<JsonObjectConst>(), manual);
+        handle_update_offer(result["update_offer"].as<JsonObjectConst>(), manual,
+                            result["auto_update_disabled_ack"].as<JsonString>());
     return true;
 }
 

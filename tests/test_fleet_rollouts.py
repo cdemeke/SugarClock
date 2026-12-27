@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db, migrate
 from fleet.sugarfleet.security import hash_device_credential
@@ -83,7 +84,7 @@ class RolloutTests(unittest.TestCase):
             headers=self.admin,
         )
 
-    def check(self, installation, features=None, capable=True):
+    def check(self, installation, features=None, capable=True, automatic=None):
         value = {
             "installation_id": installation,
             "firmware_version": "1.0.0",
@@ -93,7 +94,85 @@ class RolloutTests(unittest.TestCase):
         }
         if features is not None:
             value["features"] = features
+        if automatic is not None:
+            value["maintenance_window"] = {
+                "timezone": "UTC", "days": [1], "start": "03:00", "end": "04:00",
+                "automatic_install": automatic,
+            }
         return self.client.post("/device/v1/check-in", json=value, headers=self.auth)
+
+    def test_disabled_receipt_requires_a_recent_result_and_does_not_renew_it(self):
+        clock = self.clock()
+        self.create(self.release(), percentage=100)
+        ack = "auto_update_disabled_ack"
+        initial = self.check(clock, automatic=False).json
+        self.assertNotIn(ack, initial)
+        offer = initial["update_offer"]
+        target = offer["target_id"]
+        path = f"/device/v1/updates/{target}/result"
+        body = {"installation_id": clock, "status": "deferred", "reason": "auto_update_disabled"}
+        recorded = now_epoch()
+        with mock.patch("fleet.sugarfleet.rollouts.now_epoch", return_value=recorded):
+            self.assertEqual(self.client.post(path, json=body, headers=self.auth).status_code, 200)
+
+        for age in (-1, 0, 3600, 7199, 7200):
+            with self.subTest(age=age), mock.patch(
+                "fleet.sugarfleet.device.now_epoch", return_value=recorded + age
+            ):
+                reply = self.check(clock, automatic=False).json
+                self.assertEqual(reply["update_offer"], offer)
+                self.assertEqual(reply.get(ack), target if 0 <= age < 7200 else None)
+                with self.app.app_context():
+                    row = get_db().execute(
+                        "SELECT t.updated_at,d.last_checkin_at FROM rollout_targets t "
+                        "JOIN devices d USING(installation_id) WHERE t.id=?", (target,)
+                    ).fetchone()
+                    self.assertEqual(tuple(row), (recorded, recorded + age))
+
+        # Legacy clients can continue reporting the same result.
+        self.assertEqual(self.client.post(path, json=body, headers=self.auth).json["status"], "recorded")
+        self.assertNotIn(ack, self.check(clock).json)
+        self.assertNotIn(ack, self.check(clock, automatic=True).json)
+        self.assertEqual(self.check(clock, automatic=False).json[ack], target)
+        body["reason"] = "outside_maintenance_window"
+        self.assertEqual(self.client.post(path, json=body, headers=self.auth).status_code, 200)
+        self.assertNotIn(ack, self.check(clock, automatic=False).json)
+
+    def test_disabled_receipt_is_scoped_to_the_current_offer_without_commands(self):
+        clock, other = self.clock(), self.clock()
+        self.create(self.release(), percentage=100)
+        ack = "auto_update_disabled_ack"
+        target = self.check(clock, automatic=False).json["update_offer"]["target_id"]
+        path = f"/device/v1/updates/{target}"
+        body = {"installation_id": clock, "status": "deferred", "reason": "auto_update_disabled"}
+        self.assertEqual(self.client.post(path + "/result", json=body, headers=self.auth).status_code, 200)
+        self.assertEqual(self.check(clock, automatic=False).json[ack], target)
+        self.assertNotIn(ack, self.check(other, automatic=False).json)
+        self.assertNotIn(ack, self.check(clock, capable=False, automatic=False).json)
+        response = self.client.post(
+            "/admin/api/devices/1/commands", json={"type": "ota_check", "payload": {}}, headers=self.admin
+        )
+        self.assertEqual(response.status_code, 201)
+        reply = self.check(clock, automatic=False).json
+        self.assertNotIn(ack, reply)
+        self.assertEqual(reply["commands"][0]["type"], "ota_check")
+        result = self.client.post(
+            "/device/v1/commands/" + reply["commands"][0]["id"] + "/result",
+            json={"installation_id": clock, "status": "succeeded"}, headers=self.auth,
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.check(clock, automatic=False).json[ack], target)
+
+        # Authorization leaves the previous reason on the installing row.
+        authorized = self.client.post(path + "/authorize", json={"installation_id": clock}, headers=self.auth)
+        self.assertTrue(authorized.json["authorized"])
+        self.assertNotIn(ack, authorized.json)
+        self.assertNotIn(ack, self.check(clock, automatic=False).json)
+        self.assertEqual(self.client.post(path + "/result", json=body, headers=self.auth).status_code, 200)
+        self.create(self.release("1.2.0"), percentage=100)
+        new = self.check(clock, automatic=False).json
+        self.assertNotEqual(new["update_offer"]["target_id"], target)
+        self.assertNotIn(ack, new)
 
     def test_frozen_cohort_expansion_and_legacy_exclusion(self):
         ids = [self.clock() for _ in range(20)]
@@ -612,8 +691,6 @@ class RolloutTests(unittest.TestCase):
             )
 
     def test_registration_race_rechecks_identity_under_write_lock(self):
-        from unittest import mock
-
         installation = str(uuid.uuid4())
         body = {
             "installation_id": installation,

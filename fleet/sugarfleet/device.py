@@ -18,6 +18,7 @@ from .util import ApiError, error_response, json_body, json_text, now_epoch, val
 from .validation import validate_checkin, validate_register, validate_result
 
 bp = Blueprint("device", __name__, url_prefix="/device/v1")
+DISABLED_ACK_SECONDS = 2 * 60 * 60
 
 
 def _refresh_detected_location(device, now):
@@ -252,6 +253,7 @@ def check_in():
         "ORDER BY created_at, id LIMIT 16",
         (device["id"], now),
     ).fetchall()
+    receipt = {}
     if pending:
         command_ids = [row["id"] for row in pending]
         placeholders = ",".join("?" for _ in command_ids)
@@ -260,12 +262,28 @@ def check_in():
             f"attempt_count=attempt_count+1 WHERE id IN ({placeholders})",
             (now, *command_ids),
         )
+    elif (
+        update_offer
+        and value.get("maintenance_window", {}).get("automatic_install") is False
+        and current_device["last_ota_result"] == "deferred"
+    ):
+        # Only acknowledge a real result for this immutable attempt. Never
+        # infer a deferral from settings or refresh its timestamp on check-in.
+        target_id = update_offer["target_id"]
+        if connection.execute(
+            "SELECT 1 FROM rollout_targets WHERE id=? AND installation_id=? "
+            "AND status='deferred' AND reason='auto_update_disabled' "
+            "AND updated_at>? AND updated_at<=?",
+            (target_id, current_device["installation_id"], now - DISABLED_ACK_SECONDS, now),
+        ).fetchone():
+            receipt["auto_update_disabled_ack"] = target_id
     connection.commit()
     _refresh_detected_location(device, now)
     return {
         "server_time": now,
         "next_checkin_seconds": current_app.config["DEVICE_CHECKIN_SECONDS"],
         "update_offer": update_offer,
+        **receipt,
         "commands": [
             {
                 "id": row["id"],

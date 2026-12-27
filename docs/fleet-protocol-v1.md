@@ -131,6 +131,21 @@ require a previously recorded authorization. Firmware success requires the
 running image to be bootloader `VALID` and no longer pending verification; merely
 checking in on a version is not success.
 
+When automatic installs are disabled and no commands are pending, a check-in
+response may include `auto_update_disabled_ack`. This is the current offer's
+target UUID if Fleet recorded `deferred/auto_update_disabled` for that installation
+and target less than two hours ago and the device's last OTA result is still
+`deferred`. The clock rechecks local policy on every offer. Only an exact UUID
+match in this response can suppress another identical disabled result. Older
+clocks ignore the field and older services omit it. Other reasons, including
+waiting for a maintenance window, continue to report as before.
+
+The target's `updated_at` remains the time of the last actual update to the
+target. Check-ins refresh device activity independently. The next disabled
+offer without an acknowledgment triggers a fresh report, including at expiry
+or if the stored time is in the future. The acknowledgment grants no install
+permission and is never persisted.
+
 The clock persists the attempt UUID, version/channel, authorization-start marker,
 and deferred/failure outcome across reboot. A reboot before authorization defers;
 an interrupted authorized attempt fails unless boot state establishes validation
