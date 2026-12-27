@@ -555,7 +555,9 @@ class LocalClockNetwork(
 
     private var lastSweepMs: Long? = null
     private var sweepOwner: Job? = null
-    private var retryAfterMs: Long? = null
+    private class ForegroundRetry(val afterMs: Long, val availability: Boolean)
+    private var retry: ForegroundRetry? = null
+    internal val canRetryAvailability: Boolean get() = retry?.availability == true
     private var lastRetryMs: Long? = null
     private var activeSearches = 0
 
@@ -577,32 +579,34 @@ class LocalClockNetwork(
 
     fun shouldSweep(now: Long = nowMs()): Boolean {
         val last = lastSweepMs ?: return true
-        val retryAfter = retryAfterMs
-        if (retryAfter != null) return activeSearches == 0 && now >= retryAfter
+        retry?.let { return activeSearches == 0 && now >= it.afterMs }
         return now - last >= minimumSweepIntervalMs
     }
 
     // Only the current automatic search can earn a retry. A manual search supersedes it.
-    internal fun interruptForBackground(owner: Job?): Boolean {
-        if (owner == null || !owner.isActive || owner !== sweepOwner || activeSearches != 1) return false
+    internal fun interruptForBackground(owner: Job?, availability: Boolean = false) {
+        if (owner == null || !owner.isActive || owner !== sweepOwner || activeSearches != 1) return
         val now = nowMs()
         // Share one early retry per two minutes across reconnect and My Clocks.
-        if (lastRetryMs?.let { now - it < FOREGROUND_RETRY_INTERVAL_MS } == true) return false
-        retryAfterMs = now + 1_000L
-        return true
+        if (lastRetryMs?.let { now - it < FOREGROUND_RETRY_INTERVAL_MS } == true) return
+        retry = ForegroundRetry(now + 1_000L, availability)
+    }
+
+    internal suspend fun discoverAutomatically(earlyAvailability: Boolean = false): List<LocalClockCandidate> {
+        coroutineContext.ensureActive()
+        // A pending retry can outlive either cooldown. Charge only a search that bypasses one.
+        val now = nowMs()
+        val earlySweep = lastSweepMs?.let { now - it < minimumSweepIntervalMs } == true
+        if (retry != null && (earlySweep || earlyAvailability)) lastRetryMs = now
+        return discover()
     }
 
     suspend fun discover(): List<LocalClockCandidate> {
         coroutineContext.ensureActive()
         val owner = coroutineContext[Job]
         sweepOwner = owner
-        val now = nowMs()
-        val previous = lastSweepMs
-        if (retryAfterMs != null && previous != null && now - previous < FOREGROUND_RETRY_INTERVAL_MS) {
-            lastRetryMs = now
-        }
-        lastSweepMs = now
-        retryAfterMs = null
+        lastSweepMs = nowMs()
+        retry = null
         activeSearches += 1
         _searching.value = true
         try {

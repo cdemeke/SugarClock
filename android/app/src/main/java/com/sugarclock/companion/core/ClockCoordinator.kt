@@ -746,7 +746,7 @@ class ClockCoordinator(
     fun suspend() {
         foreground = false
         localNetwork?.let { net ->
-            if (net.interruptForBackground(availabilityJob)) lastAvailabilitySweepMs = null
+            net.interruptForBackground(availabilityJob, availability = true)
             net.interruptForBackground(reconnectJob)
             net.interruptForBackground(hostSearch)
         }
@@ -1033,7 +1033,7 @@ class ClockCoordinator(
             ?: pendingLocalClocks[id]?.identity ?: return
         hostSearch = scope.launch {
             try {
-                val found = net.discover()
+                val found = net.discoverAutomatically()
                 if (!isActive) return@launch
                 rememberLocalHosts(found)
                 if (found.any { it.identity == expected }) preferLocalNetwork()
@@ -1079,7 +1079,7 @@ class ClockCoordinator(
         val expected = _state.value.clocks.firstOrNull { it.peripheral == id }?.id
             ?: pendingLocalClocks[id]?.identity ?: return null
         if (!net.shouldSweep()) return null
-        val found = net.discover()
+        val found = net.discoverAutomatically()
         coroutineContext.ensureActive()
         rememberLocalHosts(found)
         val match = found.firstOrNull { it.identity == expected } ?: return null
@@ -1216,12 +1216,13 @@ class ClockCoordinator(
 
         val missing = others.filter { !found.containsKey(it.id) }
         val lastSweep = lastAvailabilitySweepMs
+        val due = lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs
         if (missing.isNotEmpty() && hostSearch == null && net.shouldSweep() &&
-            (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
+            (due || net.canRetryAvailability)
         ) {
             coroutineContext.ensureActive()
             lastAvailabilitySweepMs = nowMs()
-            val candidates = net.discover()
+            val candidates = net.discoverAutomatically(earlyAvailability = !due)
             rememberLocalHosts(candidates)
             for (candidate in candidates) {
                 if (missing.any { it.id == candidate.identity }) {

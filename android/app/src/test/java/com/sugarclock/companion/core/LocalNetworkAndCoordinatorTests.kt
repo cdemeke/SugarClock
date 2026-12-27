@@ -282,6 +282,44 @@ class LocalNetworkAndCoordinatorTests {
     }
 
     @Test
+    fun aMinuteAfterInterruptionOnlyMyClocksStillNeedsAnEarlyRetry() = runTest {
+        for (availability in listOf(false, true)) {
+            var now = 0L
+            var sweeps = 0
+            val started = List(3) { CompletableDeferred<Unit>() }
+            val http = StubLocalHTTP {
+                started[sweeps - 1].complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+            val net = LocalClockNetwork(http, http, hosts = { sweeps++; listOf("192.0.2.2") }, nowMs = { now })
+            val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+            val unknown = saved.copy(host = null)
+            model.applyPreviewState {
+                it.copy(clocks = listOf(unknown), selected = if (availability) null else unknown)
+            }
+            for (index in 0..1) {
+                now = index * 60_000L
+                model.resume()
+                val poll = if (availability) launch { model.refreshAvailability() } else null
+                testScheduler.runCurrent()
+                assertEquals(index + 1, sweeps)
+                started[index].await()
+                now += 1_000
+                model.suspend()
+                poll?.join()
+                net.searching.first { !it }
+            }
+            assertFalse(net.shouldSweep(61_999))
+            now = 62_000
+            model.resume()
+            if (availability) launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            assertEquals(if (availability) 2 else 3, sweeps)
+            model.suspend()
+        }
+    }
+
+    @Test
     fun manualDiscoveryKeepsItsCooldownAcrossAnOlderCancellation() = runTest {
         for (manualFirst in listOf(true, false)) {
             val started = CompletableDeferred<Unit>()
@@ -310,7 +348,10 @@ class LocalNetworkAndCoordinatorTests {
             model.refreshAvailability()
             assertEquals(2, sweeps)
             assertFalse(net.shouldSweep())
-            assertTrue(net.shouldSweep(30_000))
+            now = 30_000
+            assertTrue(net.shouldSweep())
+            model.refreshAvailability()
+            assertEquals(2, sweeps) // The manual search also superseded the My Clocks retry.
         }
     }
 
