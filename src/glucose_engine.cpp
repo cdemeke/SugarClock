@@ -1108,6 +1108,10 @@ void engine_loop() {
     }
 
     render_state(current_state);
+    // A queued alert can resume with less time left than one periodic refresh.
+    if (current_state == STATE_NOTIFY_DISPLAY || current_state == STATE_MESSAGE_DISPLAY) {
+        display_mark_message();
+    }
     if (refresh_pending) {
         display_show(/*force=*/true);
         refresh_pending = false;

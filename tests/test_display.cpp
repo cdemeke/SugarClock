@@ -111,10 +111,14 @@ int main() {
  now = 1200;
  submit(true, 40);
 
- // A pairing layer replaces the reading, so it gets only the normal repeats.
+ // A pairing layer replaces both priority layers. It gets only the normal repeats.
  display_begin_frame();
  display_draw_glucose(135, 1, false);
  display_show();
+ display_clear();
+ display_draw_text("ALERT", 0, 0, 1);
+ display_show();
+ display_mark_message();
  display_clear();
  display_draw_text("PAIR", 0, 0, 1);
  display_show();

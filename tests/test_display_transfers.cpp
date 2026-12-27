@@ -11,6 +11,26 @@ static void frame(unsigned elapsed) {
     display_end_frame();
 }
 
+static void test_message_replacement() {
+    strcpy(reading.message, "OK");
+    for (int i = 0; i < 40; ++i) frame(50);
+    assert(engine_get_state() == STATE_MESSAGE_DISPLAY);
+    const auto old = FastLED;
+
+    // A replacement in the same state has no fade to resend it. Three
+    // missed transfers used to leave the old text visible for 650 ms.
+    strcpy(reading.message, "STOP");
+    FastLED.drops_remaining = 3;
+    for (int i = 1; i <= 7; ++i) {
+        frame(50);
+        assert(FastLED.shows == old.shows + i);
+        const bool changed = memcmp(old.last, FastLED.last, sizeof(old.last)) != 0;
+        assert(changed == (i > 3));
+    }
+    frame(50);
+    assert(FastLED.shows == old.shows + 7);
+}
+
 static void test_stalled_startup() {
     cfg.auto_brightness = false;
     cfg.brightness = 1;
@@ -288,6 +308,10 @@ int main(int argc, char** argv) {
     frame(6000);
     frame(600);
     frame(600);
+    if (!strcmp(mode, "message-replacement")) {
+        test_message_replacement();
+        return 0;
+    }
     if (!strcmp(mode, "panel-reset")) {
         test_panel_reset();
         return 0;
