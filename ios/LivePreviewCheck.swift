@@ -13,6 +13,7 @@ struct FakeClock {
     var delay = 0.0
     /// The connection is lost after `delay` instead of answering.
     var drops = false
+    var dropCode: URLError.Code = .networkConnectionLost
     var identity: String { LocalClockIdentity.identity(fromMAC: mac)! }
 }
 
@@ -21,10 +22,10 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var clocks: [String: FakeClock] = [:]
     nonisolated(unsafe) private static var log: [String] = []
-    nonisolated(unsafe) private static var successors: [String: FakeClock] = [:]
+    nonisolated(unsafe) private static var successors: [String: [FakeClock]] = [:]
     static func place(_ clock: FakeClock?, at host: String) { lock.withLock { clocks[host] = clock } }
-    /// The address changes hands as soon as it has answered one more picture request.
-    static func replace(at host: String, with clock: FakeClock) { lock.withLock { successors[host] = clock } }
+    /// Queue a change of address owner after each successive picture request.
+    static func replace(at host: String, with clock: FakeClock) { lock.withLock { successors[host, default: []].append(clock) } }
     /// While held, the session's requests wait and only the poller is answered.
     nonisolated(unsafe) private static var held: Set<String> = []
     static func hold(_ host: String, _ on: Bool) { lock.withLock { if on { held.insert(host) } else { held.remove(host) } } }
@@ -33,7 +34,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
     }
 
     /// Nil when nothing answers at the address.
-    private static func answer(_ request: URLRequest) -> (HTTPURLResponse, Data, Double, Bool)? {
+    private static func answer(_ request: URLRequest) -> (HTTPURLResponse, Data, Double, URLError.Code?)? {
         lock.withLock {
             let url = request.url!, host = url.host!
             log.append(host + url.path)
@@ -44,7 +45,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
                 if clock.identityHeader { headers["X-Device-Id"] = clock.identity }
                 code = clock.status
                 if code == 200, request.value(forHTTPHeaderField: "If-None-Match") == clock.tag { code = 304 }
-                if let next = successors.removeValue(forKey: host) { clocks[host] = next }
+                if let next = successors[host]?.first { clocks[host] = next; successors[host]?.removeFirst() }
                 if code == 200 { body = Data(repeating: clock.pixel, count: 768) }
             case "/api/debug": body = Data(clock.readableIdentity ? "{\"mac\":\"\(clock.mac)\"}".utf8 : "{}".utf8)
             case "/api/status":
@@ -52,7 +53,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
             case "/api/config": body = Data(#"{"brightness":40,"wifi_ssid":"Home","configuration_saved":true}"#.utf8)
             default: body = Data("{}".utf8)
             }
-            return (HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!, body, clock.delay, clock.drops)
+            return (HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!, body, clock.delay, clock.drops ? clock.dropCode : nil)
         }
     }
 
@@ -61,13 +62,13 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
     private var reply: Timer?
     override func stopLoading() { reply?.invalidate() }
     override func startLoading() {
-        guard let (response, body, delay, drops) = Self.answer(request) else {
+        guard let (response, body, delay, failure) = Self.answer(request) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
         // All requests share one loading thread, so wait on its run loop.
         reply = .scheduledTimer(withTimeInterval: delay, repeats: false) { [self] _ in
-            if drops { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
+            if let failure { client?.urlProtocol(self, didFailWithError: URLError(failure)); return }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
@@ -91,7 +92,10 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
     }
     static func pause(_ milliseconds: Int) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
     static func until(_ what: String, line: UInt = #line, _ condition: () -> Bool) async {
-        for _ in 0..<1000 where !condition() { await pause(5) }
+        for _ in 0..<1000 {
+            if condition() { return }
+            await pause(5)
+        }
         expect(condition(), "Timed out: \(what)", line: line)
     }
     static func blank(_ poller: LiveDisplayPoller) -> Bool { !poller.hasFrame && !poller.live && poller.modeName.isEmpty }
@@ -177,6 +181,98 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         poller.stop()
     }
 
+    /// One quick loss gets a new picture. Success must not immediately renew the allowance.
+    static func quickLoss() async {
+        let host = "quick-loss", poller = LiveDisplayPoller()
+        defer { poller.stop() }
+        var drop = mine, next = mine
+        drop.delay = 0.03; drop.drops = true
+        next.delay = 0.03; next.tag = "new"; next.pixel = 8
+        ClockFixture.place(mine, at: host)
+        poller.start(host: host, expectedIdentity: mine.identity)
+        await until("verified picture") { poller.live }
+        ClockFixture.place(drop, at: host); ClockFixture.replace(at: host, with: next)
+        await until("dropped GET") { ClockFixture.count(host) >= 2 }
+        let start = ContinuousClock.now
+        await until("fresh picture") { poller.live && poller.rgb[0] == 8 }
+        let elapsed = start.duration(to: .now)
+        expect(elapsed < .seconds(1) && ClockFixture.count(host) == 3,
+               "Expected one fast retry, saw \(ClockFixture.count(host)) GETs in \(elapsed)")
+
+        ClockFixture.place(drop, at: host)
+        await until("another loss") { !poller.live }
+        await pause(800)
+        expect(ClockFixture.count(host) == 4 && poller.hasFrame, "A success bypassed the cooldown")
+    }
+
+    static func persistentLoss() async {
+        let host = "persistent-loss", poller = LiveDisplayPoller()
+        defer { poller.stop() }
+        var drop = mine
+        drop.drops = true
+        ClockFixture.place(mine, at: host)
+        poller.start(host: host, expectedIdentity: mine.identity)
+        await until("verified picture") { poller.live }
+        ClockFixture.place(drop, at: host)
+        await until("loss") { !poller.live }
+        await pause(800)
+        expect(ClockFixture.count(host) == 3 && poller.hasFrame, "Lost poll and retry count as one miss")
+        await until("second missed poll") { !poller.hasFrame }
+        await pause(400)
+        expect(ClockFixture.count(host) == 4, "A persistent outage kept retrying")
+    }
+
+    enum FailureCase: CaseIterable { case cold, connecting, timeout, slow, httpError, stopped, stepping }
+    static func ordinaryBackoff(_ scenario: FailureCase) async {
+        let host = "ordinary-\(scenario)".lowercased(), poller = LiveDisplayPoller()
+        defer { poller.stop() }
+        var drop = mine
+        drop.delay = scenario == .slow ? 0.3 : 0.08
+        drop.drops = scenario != .httpError
+        if scenario == .httpError { drop.status = 503 }
+        if scenario == .timeout { drop.dropCode = .timedOut }
+        ClockFixture.place(scenario == .cold ? drop : mine, at: host)
+        poller.start(host: host, expectedIdentity: mine.identity, sessionReady: scenario != .connecting)
+        if scenario != .cold {
+            await until("verified picture") { poller.live }
+            ClockFixture.place(drop, at: host)
+        }
+        let count = scenario == .cold ? 1 : 2
+        await until("failed request") { ClockFixture.count(host) >= count }
+        if scenario == .stopped { poller.stop() }
+        if scenario == .stepping {
+            await poller.step("next", using: ClockModel(enableBluetooth: false, loadSaved: false))
+        }
+        await pause(800)
+        expect(ClockFixture.count(host) == count + (scenario == .stepping ? 1 : 0), "Unexpected retry for \(scenario)")
+    }
+
+    /// The retry hits another clock. Even a matching ETag or a passing legacy
+    /// check after the wrong clock's picture cannot authorize its mode or bytes.
+    static func retryAfterHandover(header: Bool) async {
+        let host = "retry-handover-\(header)", poller = LiveDisplayPoller()
+        defer { poller.stop() }
+        var before = mine, after = other
+        before.identityHeader = header; after.identityHeader = header
+        ClockFixture.place(before, at: host)
+        poller.start(host: host, expectedIdentity: mine.identity)
+        await until("verified picture") { poller.live }
+        var drop = before
+        drop.drops = true
+        if !header { after.tag = "other" }
+        ClockFixture.place(drop, at: host); ClockFixture.replace(at: host, with: after)
+        if !header { ClockFixture.replace(at: host, with: before) }
+        let first = ClockFixture.count(host)
+        await until("retry") { ClockFixture.count(host) >= first + 2 }
+        if header {
+            await until("wrong clock's 304") { !poller.hasFrame }
+        } else {
+            await until("rechecked picture") { poller.live }
+            expect(ClockFixture.count(host, "/api/debug") == 4, "Legacy retry reused a pre-loss check")
+        }
+        expect(poller.rgb[0] == 7 && poller.modeName == "Blood Sugar", "A retry published the wrong clock")
+    }
+
     /// The address changes hands while the picture is stopped, for example in the background.
     static func replacedWhileStopped(_ host: String) async {
         var before = mine, after = other
@@ -195,7 +291,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
 
     /// A slow picture request must not undo a newer one from the same clock,
     /// whether it is answered or lost.
-    static func lateReply(_ host: String, drops: Bool) async {
+    static func lateReply(_ host: String, drops: Bool, duringRetry: Bool = false) async {
         var clock = mine
         clock.tag = "\"first\""
         ClockFixture.place(clock, at: host)
@@ -204,9 +300,15 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
         poller.start(host: host, expectedIdentity: mine.identity)
         await until("first picture") { poller.live }
         clock.tag = "\"second\""; clock.pixel = 5; clock.delay = 0.6; clock.drops = drops
-        ClockFixture.place(clock, at: host)
         let asked = ClockFixture.count(host)
-        await until("slow request") { ClockFixture.count(host) > asked }
+        if duringRetry {
+            var drop = mine
+            drop.drops = true
+            ClockFixture.place(drop, at: host); ClockFixture.replace(at: host, with: clock)
+        } else {
+            ClockFixture.place(clock, at: host)
+        }
+        await until("slow request") { ClockFixture.count(host) >= asked + (duringRetry ? 2 : 1) }
         clock.tag = "\"third\""; clock.pixel = 6; clock.delay = 0; clock.drops = false
         ClockFixture.place(clock, at: host)
         await poller.step("next", using: model)
@@ -430,6 +532,7 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
                 }
             }
             for header in [true, false] {
+                group.addTask { await retryAfterHandover(header: header) }
                 group.addTask { await replacedAfterPicture("handover-late-\(header)", header: header) }
                 group.addTask { await switchedDuringStepRequest("\(header)", header: header) }
                 group.addTask { await clockReplaced("replaced-\(header)", header: header) }
@@ -438,8 +541,13 @@ final class ClockFixture: URLProtocol, LocalHTTP, @unchecked Sendable {
             for status in [200, 204] {
                 group.addTask { await replacedBeforeIdentityCheck("handover-\(status)", status: status) }
             }
+            group.addTask { await quickLoss() }
+            group.addTask { await persistentLoss() }
+            for scenario in FailureCase.allCases { group.addTask { await ordinaryBackoff(scenario) } }
             group.addTask { await lateReply("late-reply", drops: false) }
             group.addTask { await lateReply("late-loss", drops: true) }
+            group.addTask { await lateReply("late-retry", drops: false, duringRetry: true) }
+            group.addTask { await lateReply("late-retry-loss", drops: true, duringRetry: true) }
             group.addTask { await replacedAfterLoss("handover-loss") }
             group.addTask { await replacedWhileStopped("handover-stopped") }
             group.addTask { await unreadableIdentity("unreadable") }

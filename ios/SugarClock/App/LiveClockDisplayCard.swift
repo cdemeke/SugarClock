@@ -29,6 +29,8 @@ import SwiftUI
     private var addressVerified = false
     private var consecutiveFailures = 0
     private var etag: String?
+    /// Even alternating losses and good pictures get at most one extra poll per five seconds.
+    private var nextLossRetry = ContinuousClock.now
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -84,7 +86,7 @@ import SwiftUI
             guard let self else { return }
             var pacing = LivePreviewPacing()
             while !Task.isCancelled {
-                let reply = await self.fetchOnce(host: host, expectedIdentity: expectedIdentity)
+                let reply = await self.fetchOnce(host: host, expectedIdentity: expectedIdentity, polling: true)
                 let delayMs = pacing.wait(reply, sessionReady: self.sessionReady)
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
@@ -188,26 +190,29 @@ import SwiftUI
     /// `/api/debug` is a separate request: the address could change hands in
     /// between. So its picture counts only between two passing checks, and the
     /// first one is asked for again. Unnamed replies are treated as another clock's.
-    private func namedReply(for req: URLRequest, host: String, expectedIdentity: String) async throws -> (Data, URLResponse) {
+    private func namedReply(for req: URLRequest, host: String, expectedIdentity: String, request: Int) async throws -> (Data, URLResponse) {
         let checkedBefore = addressVerified, started = generation
         let (data, response) = try await session.data(for: req)
+        guard !Task.isCancelled, generation == started, request > lastReply else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse, [200, 204, 304].contains(http.statusCode),
               Self.headerIdentity(http) == nil else {
-            if generation == started { addressVerified = false }
+            addressVerified = false
             return (data, response)
         }
         let matches = await verifyIdentity(host: host, expectedIdentity: expectedIdentity)
-        guard generation == started else { throw CancellationError() }
+        guard !Task.isCancelled, generation == started, request > lastReply else { throw CancellationError() }
         addressVerified = matches
         guard matches else { return (data, response) }
-        guard checkedBefore else { return try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity) }
+        guard checkedBefore else {
+            return try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity, request: request)
+        }
         var headers = http.allHeaderFields as? [String: String] ?? [:]
         headers["X-Device-Id"] = expectedIdentity
         return (data, HTTPURLResponse(url: http.url ?? req.url!, statusCode: http.statusCode,
                                       httpVersion: nil, headerFields: headers) ?? response)
     }
 
-    private func fetchOnce(host: String, expectedIdentity: String) async -> Int {
+    private func fetchOnce(host: String, expectedIdentity: String, polling: Bool = false) async -> Int {
         guard let url = URL(string: "http://\(host)/api/display/frame") else { return 1500 }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -215,8 +220,10 @@ import SwiftUI
         let started = generation
         lastRequest += 1
         let request = lastRequest
+        let mayRetry = polling && sessionReady && live && hasFrame && !switching
+        let sent = ContinuousClock.now
         do {
-            let (data, response) = try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity)
+            let (data, response) = try await namedReply(for: req, host: host, expectedIdentity: expectedIdentity, request: request)
             guard !Task.isCancelled, generation == started, request > lastReply,
                   let http = response as? HTTPURLResponse else { return 500 }
             lastReply = request
@@ -253,8 +260,19 @@ import SwiftUI
                 return 350
             }
         } catch {
-            guard generation == started, request > lastReply else { return 500 }
+            guard !Task.isCancelled, generation == started, request > lastReply else { return 500 }
+            lastReply = request
             addressVerified = false
+            let now = ContinuousClock.now
+            if mayRetry, !switching, request == lastRequest, live,
+               (error as? URLError)?.code == .networkConnectionLost,
+               sent.duration(to: now) <= .milliseconds(150), now >= nextLossRetry {
+                // Treat the pair as one poll for failure accounting. Start over
+                // with fresh identity checks, including both checks on older clocks.
+                nextLossRetry = now.advanced(by: .seconds(5))
+                live = false
+                return await fetchOnce(host: host, expectedIdentity: expectedIdentity)
+            }
             recordFailure()
             return 1500
         }
