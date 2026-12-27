@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 #include <thread>
 
 static AppConfig cfg{};
@@ -39,7 +40,11 @@ static void check_hole(bool urgent) {
     ++now_ms;
     notify_loop();
     expect("B", !urgent);
-    now_ms += 23000;
+    // Covering B neither pauses its original deadline nor restarts its buzzer.
+    now_ms += 22999;
+    notify_loop();
+    expect("B", !urgent);
+    ++now_ms;
     notify_loop();
     expect("");
 }
