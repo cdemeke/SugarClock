@@ -141,6 +141,11 @@ final class WiFiScan: ObservableObject {
     @Published private var activeID: UUID?
     var isScanning: Bool { activeID != nil }
 
+    // An empty, finished scan already shows a text field.
+    func offersManualEntry(for state: SetupState) -> Bool {
+        !state.configureWiFiOnDevice && !state.showManualWiFiEntry && (isScanning || !networks.isEmpty)
+    }
+
     func cancel() {
         activeID = nil
     }

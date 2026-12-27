@@ -8,7 +8,7 @@ struct WiFiView: View {
 
     @EnvironmentObject var state: SetupState
     @StateObject private var scan = WiFiScan()
-    @State private var showManualEntry: Bool = false
+    @FocusState private var focusNetworkName: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -47,6 +47,7 @@ struct WiFiView: View {
                         state.configureWiFiOnDevice.toggle()
                         if state.configureWiFiOnDevice {
                             scan.cancel()
+                            state.showManualWiFiEntry = false
                             state.wifiSSID = ""
                             state.wifiPassword = ""
                         } else {
@@ -66,7 +67,7 @@ struct WiFiView: View {
 
                     Spacer()
 
-                    if !showManualEntry {
+                    if !state.showManualWiFiEntry {
                         Button(action: { scan.start(for: state) }) {
                             HStack(spacing: 4) {
                                 if scan.isScanning {
@@ -82,14 +83,19 @@ struct WiFiView: View {
                     }
                 }
 
-                if showManualEntry {
+                if state.showManualWiFiEntry {
                     // Manual entry mode
                     TextField("WiFi network name", text: $state.wifiSSID)
                         .textFieldStyle(.roundedBorder)
+                        .focused($focusNetworkName)
+                        .onAppear { focusNetworkName = true }
 
                     Button(action: {
-                        showManualEntry = false
-                        scan.start(for: state)
+                        state.showManualWiFiEntry = false
+                        // Reuse an in-flight scan or its results. Retry an empty scan.
+                        if !scan.isScanning && scan.networks.isEmpty {
+                            scan.start(for: state)
+                        }
                     }) {
                         Text("Show available networks")
                             .font(.caption)
@@ -107,12 +113,6 @@ struct WiFiView: View {
                     .frame(maxHeight: 160)
                     .background(Color(nsColor: .controlBackgroundColor))
                     .cornerRadius(8)
-
-                    Button(action: { showManualEntry = true }) {
-                        Text("Enter network name manually")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
                 } else if scan.isScanning {
                     // Scanning in progress
                     HStack(spacing: 8) {
@@ -133,6 +133,14 @@ struct WiFiView: View {
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
+                }
+
+                if scan.offersManualEntry(for: state) {
+                    Button(action: { state.showManualWiFiEntry = true }) {
+                        Text("Enter network name manually")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
             .disabled(state.configureWiFiOnDevice)

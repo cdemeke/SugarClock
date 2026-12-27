@@ -86,6 +86,14 @@ final class SetupState: ObservableObject {
 
     // An intentionally cleared name is still a choice, even after leaving and returning.
     private(set) var canPrefillWiFi = true
+
+    // A late lookup must not fill the field while the user is about to type.
+    @Published var showManualWiFiEntry = false {
+        didSet {
+            if showManualWiFiEntry { canPrefillWiFi = false }
+        }
+    }
+
     @Published var wifiSSID: String = "" {
         didSet { canPrefillWiFi = false }
     }

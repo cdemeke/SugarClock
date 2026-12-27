@@ -49,7 +49,63 @@ struct MacWiFiTests {
         precondition(!scan.isScanning && scan.networks == ["Home", "Nearby"])
     }
 
+    static func testManualEntryDuringScan() async {
+        let state = SetupState()
+        state.currentStep = 2
+        let scan = WiFiScan()
+        let pending = start(scan, state, current: "Late")
+        precondition(scan.networks.isEmpty && scan.offersManualEntry(for: state))
+
+        state.showManualWiFiEntry = true
+        precondition(!scan.offersManualEntry(for: state) && scan.isScanning)
+        await finish(pending)
+        precondition(state.showManualWiFiEntry && state.wifiSSID.isEmpty && !state.canAdvance)
+        precondition(scan.networks == ["Late", "Nearby"] && !scan.isScanning)
+
+        state.wifiSSID = "Hidden"
+        state.goNext()
+        state.goBack()
+        precondition(state.showManualWiFiEntry && state.canAdvance)
+        state.showManualWiFiEntry = false
+        precondition(scan.offersManualEntry(for: state))
+        let refresh = start(scan, state, current: "Other", prefill: false)
+        state.showManualWiFiEntry = true
+        await finish(refresh)
+        precondition(state.showManualWiFiEntry && state.wifiSSID == "Hidden")
+        precondition(scan.networks == ["Other", "Nearby"])
+    }
+
+    static func testReturnToPickerBeforeLookup() async {
+        let state = SetupState()
+        state.currentStep = 2
+        let scan = WiFiScan()
+        let pending = start(scan, state)
+        state.showManualWiFiEntry = true
+        state.showManualWiFiEntry = false
+        precondition(scan.isScanning && scan.offersManualEntry(for: state))
+        await finish(pending)
+        precondition(state.wifiSSID.isEmpty && scan.networks == ["Home", "Nearby"])
+    }
+
+    static func testEmptyScan() async {
+        let state = SetupState()
+        state.currentStep = 2
+        let scan = WiFiScan()
+        let queue = DispatchQueue(label: "empty")
+        queue.suspend()
+        scan.start(for: state, prefill: true, queue: queue, currentSSID: { nil }, scan: { _ in [] })
+        precondition(scan.offersManualEntry(for: state))
+        await finish(queue)
+        precondition(!scan.isScanning && !scan.offersManualEntry(for: state))
+        state.wifiSSID = "Hidden"
+        await finish(start(scan, state, prefill: false))
+        precondition(state.wifiSSID == "Hidden" && scan.offersManualEntry(for: state))
+    }
+
     static func main() async {
+        await testManualEntryDuringScan()
+        await testReturnToPickerBeforeLookup()
+        await testEmptyScan()
         await testPrefillBeforeNearbyResults()
 
         let scan = WiFiScan()
@@ -101,6 +157,7 @@ struct MacWiFiTests {
         scan.cancel()
         await finish(pending)
         precondition(skipped.wifiSSID.isEmpty && !scan.isScanning)
+        precondition(!scan.offersManualEntry(for: skipped))
         scan.start(for: skipped, prefill: true, currentSSID: { fatalError("Unexpected lookup") },
                    scan: { _ in fatalError("Unexpected scan") })
         precondition(!scan.isScanning && skipped.canAdvance)
