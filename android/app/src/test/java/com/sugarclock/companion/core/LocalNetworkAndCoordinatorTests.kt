@@ -4,9 +4,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 private class StubLocalHTTP(
     private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
@@ -118,6 +121,137 @@ class LocalNetworkAndCoordinatorTests {
         assertEquals("192.168.1.3", model.state.value.clocks.last().host)
         assertTrue(prefs.getString("clocks.v1")!!.contains("192.168.1.3"))
         assertEquals(6, http.requests.size)
+    }
+
+    @Test
+    fun availabilityShowsMovedClockAfterIdentityButWaitsForSweepToSaveRoute() = runTest {
+        val verifying = CompletableDeferred<Unit>()
+        val verify = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val moved = "192.168.1.3"
+        val duplicate = "192.168.1.10"
+        val calls = AtomicInteger()
+        val http = object : LocalHTTP {
+            override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                calls.incrementAndGet()
+                return when (request.url.substringAfter("http://").substringBefore('/')) {
+                    office.host -> probeReply(request, "0c:79:17:21:57:88")
+                    bedroom.host -> probeReply(request, "aa:79:17:21:57:88")
+                    moved -> {
+                        if (request.url.endsWith("/api/debug")) {
+                            verifying.complete(Unit)
+                            verify.await()
+                        }
+                        probeReply(request, "0d:79:17:21:57:88")
+                    }
+                    duplicate -> {
+                        finish.await()
+                        probeReply(request, "0d:79:17:21:57:88")
+                    }
+                    else -> throw java.net.SocketTimeoutException()
+                }
+            }
+        }
+        val net = LocalClockNetwork(probeHttp = http, hosts = { listOf(duplicate, moved, "192.168.1.4") })
+        val prefs = MemoryPreferencesStore()
+        val model = ClockCoordinator(StubConnectionTransport(), net, prefs, scope = backgroundScope)
+        model.applyPreviewState { it.copy(clocks = listOf(office, bedroom)) }
+        val refresh = launch { model.refreshAvailability() }
+        verifying.await()
+        assertEquals(ClockAvailability.Checking, model.state.value.availability[bedroom.id])
+        verify.complete(Unit)
+        val early = model.state.first { it.availability[bedroom.id] == ClockAvailability.OnWiFi(moved) }
+        assertTrue(net.searching.value)
+        assertEquals("Connected", early.listStatus(bedroom)?.second)
+        assertEquals(listOf(office, bedroom), early.clocks)
+        assertNull(prefs.getString("clocks.v1"))
+        assertNull(early.activeLink)
+        assertFalse(early.sessionReady)
+        finish.complete(Unit)
+        refresh.join()
+        assertEquals(duplicate, model.state.value.clocks.last().host)
+        assertEquals(ClockAvailability.OnWiFi(duplicate), model.state.value.availability[bedroom.id])
+        assertTrue(prefs.getString("clocks.v1")!!.contains(duplicate))
+        assertEquals(9, calls.get())
+    }
+
+    @Test
+    fun availabilitySkipsSweepProgressForStaleRepliesAndBatchedLists() = runTest {
+        val unknown = bedroom.copy(host = null)
+        val pair = listOf(unknown, office.copy(host = null))
+        suspend fun checkPending(
+            clocks: List<SavedClock> = pair,
+            change: suspend (ClockCoordinator, LocalClockNetwork) -> Unit = { _, _ -> },
+        ) {
+            val verifying = CompletableDeferred<Unit>()
+            val verify = CompletableDeferred<Unit>()
+            val http = StubLocalHTTP { request ->
+                if (request.url.endsWith("/api/debug")) {
+                    verifying.complete(Unit)
+                    verify.await()
+                }
+                probeReply(request, "0d:79:17:21:57:88")
+            }
+            var searches = 0
+            val net = LocalClockNetwork(probeHttp = http, hosts = {
+                if (++searches == 1) listOf("192.168.1.3") else emptyList()
+            })
+            val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope)
+            model.applyPreviewState { it.copy(clocks = clocks) }
+            val refresh = launch { model.refreshAvailability() }
+            verifying.await()
+            change(model, net)
+            // Observe every publication before the normal end-of-sweep reconciliation.
+            val observer = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                model.state.collect {
+                    if (net.searching.value) assertFalse(it.availability[bedroom.id] is ClockAvailability.OnWiFi)
+                }
+            }
+            verify.complete(Unit)
+            refresh.join()
+            observer.cancel()
+        }
+
+        checkPending { model, _ -> model.applyPreviewState { it.copy(selected = unknown) } }
+        checkPending { model, _ -> model.remove(unknown) }
+        checkPending { model, _ -> model.applyPreviewState { it.copy(clocks = listOf(bedroom, office)) } }
+        checkPending { model, _ -> model.remove(office) }
+        checkPending { model, _ ->
+            model.suspend()
+            model.resume()
+        }
+        checkPending { model, _ -> model.refreshAvailability() }
+        checkPending { _, net -> net.discover() }
+        checkPending(listOf(unknown))
+        checkPending(pair + unknown)
+        checkPending(pair + List(7) { SavedClock("id$it", "p$it", "Clock $it") })
+    }
+
+    @Test
+    fun availabilityIgnoresLateIdentityAfterLeavingMyClocks() = runTest {
+        val verifying = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = StubLocalHTTP { request ->
+            if (request.url.endsWith("/api/debug")) {
+                verifying.complete(Unit)
+                // A blocking HTTP read may still return after cancellation.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+            }
+            probeReply(request, "0d:79:17:21:57:88")
+        }
+        val net = LocalClockNetwork(probeHttp = http, hosts = { listOf("192.168.1.3") })
+        val prefs = MemoryPreferencesStore()
+        val model = ClockCoordinator(StubConnectionTransport(), net, prefs, scope = backgroundScope)
+        model.applyPreviewState { it.copy(clocks = listOf(office.copy(host = null), bedroom.copy(host = null))) }
+        val refresh = launch { model.refreshAvailability() }
+        verifying.await()
+        val before = model.state.value
+        refresh.cancel()
+        release.complete(Unit)
+        refresh.join()
+        assertEquals(before, model.state.value)
+        assertNull(prefs.getString("clocks.v1"))
+        assertFalse(net.searching.value)
     }
 
     @Test

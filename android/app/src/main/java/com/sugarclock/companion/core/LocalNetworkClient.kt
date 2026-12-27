@@ -2,6 +2,7 @@ package com.sugarclock.companion.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -554,6 +555,7 @@ class LocalClockNetwork(
 
     private var lastSweepMs: Long? = null
     private var activeSearches = 0
+    private var sweepNumber = 0
 
     fun client(host: String, expecting: String? = null): LocalNetworkClockClient =
         LocalNetworkClockClient(host = host, http = http, expecting = expecting)
@@ -576,7 +578,12 @@ class LocalClockNetwork(
         return now - last >= minimumSweepIntervalMs
     }
 
-    suspend fun discover(): List<LocalClockCandidate> {
+    suspend fun discover(
+        onFound: (suspend (LocalClockCandidate) -> Unit)? = null,
+    ): List<LocalClockCandidate> {
+        val sweep = ++sweepNumber
+        // Report verified replies on the caller's dispatcher, still owned by each probe's job.
+        val caller = coroutineContext.minusKey(Job)
         lastSweepMs = nowMs()
         activeSearches += 1
         _searching.value = true
@@ -586,9 +593,13 @@ class LocalClockNetwork(
             val found = coroutineScope {
                 addresses.map { host ->
                     async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            probeHost(host, probeHttp)
+                        val candidate = semaphore.withPermit { probeHost(host, probeHttp) }
+                        if (candidate != null && onFound != null) {
+                            withContext(caller) {
+                                if (sweep == sweepNumber) onFound(candidate)
+                            }
                         }
+                        candidate
                     }
                 }.awaitAll().filterNotNull()
             }.sortedWith(compareBy { numericIpSortKey(it.host) })

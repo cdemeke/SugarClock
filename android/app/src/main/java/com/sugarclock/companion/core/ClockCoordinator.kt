@@ -21,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
@@ -299,6 +300,7 @@ class ClockCoordinator(
     private var settingsUpdateJob: Job? = null
     private var settingsUpdateId: String = UUID.randomUUID().toString()
     private var lastAvailabilitySweepMs: Long? = null
+    private var availabilityGeneration = 0
     private val pendingLocalClocks = LinkedHashMap<String, LocalClockCandidate>()
     private var unconfirmedChange = false
     private var foreground = true
@@ -745,6 +747,7 @@ class ClockCoordinator(
     }
 
     fun suspend() {
+        availabilityGeneration++
         foreground = false
         automaticReconnect = false
         healthJob?.cancel()
@@ -1174,6 +1177,7 @@ class ClockCoordinator(
     suspend fun refreshAvailability() {
         val net = localNetwork ?: return
         if (!foreground) return
+        val refresh = ++availabilityGeneration
         val current = _state.value
         val others = current.clocks.filter { it.id != current.selected?.id }
         if (others.isNotEmpty()) {
@@ -1205,7 +1209,21 @@ class ClockCoordinator(
             (lastSweep == null || nowMs() - lastSweep >= availabilitySweepIntervalMs)
         ) {
             lastAvailabilitySweepMs = nowMs()
-            val candidates = net.discover()
+            val candidates = if (!publishAsVerified) {
+                net.discover()
+            } else {
+                // Show one reply per miss. Only the sorted batch below chooses saved routes.
+                val pending = missing.associateByTo(ConcurrentHashMap()) { it.id }
+                net.discover { candidate ->
+                    val clock = pending.remove(candidate.identity) ?: return@discover
+                    val latest = _state.value
+                    if (refresh == availabilityGeneration && latest.clocks === current.clocks &&
+                        latest.selected == current.selected
+                    ) {
+                        publishVerifiedHost(clock, candidate.host)
+                    }
+                }
+            }
             rememberLocalHosts(candidates)
             for (candidate in candidates) {
                 if (missing.any { it.id == candidate.identity }) {
