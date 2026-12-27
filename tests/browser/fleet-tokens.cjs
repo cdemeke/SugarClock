@@ -139,6 +139,93 @@ test('search only changes visibility for rows that enter or leave the results', 
   changes.disconnect();
 });
 
+test('refresh moves only the checked-in row and updates selected clocks in place', async t => {
+  const {window, start, api, get, list, boxes, search, submit} = boot(t, {checked: true});
+  const clocks = Array.from({length: 100}, (_, i) => ({
+    ...devices[0], installation_id: 'clock-' + i, friendly_name: 'Desk ' + i,
+  }));
+  api.devices = clocks;
+  await start();
+  const original = boxes();
+  original[0].click();
+  original[99].click();
+  search('desk 0');
+  const initial = api.requests.slice();
+  const changes = [];
+  const observer = new window.MutationObserver(records => changes.push(...records));
+  observer.observe(list, {childList: true, attributes: true, characterData: true, subtree: true});
+  get('refresh-tokens').click();
+  await settle();
+  assert.deepEqual(api.requests, [...initial, ...initial]);
+  // Refresh hides the list while loading, but leaves every row untouched.
+  assert.ok(changes.every(change => change.target === list && change.attributeName === 'hidden'));
+
+  api.devices = [
+    {...clocks[99], friendly_name: '<b>Desk 0</b>', firmware_version: '2<&>', connectivity: 'offline'},
+    {...clocks[0], friendly_name: null}, ...clocks.slice(1, 99),
+  ];
+  get('refresh-tokens').click();
+  await settle();
+  observer.disconnect();
+  assert.deepEqual(api.requests, [...initial, ...initial, ...initial]);
+  const moved = changes.filter(change => change.target === list && change.addedNodes.length);
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0].addedNodes[0], original[99].parentElement);
+  const refreshed = boxes();
+  assert.equal(refreshed.length, original.length);
+  assert.equal(refreshed[0], original[99]);
+  refreshed.slice(1).forEach((box, i) => assert.equal(box, original[i]));
+  const [first, second] = refreshed.map(box => box.parentElement);
+  assert.equal(first.hidden, false);
+  assert.equal(first.textContent, '<b>Desk 0</b>clock-99 · v2<&> · offline');
+  assert.equal(first.querySelector('b'), null);
+  assert.equal(second.hidden, true);
+  assert.equal(second.querySelector('span').firstChild.textContent, 'clock-0');
+  get('token-label').value = 'refreshed';
+  await submit();
+  assert.deepEqual(api.posts[0].body, {label: 'refreshed', scopes: ['read', 'releases:sync', 'rollouts:candidate'],
+    candidate_devices: ['clock-99', 'clock-0']});
+  get('tokens-tbody').querySelector('button').click();
+  await settle();
+  assert.deepEqual(api.requests.slice(initial.length * 3), ['POST /admin/api/tokens', 'GET /admin/api/tokens',
+    'POST /admin/api/tokens/example/revoke', 'GET /admin/api/tokens']);
+  assert.equal(get('tokens-tbody').textContent.trim(), 'No API tokens created yet.');
+  assert.equal(boxes()[1], original[0]);
+  assert.ok(original[0].checked && second.hidden);
+});
+
+test('a late refresh failure cannot restore dropped choices or invalidate a successful refresh', async t => {
+  const {start, api, get, list, boxes, submit} = boot(t, {checked: true});
+  await start();
+  boxes().forEach(box => box.click());
+  const slow = Promise.withResolvers();
+  const slowTokens = Promise.withResolvers();
+  api.devices = slow.promise;
+  api.tokens = slowTokens.promise;
+  get('refresh-tokens').click();
+  api.tokens = tokens;
+  api.devices = [{...devices[0], connectivity: 'retired'}]; // Second clock is missing.
+  get('refresh-tokens').click();
+  await settle();
+  assert.equal(boxes().length, 0);
+  assert.equal(list.querySelectorAll('p').length, 1);
+  api.devices = devices;
+  get('refresh-tokens').click();
+  await settle();
+  slow.reject(new Error('Disconnected'));
+  slowTokens.reject(new Error('Stale token request'));
+  await settle();
+  assert.equal(list.querySelector('p'), null);
+  assert.equal(get('device-status').textContent, '');
+  assert.equal(get('token-form-result').textContent, '');
+  assert.equal(get('create-token').disabled, false);
+  assert.deepEqual(boxes().map(box => box.checked), [false, false]);
+  get('token-label').value = 'returned';
+  await submit();
+  assert.equal(api.posts.length, 0);
+  assert.equal(get('token-form-result').textContent, 'Select at least one test clock.');
+});
+
 test('a deferred device replacement filters fresh rows and retains only eligible selections', async t => {
   const {window, start, api, scope, boxes, search, get, submit} = boot(t, {checked: true});
   await start();

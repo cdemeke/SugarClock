@@ -93,7 +93,7 @@ let creating = false;
 let deviceRequest = null;
 let deviceList = null;
 let deviceChoicesPending = false;
-const deviceSearchRows = [];
+let deviceSearchRows = new Map();
 const candidateCheckbox = document.querySelector('#scope-candidate');
 const candidateSection = document.querySelector('#candidate-device-section');
 const candidateDevicesEl = document.querySelector('#candidate-devices');
@@ -117,7 +117,7 @@ function toggleCandidateDevices() {
 
 function filterDeviceChoices() {
   const query = deviceSearch.value.trim().toLowerCase();
-  for (const row of deviceSearchRows) {
+  for (const row of deviceSearchRows.values()) {
     const hidden = !row.search.includes(query);
     if (hidden === row.hidden) continue;
     row.label.hidden = hidden;
@@ -125,29 +125,58 @@ function filterDeviceChoices() {
   }
 }
 
-function renderDeviceChoices() {
-  const selected = new Set([...candidateDevicesEl.querySelectorAll('input:checked')].map(i => i.value));
-  candidateDevicesEl.replaceChildren();
-  deviceSearchRows.length = 0;
-  const eligible = deviceList.filter(d => !d.blocked_at && d.connectivity !== 'retired');
-  for (const device of eligible) {
+function deviceChoice(device) {
+  const id = device.installation_id;
+  let row = deviceSearchRows.get(id);
+  if (!row) {
     const label = fleet.element('label', null, 'choice');
-    const search = `${device.friendly_name || ''} ${device.installation_id}`.toLowerCase();
-    label.dataset.search = search;
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.value = device.installation_id;
-    cb.checked = selected.has(device.installation_id);
-    const span = fleet.element('span', device.friendly_name || device.installation_id.slice(0, 8));
-    span.append(fleet.element('small', `${device.installation_id} · v${device.firmware_version} · ${device.connectivity}`));
+    cb.value = id;
+    const span = document.createElement('span');
+    const name = document.createTextNode('');
+    const detail = document.createElement('small');
+    span.append(name, detail);
     label.append(cb, span);
-    candidateDevicesEl.append(label);
-    deviceSearchRows.push({label, search, hidden: false});
+    row = {label, name, detail, hidden: false};
   }
-  if (!eligible.length) {
+  const nickname = device.friendly_name || '';
+  if (row.nickname !== nickname) {
+    row.nickname = nickname;
+    row.name.data = nickname || id.slice(0, 8);
+    row.search = `${nickname} ${id}`.toLowerCase();
+    row.label.dataset.search = row.search;
+  }
+  if (row.version !== device.firmware_version || row.connectivity !== device.connectivity) {
+    row.version = device.firmware_version;
+    row.connectivity = device.connectivity;
+    row.detail.textContent = `${id} · v${row.version} · ${row.connectivity}`;
+  }
+  return row;
+}
+
+function renderDeviceChoices() {
+  const next = new Map();
+  for (const device of deviceList) {
+    if (!device.blocked_at && device.connectivity !== 'retired') {
+      next.set(device.installation_id, deviceChoice(device));
+    }
+  }
+  if (!deviceSearchRows.size) candidateDevicesEl.replaceChildren(); // Clear the empty hint.
+  for (const [id, row] of deviceSearchRows) {
+    if (!next.has(id)) row.label.remove();
+  }
+  deviceSearchRows = next;
+  // Check-ins move clocks to the front. Leave the rest of the rows in place.
+  let cursor = candidateDevicesEl.firstElementChild;
+  for (const {label} of next.values()) {
+    if (label === cursor) cursor = cursor.nextElementSibling;
+    else candidateDevicesEl.insertBefore(label, cursor);
+  }
+  if (!next.size) {
     candidateDevicesEl.append(fleet.element('p', I18n.message('No active clocks registered yet.'), 'hint'));
   }
-  if (deviceSearch.value) filterDeviceChoices();
+  filterDeviceChoices();
 }
 
 function renderTokens() {
@@ -219,7 +248,7 @@ function handleDenied(error) {
   tokenData = null;
   invalidateDevices();
   candidateDevicesEl.replaceChildren();
-  deviceSearchRows.length = 0;
+  deviceSearchRows.clear();
   document.querySelector('#tokens-tbody').replaceChildren();
   I18n.text(formResult, error.message, false);
   updateCreateButton();
