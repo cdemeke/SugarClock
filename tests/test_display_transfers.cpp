@@ -11,6 +11,43 @@ static void frame(unsigned elapsed) {
     display_end_frame();
 }
 
+static void test_stalled_startup() {
+    cfg.auto_brightness = false;
+    cfg.brightness = 1;
+    reading.valid = ever_received = false;
+    display_init();
+    engine_init();
+    frame(6000);
+    frame(600);
+    frame(600);
+    assert(engine_get_state() == STATE_NO_DATA);
+
+    reading.valid = ever_received = true;
+    cfg.auto_cycle_enabled = true;
+    cfg.auto_cycle_sec = 3;
+    engine_reset_auto_cycle();
+    frame(50);
+    frame(600);
+    frame(300);
+    assert(engine_get_state() == STATE_GLUCOSE_DISPLAY && FastLED.brightness == 0);
+
+    // The first visible step already has the final brightness. Stall after
+    // two losses so the third attempt is also the periodic refresh.
+    const int before = FastLED.shows;
+    FastLED.drops_remaining = 6;
+    for (int attempt = 1; attempt <= 7; ++attempt) {
+        frame(attempt == 3 ? 600 : 50);
+        assert(FastLED.shows == before + attempt);
+        assert(FastLED.brightness == (attempt == 7 ? 1 : 0));
+    }
+    frame(350);
+    assert(FastLED.shows == before + 7);
+    frame(50); // 600 ms since the third attempt.
+    assert(FastLED.shows == before + 8);
+    frame(50);
+    assert(FastLED.shows == before + 8);
+}
+
 static void test_panel_reset() {
     cfg.use_mmol = true;
     cfg.alert_enabled = true;
@@ -242,6 +279,10 @@ int main(int argc, char** argv) {
     reading.valid = true;
     reading.glucose = 120;
     reading.force_mode = -1;
+    if (!strcmp(mode, "stalled-startup")) {
+        test_stalled_startup();
+        return 0;
+    }
     display_init();
     engine_init();
     frame(6000);

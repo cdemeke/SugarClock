@@ -43,6 +43,7 @@ class DisplayFrameTests(unittest.TestCase):
                 with self.subTest(mode=mode):
                     result = subprocess.check_output([exe, mode], cwd=ROOT)
                     self.assertEqual(tuple(map(int, result.split())), expected)
+            subprocess.run([exe, 'stalled-startup'], cwd=ROOT, check=True)
             subprocess.run([exe, 'panel-reset'], cwd=ROOT, check=True)
             subprocess.run([exe, 'glucose-reset'], cwd=ROOT, check=True)
             subprocess.run([exe, 'night-snooze'], cwd=ROOT, check=True)

@@ -197,9 +197,10 @@ static void update_leds(bool direct) {
     else if (glucose_clear_remaining) --glucose_clear_remaining;
     if (changed) attempts = 1;
     else if (attempts == 1) attempts = 2;
-    // A forced flash counts toward an active burst without ending it early.
-    else if (attempts != 0 && (frame_has_glucose || glucose_clear_remaining) &&
-             !periodic && attempts + 1 < glucose_attempts) ++attempts;
+    // A flash or a periodic refresh after a stall counts as one glucose
+    // attempt. Neither cancels the remaining attempts nor starts a new burst.
+    else if (attempts != 0 && attempts + 1 < glucose_attempts &&
+             (frame_has_glucose || (glucose_clear_remaining && !periodic))) ++attempts;
     else attempts = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (display_hw_mutex) xSemaphoreGiveRecursive(display_hw_mutex);
