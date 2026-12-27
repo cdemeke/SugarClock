@@ -19,6 +19,8 @@
 #include "countdown_engine.h"
 #include "net_check.h"
 #include "sensors.h"
+#include <atomic>
+#include <mutex>
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -30,7 +32,7 @@ static DisplayState current_state = STATE_BOOT;
 static DisplayState forced_state = STATE_BOOT;
 static bool state_forced = false;
 static DisplayState default_mode = STATE_GLUCOSE_DISPLAY;
-static DisplayState user_mode = STATE_GLUCOSE_DISPLAY;
+static std::atomic<DisplayState> user_mode{STATE_GLUCOSE_DISPLAY};
 // Weather was the requested startup screen but had no reading yet at boot.
 static bool weather_startup_pending = false;
 static char message_buf[128] = "";
@@ -128,13 +130,45 @@ static void on_weather_pre_fetch() {
 }
 
 // Data-driven toggle order
+// Web navigation runs on a different task. Publish the list, index and
+// selection together. Rendering can read the selected mode without the lock.
+static std::mutex toggle_mutex;
 static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
-static volatile bool toggle_rebuild_pending = false;
+static std::atomic<bool> toggle_rebuild_pending{false};
+static int pending_weather_slot = -1;
+static bool weather_admission_pending = false;
+
+// Only the render task changes membership. A full rebuild here could remove
+// stale System Monitor data early and move the next periodic expiry check.
+static void admit_weather(const AppConfig& cfg) {
+    weather_admission_pending = false;
+    const int slot = pending_weather_slot;
+    if (slot < 0 || !cfg.weather_enabled || !weather_has_data()) return;
+
+    std::lock_guard<std::mutex> lock(toggle_mutex);
+    pending_weather_slot = -1;
+    if (slot == 0 && toggle_order[0] == STATE_TIME_DISPLAY) {
+        // Real Time always precedes Weather, so this is the empty-list fallback.
+        toggle_order[0] = user_mode = STATE_WEATHER_DISPLAY;
+        return;
+    }
+    for (int i = toggle_count; i > slot; --i) toggle_order[i] = toggle_order[i - 1];
+    toggle_order[slot] = STATE_WEATHER_DISPLAY;
+    ++toggle_count;
+    // An explicit default can change user_mode without moving the old index.
+    const DisplayState selected = user_mode;
+    for (int i = 0; i < toggle_count; ++i) {
+        if (toggle_order[i] == selected) {
+            toggle_index = i;
+            break;
+        }
+    }
+}
 
 // Auto-cycle timer
-static unsigned long last_cycle_ms = 0;
+static std::atomic<unsigned long> last_cycle_ms{0};
 
 void engine_rebuild_toggle_order() {
 #ifdef ARDUINO_ARCH_ESP32
@@ -147,6 +181,7 @@ void engine_rebuild_toggle_order() {
     }
 #endif
     AppConfig& cfg = config_get();
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     toggle_count = 0;
     if (cfg.glucose_enabled) {
         toggle_order[toggle_count++] = STATE_GLUCOSE_DISPLAY;
@@ -156,6 +191,7 @@ void engine_rebuild_toggle_order() {
     // Never cycle into a permanent loading placeholder when weather is unconfigured
     // or its first fetch failed. Use the same decision for startup and navigation.
     const bool weather_ready = cfg.weather_enabled && weather_has_data();
+    pending_weather_slot = cfg.weather_enabled && !weather_ready ? toggle_count : -1;
     if (weather_ready) toggle_order[toggle_count++] = STATE_WEATHER_DISPLAY;
     if (cfg.ambient_enabled) toggle_order[toggle_count++] = STATE_AMBIENT_CREATURE_DISPLAY;
     if (cfg.timer_enabled) toggle_order[toggle_count++] = STATE_TIMER_DISPLAY;
@@ -399,8 +435,12 @@ void engine_init() {
     // Keep the compact weather frame coherent during blocking HTTP calls
     weather_set_pre_fetch_callback(on_weather_pre_fetch);
     // Wait for the next normal frame so input and display priorities still apply.
+    weather_admission_pending = false;
     weather_set_ready_callback([] {
+        // Publication has released the weather lock. Navigation can cancel startup.
+        std::lock_guard<std::mutex> lock(toggle_mutex);
         if (weather_startup_pending) toggle_rebuild_pending = true;
+        else weather_admission_pending = true;
     });
 
     // Show initial boot frame (scrolling animation starts in engine_loop)
@@ -990,14 +1030,15 @@ void engine_loop() {
     // Periodically rebuild toggle order (catches sysmon data appearing/disappearing)
     // or apply a deferred rebuild requested from another task (e.g. web save).
     static unsigned long last_rebuild_ms = 0;
-    if (toggle_rebuild_pending || millis() - last_rebuild_ms > 5000) {
-        toggle_rebuild_pending = false;
+    if (toggle_rebuild_pending.exchange(false) || millis() - last_rebuild_ms > 5000) {
         last_rebuild_ms = millis();
         engine_rebuild_toggle_order();
     }
 
-    // Auto-cycle display modes
     AppConfig& cfg = config_get();
+    if (weather_admission_pending) admit_weather(cfg);
+
+    // Auto-cycle display modes
     const bool low_glucose_active = engine_low_glucose_lock_active();
     if (low_glucose_active) {
         // Preserve the selected screen, and give it a full cycle after recovery.
@@ -1005,12 +1046,14 @@ void engine_loop() {
         connection_info_visible = false;
     }
     if (!low_glucose_active && !connection_info_visible && cfg.auto_cycle_enabled && toggle_count > 1) {
+        std::unique_lock<std::mutex> lock(toggle_mutex);
         unsigned long cycle_interval_ms = (unsigned long)cfg.auto_cycle_sec * 1000UL;
         if (last_cycle_ms == 0) last_cycle_ms = millis();
         if (millis() - last_cycle_ms >= cycle_interval_ms) {
             last_cycle_ms = millis();
             toggle_index = (toggle_index + 1) % toggle_count;
             user_mode = toggle_order[toggle_index];
+            lock.unlock();
             Serial.printf("[ENGINE] Auto-cycle to %s\n", engine_state_name(user_mode));
         }
     }
@@ -1152,28 +1195,31 @@ void engine_set_default_mode(DisplayState mode) {
     if (mode == STATE_AMBIENT_CREATURE_DISPLAY && !config_get().ambient_enabled) {
         mode = STATE_GLUCOSE_DISPLAY;
     }
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     if (!config_get().glucose_enabled && (mode==STATE_GLUCOSE_DISPLAY || mode==STATE_TREND_DISPLAY)) mode=toggle_order[0];
     weather_startup_pending = false;
     default_mode = mode;
     user_mode = mode;
 }
 
-bool engine_toggle_mode() {
-    if (engine_low_glucose_lock_active()) return false;
+static void move_selection(int direction) {
+    std::lock_guard<std::mutex> lock(toggle_mutex);
     weather_startup_pending = false;
-    toggle_index = (toggle_index + 1) % toggle_count;
+    toggle_index = (toggle_index + direction + toggle_count) % toggle_count;
     user_mode = toggle_order[toggle_index];
     last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+}
+
+bool engine_toggle_mode() {
+    if (engine_low_glucose_lock_active()) return false;
+    move_selection(1);
     Serial.printf("[ENGINE] Toggled to %s\n", engine_state_name(user_mode));
     return true;
 }
 
 bool engine_toggle_mode_prev() {
     if (engine_low_glucose_lock_active()) return false;
-    weather_startup_pending = false;
-    toggle_index = (toggle_index - 1 + toggle_count) % toggle_count;
-    user_mode = toggle_order[toggle_index];
-    last_cycle_ms = millis(); // reset auto-cycle timer on manual toggle
+    move_selection(-1);
     Serial.printf("[ENGINE] Toggled prev to %s\n", engine_state_name(user_mode));
     return true;
 }
@@ -1210,7 +1256,7 @@ void engine_dismiss_connection_info() {
 
 void engine_right_button_action() {
     if (engine_low_glucose_lock_active()) return;
-    switch (user_mode) {
+    switch (user_mode.load()) {
         case STATE_TIMER_DISPLAY:
             timer_toggle_start_pause();
             break;
@@ -1226,7 +1272,7 @@ void engine_right_button_action() {
 
 void engine_right_long_action() {
     if (engine_low_glucose_lock_active()) return;
-    switch (user_mode) {
+    switch (user_mode.load()) {
         case STATE_TIMER_DISPLAY:
             timer_reset();
             break;
