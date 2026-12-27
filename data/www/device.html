@@ -178,30 +178,49 @@
             detailsStarted=true;
             async function read(path,render){
                 const retry=new AbortController();
-                detailRetries.add(retry);
-                const started=performance.now();
-                let timeout;
-                try{
-                    let response;
-                    try{
-                        response=await fetch(path);
-                    }catch(e){
-                        // Only a fast transport failure before headers gets one more GET.
-                        if(e?.name!=='TypeError' || performance.now()-started>=500 || document.hidden || retry.signal.aborted)return;
-                        await new Promise(resolve=>setTimeout(resolve,250));
-                        if(document.hidden || retry.signal.aborted)return;
-                        timeout=setTimeout(()=>retry.abort(),10000);
-                        response=await fetch(path,{signal:retry.signal,cache:'no-store'});
+                const canRetry=()=>!document.hidden && !retry.signal.aborted;
+                const lost=Symbol();
+                async function attempt(controller,ms){
+                    const {signal}=controller;
+                    async function get(){
+                        const response=await fetch(path,controller===retry ? {signal,cache:'no-store'} : {signal});
+                        if(response.ok && !signal.aborted)return response.json();
                     }
-                    if(!response.ok)return;
-                    const data=await response.json();
-                    if(timeout!==undefined && (document.hidden || retry.signal.aborted))return;
+                    // Cover headers and body even if the underlying read ignores abort.
+                    let timeout;
+                    const deadline=new Promise(resolve=>{
+                        timeout=setTimeout(()=>{
+                            // Hiding retires recovery but leaves the original read alone.
+                            if(controller!==retry && !canRetry())return;
+                            resolve(lost);
+                            controller.abort();
+                        },ms);
+                    });
+                    try{
+                        return await Promise.race([get(),deadline]);
+                    }catch(e){
+                        if(e?.name==='TypeError')return lost;
+                        throw e;
+                    }finally{
+                        clearTimeout(timeout);
+                    }
+                }
+
+                detailRetries.add(retry);
+                try{
+                    let data=await attempt(new AbortController(),15000);
+                    if(data===lost){
+                        if(!canRetry())return;
+                        await new Promise(resolve=>setTimeout(resolve,250));
+                        if(!canRetry())return;
+                        data=await attempt(retry,10000);
+                        if(!canRetry())return;
+                    }
                     if(!data || typeof data!=='object' || Array.isArray(data))return;
                     render(data);
                 }catch(e){
                     // Keep this group's placeholders if the clock drops the request or sends invalid JSON.
                 }finally{
-                    clearTimeout(timeout);
                     detailRetries.delete(retry);
                 }
             }

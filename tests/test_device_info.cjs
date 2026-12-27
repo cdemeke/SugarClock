@@ -24,7 +24,7 @@ function page(hidden = false) {
         documentElement:{getAttribute(){}}, addEventListener(name, fn){this[name] = fn;},
     };
     function fetch(path, options = {}) {
-        return new Promise((resolve, reject) => requests.push({path, method:options.method || 'GET', signal:options.signal, resolve, reject}));
+        return new Promise((resolve, reject) => requests.push({path, method:options.method || 'GET', signal:options.signal, cache:options.cache, resolve, reject}));
     }
     vm.runInNewContext(script, {document, I18n, fetch, AbortController, performance:{now:()=>now},
         setTimeout(fn, ms){timers.set(fn, now+ms); return fn;}, clearTimeout(fn){timers.delete(fn);}});
@@ -81,7 +81,7 @@ test('debug and OTA refresh independently while a legacy status body is pending'
     assert.equal(value('bat-pct'), '0%');
     assert.equal(value('ip'), undefined);
     assert.equal(value('ota-current'), 'v1.2.3');
-    assert.deepEqual([...timers.values()], [15000]);
+    assert.deepEqual([...timers.values()], [15000, 15000]); // Status deadline and idle OTA poll.
 
     document.hidden = true;
     document.visibilitychange();
@@ -103,17 +103,18 @@ test('a failed read leaves its fields untouched without suppressing the other gr
         for (const fail of [
             r => r.reject(Error('offline')),
             r => r.reject(new DOMException('aborted', 'AbortError')),
-            r => r.resolve({ok:true, json:async () => {throw new TypeError('truncated');}}),
+            r => r.resolve({ok:true, json:async () => {throw new DOMException('aborted', 'AbortError');}}),
             r => r.resolve({...response({...status, ...debug}), ok:false}),
             r => r.resolve({ok:true, json:async () => JSON.parse('{')}),
             r => r.resolve(response(null)),
             r => r.resolve(response([])),
+            r => r.resolve(response({wifi_ip:{toString:null},mac:{toString:null}})),
         ]) {
             const {requests, value, advance} = page();
             fail(requests[failed]);
             await settle();
             requests[1 - failed].resolve(response(failed === 0 ? debug : status));
-            await advance(1000);
+            await advance(180000);
             assert.equal(value('installation-id'), failed === 0 ? undefined : status.installation_id);
             assert.equal(value('mac'), failed === 1 ? undefined : debug.mac);
             assert.equal(requests.length, 3);
@@ -121,26 +122,106 @@ test('a failed read leaves its fields untouched without suppressing the other gr
     }
 });
 
-test('only the dropped GET retries after 250 ms while the healthy group renders', async () => {
-    for (const missed of [0, 1]) {
-        const {requests, value, advance} = page();
-        await advance(50);
-        requests[missed].reject(new TypeError('offline'));
-        requests[1-missed].resolve(response(missed ? status : debug));
-        requests[2].resolve(response({...ota, current_version:'2.0'}));
-        await advance(249);
-        assert.equal(requests.length, 3);
-        assert.equal(value('installation-id'), missed ? status.installation_id : undefined);
-        assert.equal(value('mac'), missed ? undefined : debug.mac);
-        await advance(1);
-        assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [['GET', requests[missed].path]]);
-        await advance(50);
-        requests[3].resolve(response(missed ? debug : status));
-        await settle();
-        assert.equal(value('installation-id'), status.installation_id);
-        assert.equal(value('mac'), debug.mac);
-        assert.equal(value('fw-version'), 'v2.0');
-    }
+for (const stage of ['headers', 'body']) {
+    test(`a transport loss during ${stage} retries only the affected GET after 250 ms`, async () => {
+        for (const missed of [0, 1]) {
+            const {requests, value, advance} = page();
+            await advance(50);
+            if (stage === 'headers') requests[missed].reject(new TypeError('offline'));
+            else requests[missed].resolve({ok:true, json:async () => {throw new TypeError('truncated');}});
+            requests[1-missed].resolve(response(missed ? status : debug));
+            requests[2].resolve(response({...ota, current_version:'2.0'}));
+            await advance(249);
+            assert.equal(requests.length, 3);
+            assert.equal(value('installation-id'), missed ? status.installation_id : undefined);
+            assert.equal(value('mac'), missed ? undefined : debug.mac);
+            await advance(1);
+            assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [['GET', requests[missed].path]]);
+            assert.equal(requests[3].cache, 'no-store');
+            await advance(50);
+            requests[3].resolve(response(missed ? debug : status));
+            await settle();
+            assert.equal(value('installation-id'), status.installation_id);
+            assert.equal(value('mac'), debug.mac);
+            assert.equal(value('fw-version'), 'v2.0');
+        }
+    });
+
+    test(`a stall during ${stage} gets one recovery and a late original cannot replace it`, async () => {
+        for (const missed of [0, 1]) {
+            const {requests, value, advance} = page();
+            const first = requests[missed];
+            let finish = data => first.resolve(response(data));
+            await advance(50);
+            if (stage === 'body') first.resolve(response(new Promise(resolve => {finish = resolve;})));
+            requests[1-missed].resolve(response(missed ? status : debug));
+            requests[2].resolve(response({...ota, current_version:'2.0'}));
+            await advance(14949);
+            assert.equal(requests.length, 3);
+            assert.equal(first.signal.aborted, false);
+            assert.equal(value('ip'), missed ? status.wifi_ip : undefined);
+            assert.equal(value('mac'), missed ? undefined : debug.mac);
+            await advance(1);
+            assert.equal(first.signal.aborted, true);
+            await advance(250);
+            assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [
+                ['GET','/api/ota/status'], ['GET',first.path],
+            ]);
+            await advance(50);
+            requests[4].resolve(response(missed ? debug : status));
+            await settle();
+            assert.equal(value(missed ? 'mac' : 'ip'), missed ? debug.mac : status.wifi_ip);
+            finish({wifi_ip:'stale', mac:'stale', firmware_version:'old'});
+            await advance(180000);
+            assert.equal(value('ip'), status.wifi_ip);
+            assert.equal(value('mac'), debug.mac);
+            assert.equal(value('fw-version'), 'v2.0');
+            assert.equal(requests.length, 5);
+        }
+    });
+}
+
+test('valid 12-second headers and bodies render without a second GET', async () => {
+    const {requests, advance, value, timers} = page();
+    let finish;
+    requests[1].resolve(response(new Promise(resolve=>{finish=resolve;})));
+    await advance(12000);
+    finish(debug);
+    requests[0].resolve(response(status));
+    await settle();
+    assert.equal(value('mac'), debug.mac);
+    assert.equal(value('ip'), status.wifi_ip);
+    assert.equal(timers.size, 0);
+    await advance(180000);
+    assert.equal(requests.length, 3);
+});
+
+test('a hide retires recovery but leaves a valid original usable past the deadline', async () => {
+    const {requests, advance, value, hide} = page();
+    hide(true);
+    hide(false);
+    await advance(16000);
+    requests[0].resolve(response(status));
+    requests[1].reject(new TypeError());
+    await advance(180000);
+    assert.equal(value('ip'), status.wifi_ip);
+    assert.equal(requests.filter(r=>r.path!=='/api/ota/status').length, 2);
+});
+
+test('two stalls followed by another stall and a broken body exhaust both budgets', async () => {
+    const {requests, advance, value, timers} = page();
+    requests[1].resolve(response(new Promise(()=>{})));
+    await advance(15250);
+    assert.deepEqual(requests.slice(3).map(r=>[r.method,r.path]), [['GET','/api/status'], ['GET','/api/debug']]);
+    requests[4].resolve({ok:true, json:async () => {throw new TypeError('truncated');}});
+    await advance(10000);
+    assert.equal(requests[3].signal.aborted, true);
+    requests[3].resolve(response(status));
+    await advance(180000);
+    assert.equal(value('ip'), undefined);
+    assert.equal(value('mac'), undefined);
+    assert.equal(requests.length, 5);
+    assert.equal(timers.size, 0);
 });
 
 test('two fast failures get one retry each even if the clock stays offline', async () => {
@@ -158,17 +239,20 @@ test('two fast failures get one retry each even if the clock stays offline', asy
     assert.equal(value('mac'), undefined);
 });
 
-test('a rejection at 500 ms does not retry or suppress the other recovery', async () => {
+test('a transport loss after 500 ms still gets its own recovery', async () => {
     const {requests, value, advance} = page();
     requests[0].reject(new TypeError());
     await advance(500);
     requests[1].reject(new TypeError());
     requests[3].resolve(response({wifi_ip:status.wifi_ip}));
-    await advance(1000);
-    assert.equal(requests.length, 4);
+    await advance(250);
+    assert.equal(requests.length, 5);
+    assert.equal(requests[4].path, '/api/debug');
+    requests[4].resolve(response(debug));
+    await settle();
     assert.equal(value('ip'), status.wifi_ip);
     assert.equal(value('installation-id'), 'Unavailable');
-    assert.equal(value('mac'), undefined);
+    assert.equal(value('mac'), debug.mac);
 });
 
 test('recovered legacy responses still use the missing field fallbacks', async () => {
