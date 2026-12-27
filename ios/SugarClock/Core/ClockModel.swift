@@ -962,11 +962,15 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard updateMonitor==nil,reconnectTask != nil else {return}
         stopReconnecting()
     }
+    private func cancelLocalUpgrade() {
+        hostSearch?.cancel();hostSearch=nil
+        upgradeCheck?.cancel();upgradeCheck=nil
+    }
     func stopReconnecting() {
         cancelSettingsUpdate()
         selectionRequest=UUID()
         automaticReconnect=false;reconnectTask?.cancel();updateMonitor?.cancel()
-        hostSearch?.cancel();hostSearch=nil;upgradeCheck?.cancel();upgradeCheck=nil
+        cancelLocalUpgrade()
         finishPendingAsUnconfirmed()
         closeLink();client=nil;sessionReady=false
         connectionState="Not connected";message=""
@@ -1045,6 +1049,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         let previousDetail=status["trial"] as? String=="connected" ? status["trial_detail"] as? String:nil
         let sameSSID=settings["wifi_ssid"] as? String==ssid
         let bluetooth=activeLink == .bluetooth
+        // A late search or greeting from the previous network could replace
+        // this trial's Bluetooth client while it verifies its new address.
+        if bluetooth {cancelLocalUpgrade()}
         wifiTrial=nil
         operationTitle="Updating clock…"
         await perform {

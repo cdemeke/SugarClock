@@ -1915,12 +1915,12 @@ private actor TrialHTTP: LocalHTTP {
 }
 
 extension LocalNetworkSessionTests {
-    private func trialFixture(_ http:LocalHTTP,hosts:[String]=["192.168.1.10","192.168.1.81","192.168.1.99"])
+    private func trialFixture(_ http:LocalHTTP,probeHTTP:LocalHTTP?=nil,hosts:[String]=["192.168.1.10","192.168.1.81","192.168.1.99"])
         async throws -> (ClockModel,UUID) {
         let radio=SessionTransport()
         radio.identity=office
         radio.storedSettings["wifi_ssid"]="Home"
-        let network=LocalClockNetwork(http:http,probeHTTP:http,hosts:{hosts})
+        let network=LocalClockNetwork(http:http,probeHTTP:probeHTTP ?? http,hosts:{hosts})
         let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,
                              preferences:UserDefaults(suiteName:"SugarClockTests."+UUID().uuidString)!,
                              localNetwork:network)
@@ -2002,6 +2002,60 @@ extension LocalNetworkSessionTests {
         XCTAssertTrue(current)
         XCTAssertTrue(model.localNetwork!.searched)
         await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.81")}
+    }
+
+    private func delayedTrialRequest(_ server:FakeClockServer) -> (TrialHTTP,XCTestExpectation,XCTestExpectation) {
+        let started=expectation(description:"Checking the previous network")
+        let stopped=expectation(description:"Previous check cancelled")
+        let http=TrialHTTP(server) {
+            started.fulfill()
+            // Deliver a late response even if the underlying request was cancelled.
+            try? await Task.sleep(for:.seconds(5))
+            XCTAssertTrue(Task.isCancelled)
+            stopped.fulfill()
+        }
+        return (http,started,stopped)
+    }
+
+    func testJoinCancelsBackgroundSearchFromBluetoothConnection() async throws {
+        let server=officeServer()
+        let (probe,started,stopped)=delayedTrialRequest(server)
+        let network=LocalClockNetwork(http:server,probeHTTP:probe,hosts:{["192.168.1.81"]})
+        let radio=SessionTransport()
+        radio.identity=office
+        let model=ClockModel(enableBluetooth:false,loadSaved:false,transport:radio,
+                             preferences:UserDefaults(suiteName:UUID().uuidString)!,localNetwork:network)
+        defer {model.suspend()}
+        let saved=SavedClock(id:office,peripheral:UUID(),nickname:"Office")
+        model.clocks=[saved]
+        await model.connect(saved.peripheral)
+        await fulfillment(of:[started],timeout:1)
+        let accepted=await model.startWiFiTrial(["wifi_ssid":"Home"])
+        XCTAssertNotNil(accepted)
+        await fulfillment(of:[stopped],timeout:1)
+        XCTAssertEqual(model.activeLink,.bluetooth)
+        XCTAssertNil(model.selected?.host)
+    }
+
+    func testNewTrialRetiresPendingUpgradeFromPreviousSearch() async throws {
+        let server=officeServer()
+        let (http,started,stopped)=delayedTrialRequest(server)
+        let (model,first)=try await trialFixture(http,probeHTTP:server)
+        defer {model.suspend()}
+        model.status["trial_detail"]=nil
+        let initial=await model.finishWiFiTrial(first)
+        XCTAssertTrue(initial)
+        await fulfillment(of:[started],timeout:1)
+
+        let accepted=await model.startWiFiTrial(["wifi_ssid":"Home"])
+        let second=try XCTUnwrap(accepted)
+        await fulfillment(of:[stopped],timeout:1)
+        let result=await model.waitForWiFiTrial(second) {_ in}
+        XCTAssertEqual(result,.joined)
+        server.move(from:"192.168.1.81",to:"192.168.1.99")
+        let current=await model.finishWiFiTrial(second)
+        XCTAssertTrue(current)
+        await settle {model.sessionReady && model.activeLink == .localNetwork("192.168.1.99")}
     }
 
     func testMalformedIdentityCannotVerifyTrial() async throws {
