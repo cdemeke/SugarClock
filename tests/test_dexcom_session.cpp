@@ -146,7 +146,7 @@ static void unanswered_login_does_not_wait_twice() {
     }
 }
 static void useless_reply_is_not_asked_for_twice() {
-    for(const char* reply:{"[{\"WT\":\"Date(19000","<html>Maintenance</html>","[{\"WT\":\"Date(1900000000000)\",\"Value\":0}]"}) {
+    for(const char* reply:{"[{\"WT\":\"Date(19000","<html>Maintenance</html>","{\"Code\":\"SessionIdNotFound\"}","null","[{\"WT\":\"Date(1900000000000)\",\"Value\":0}]"}) {
         before_hourly_login();
         auth_code=503;odd_reply=reply;
         until_login();

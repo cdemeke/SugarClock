@@ -267,7 +267,9 @@ static bool dexcom_fetch_glucose() {
         // Response is an array, get first element
         JsonArray arr = doc.as<JsonArray>();
         if (arr.size() == 0) {
-            // Dexcom accepted the session: keep it for when the sensor reports again.
+            // An empty list means Dexcom accepted the session: keep it for when the
+            // sensor reports again. Other JSON without entries can be an error.
+            if (old_session && !doc.is<JsonArray>()) dexcom_session_id[0] = '\0';
             Serial.println("[DEXCOM] Empty glucose array");
             failure_count++;
             http.end();
