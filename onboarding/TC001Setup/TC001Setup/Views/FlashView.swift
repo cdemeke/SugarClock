@@ -212,8 +212,13 @@ struct FlashView: View {
             appendLog("Installing software to your device...\n")
 
             do {
+                var progress = BackupProgress()
                 try await FirmwareManager.flashDevice(port: port, littlefsPath: littlefsPath, preserveSettings: preserveSettings) { text in
-                    appendLog(text)
+                    if preserveSettings {
+                        progress.append(text, to: &state.flashLog)
+                    } else {
+                        appendLog(text)
+                    }
                 }
             } catch {
                 failInstall("Installation failed: \(error.localizedDescription)")
@@ -271,6 +276,39 @@ struct FlashView: View {
 
     private func appendLog(_ text: String) {
         state.flashLog += text
+    }
+
+    // read_flash sends a counter followed by one backspace per character.
+    // Pipe reads can split either part. Leave the last count visible until
+    // another count starts, even if the backup fails mid-read.
+    private struct BackupProgress {
+        private var backspaces = 0
+
+        mutating func append(_ text: String, to log: inout String) {
+            if backspaces == 0 && !text.contains("\u{08}") {
+                log += text
+                return
+            }
+            for character in text {
+                if character == "\u{08}" {
+                    backspaces += 1
+                    continue
+                }
+                if backspaces > 0 {
+                    let tail = log.suffix(backspaces + 1)
+                    let wholeLine = tail.count == backspaces || tail.first?.isNewline == true
+                    if !wholeLine || tail.suffix(backspaces).wholeMatch(of: #/[0-9]+ \([0-9]{1,3} %\)/#) == nil {
+                        log += String(repeating: "\u{08}", count: backspaces)
+                    } else if character.isNumber {
+                        log.removeLast(backspaces)
+                    } else if !character.isNewline {
+                        log.append("\n")
+                    }
+                    backspaces = 0
+                }
+                log.append(character)
+            }
+        }
     }
 
     private func failInstall(_ message: String) {
