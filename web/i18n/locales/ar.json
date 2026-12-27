@@ -188,6 +188,7 @@
   "Debug Info": "معلومات التصحيح",
   "Default Duration (seconds)": "المدة الافتراضية (ثواني)",
   "Default Label": "التسمية الافتراضية",
+  "Delivery unknown. Check the clock before resending.": "لم يتم تأكيد وصول الرسالة. تحقّق من الساعة قبل إعادة الإرسال.",
   "Delta": "دلتا",
   "Demo": "تجريبي",
   "Demo Mode (no real data)": "الوضع التجريبي (لا توجد بيانات حقيقية)",

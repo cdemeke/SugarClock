@@ -188,6 +188,7 @@
   "Debug Info": "调试信息",
   "Default Duration (seconds)": "默认持续时间（秒）",
   "Default Label": "默认标签",
+  "Delivery unknown. Check the clock before resending.": "无法确认消息是否已送达。请先查看时钟，再决定是否重新发送。",
   "Delta": "达美",
   "Demo": "演示",
   "Demo Mode (no real data)": "演示模式（无真实数据）",

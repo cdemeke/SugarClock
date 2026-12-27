@@ -30,18 +30,32 @@
         <p class="subtitle"><span data-i18n="SugarClock Notification">SugarClock Notification</span></p>
         <input type="text" id="msg" class="notify-input" placeholder="Type a message" maxlength="63" autofocus data-i18n-placeholder="Type a message">
         <button class="btn btn-primary btn-block notify-btn" id="send-btn" onclick="sendMsg()"><span data-i18n="Send">Send</span></button>
-        <div class="notify-feedback" id="feedback"></div>
+        <div class="notify-feedback" id="feedback" role="status"></div>
     </div>
 
     <script>
         const inp = document.getElementById('msg');
         const fb = document.getElementById('feedback');
         const btn = document.getElementById('send-btn');
+        const sendTimeoutMs = 10000;
         let feedbackTimer;
 
         inp.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' && !e.repeat) sendMsg();
         });
+
+        // Keep late responses out of the UI, even if the request ignores abort.
+        async function postNotification(text, signal) {
+            const response = await fetch('/api/notify', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({text}),
+                signal
+            });
+            if (response.ok) return null;
+            const data = await response.json().catch(() => null);
+            return data?.error || 'Failed to send';
+        }
 
         async function sendMsg() {
             if (btn.disabled) return;
@@ -55,29 +69,34 @@
             I18n.text(fb, '', false);
             fb.className = 'notify-feedback';
 
+            let timer;
             try {
-                const r = await fetch('/api/notify', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({text})
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                const deadline = new Promise((_, reject) => {
+                    timer = setTimeout(() => {
+                        reject(new Error('Notification timeout'));
+                        controller?.abort();
+                    }, sendTimeoutMs);
                 });
-                if (r.ok) {
+                const error = await Promise.race([postNotification(text, controller?.signal), deadline]);
+                if (error) {
+                    I18n.text(fb, error);
+                    fb.className = 'notify-feedback feedback-err';
+                } else {
                     I18n.text(fb, 'Sent!');
                     fb.className = 'notify-feedback feedback-ok';
                     if (inp.value === draft) inp.value = '';
-                } else {
-                    const d = await r.json().catch(() => ({}));
-                    I18n.text(fb, d.error || 'Failed to send');
-                    fb.className = 'notify-feedback feedback-err';
                 }
             } catch (e) {
-                I18n.text(fb, 'Network error');
+                I18n.text(fb, 'Delivery unknown. Check the clock before resending.');
                 fb.className = 'notify-feedback feedback-err';
+                return; // Leave the warning visible until the next deliberate send.
+            } finally {
+                clearTimeout(timer);
+                btn.disabled = false;
+                I18n.text(btn, 'Send');
+                inp.focus();
             }
-
-            btn.disabled = false;
-            I18n.text(btn, 'Send');
-            inp.focus();
 
             feedbackTimer = setTimeout(() => {
                 I18n.text(fb, '', false);

@@ -188,6 +188,7 @@
   "Debug Info": "デバッグ情報",
   "Default Duration (seconds)": "デフォルトの継続時間 (秒)",
   "Default Label": "デフォルトのラベル",
+  "Delivery unknown. Check the clock before resending.": "メッセージが届いたかどうか不明です。再送信する前に時計を確認してください。",
   "Delta": "デルタ",
   "Demo": "デモ",
   "Demo Mode (no real data)": "デモモード (実際のデータなし)",

@@ -188,6 +188,7 @@
   "Debug Info": "Информация об отладке",
   "Default Duration (seconds)": "Продолжительность по умолчанию (секунды)",
   "Default Label": "Метка по умолчанию",
+  "Delivery unknown. Check the clock before resending.": "Доставка не подтверждена. Проверьте часы перед повторной отправкой.",
   "Delta": "Дельта",
   "Demo": "Демо",
   "Demo Mode (no real data)": "Демо-режим (без реальных данных)",

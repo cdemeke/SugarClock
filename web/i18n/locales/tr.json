@@ -188,6 +188,7 @@
   "Debug Info": "Hata Ayıklama Bilgisi",
   "Default Duration (seconds)": "Varsayılan Süre (saniye)",
   "Default Label": "Varsayılan Etiket",
+  "Delivery unknown. Check the clock before resending.": "İletinin ulaşıp ulaşmadığı bilinmiyor. Tekrar göndermeden önce saati kontrol edin.",
   "Delta": "Delta",
   "Demo": "Demo",
   "Demo Mode (no real data)": "Demo Modu (gerçek veri yok)",

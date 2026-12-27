@@ -283,6 +283,7 @@
     "Debug Info",
     "Default Duration (seconds)",
     "Default Label",
+    "Delivery unknown. Check the clock before resending.",
     "Delta",
     "Demo Mode (no real data)",
     "Demo mode shows a fake glucose value that gently fluctuates in the 80–100 range. No WiFi or CGM connection is needed — great for recording videos or giving demos.",

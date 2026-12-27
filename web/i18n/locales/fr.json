@@ -188,6 +188,7 @@
   "Debug Info": "Informations de débogage",
   "Default Duration (seconds)": "Durée par défaut (secondes)",
   "Default Label": "Étiquette par défaut",
+  "Delivery unknown. Check the clock before resending.": "Réception non confirmée. Vérifiez l’horloge avant de renvoyer le message.",
   "Delta": "Delta",
   "Demo": "Démo",
   "Demo Mode (no real data)": "Mode démo (pas de données réelles)",

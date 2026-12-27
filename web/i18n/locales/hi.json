@@ -188,6 +188,7 @@
   "Debug Info": "डीबग जानकारी",
   "Default Duration (seconds)": "डिफ़ॉल्ट अवधि (सेकंड)",
   "Default Label": "डिफ़ॉल्ट लेबल",
+  "Delivery unknown. Check the clock before resending.": "संदेश पहुँचा या नहीं, इसकी पुष्टि नहीं हुई। दोबारा भेजने से पहले घड़ी देखें।",
   "Delta": "डेल्टा",
   "Demo": "डेमो",
   "Demo Mode (no real data)": "डेमो मोड (कोई वास्तविक डेटा नहीं)",

@@ -188,6 +188,7 @@
   "Debug Info": "Información de depuración",
   "Default Duration (seconds)": "Duración predeterminada (segundos)",
   "Default Label": "Etiqueta predeterminada",
+  "Delivery unknown. Check the clock before resending.": "No se pudo confirmar la entrega. Revisa el reloj antes de volver a enviar el mensaje.",
   "Delta": "delta",
   "Demo": "Demostración",
   "Demo Mode (no real data)": "Modo Demostración (sin datos reales)",
