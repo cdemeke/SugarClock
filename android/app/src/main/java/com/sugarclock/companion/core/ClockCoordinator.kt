@@ -1181,14 +1181,13 @@ class ClockCoordinator(
             while (isActive) {
                 state.first { !it.foreground }
                 early?.cancel()
-                val sleepingAtStop = nextPollMs != null
                 val stopped = nowMs()
                 state.first { it.foreground }
 
-                // Skip active checks, brief stops and returns just before the regular poll.
+                // A pass can finish or be cancelled while away. Only skip it if still active on return.
                 val due = nextPollMs ?: continue
                 val now = nowMs()
-                if (!sleepingAtStop || early?.isCompleted == false ||
+                if (early?.isCompleted == false ||
                     now - stopped < 1_000L || due - now < 1_000L ||
                     lastResumeProbeMs?.let { now - it < intervalMs } == true
                 ) continue

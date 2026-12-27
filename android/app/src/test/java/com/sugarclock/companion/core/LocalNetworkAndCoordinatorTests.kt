@@ -655,16 +655,22 @@ class AvailabilityPollingTests {
     }
 
     @Test
-    fun aPassThatEndsWhileAwayIsNotRestartedOnReturn() = runTest {
+    fun firstPassEndingWhileAwayAllowsOneSavedOnlyCheckOnReturn() = runTest {
         with(Library(this)) {
-            beforeReply = { kotlinx.coroutines.delay(500) }
-            advance(100)
+            advance(10)
+            assertEquals("Searching…", row)
             model.suspend()
             advance(2_000)
+            // The first pass may have finished normally or been cancelled on stop.
             val before = http.requests.size
+            reassigned = true
             model.resume()
-            advance(100)
-            assertEquals(before, http.requests.size)
+            advance(40)
+            assertEquals("Not connected", row)
+            assertEquals("Connected", model.state.value.listStatus(office)?.second)
+            repeat(10) { background(1_100) }
+            assertEquals(before + 4, http.requests.size)
+            assertEquals(0, sweeps)
         }
     }
 
