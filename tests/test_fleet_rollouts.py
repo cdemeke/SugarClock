@@ -128,6 +128,33 @@ class RolloutTests(unittest.TestCase):
         self.assertIsNotNone(self.check(dormant).json["update_offer"])
         self.assertIsNone(self.check(legacy, capable=False).json["update_offer"])
 
+    def test_expansion_keeps_frozen_order_after_block_and_deletion(self):
+        for _ in range(7):
+            self.clock()
+        created = self.create(self.release(), percentage=15).json["rollout"]
+        with self.app.app_context():
+            db = get_db()
+            ordered = [
+                r[0] for r in db.execute(
+                    "SELECT installation_id FROM rollout_cohort WHERE rollout_id=? ORDER BY rank",
+                    (created["id"],),
+                )
+            ]
+            db.execute("UPDATE devices SET blocked_at=1 WHERE installation_id=?", (ordered[2],))
+            db.execute("DELETE FROM devices WHERE installation_id=?", (ordered[3],))
+            db.commit()
+        self.assertEqual({t["installation_id"] for t in created["targets"]}, set(ordered[:2]))
+        expanded = self.client.patch(
+            f"/admin/api/rollouts/{created['id']}",
+            json={"percentage": 50},
+            headers=self.admin,
+        ).json["rollout"]
+        self.assertEqual(expanded["cohort_count"], 7)
+        self.assertEqual({t["installation_id"] for t in expanded["targets"]}, set(ordered[:4]))
+        self.assertEqual(self.check(ordered[2]).status_code, 403)
+        self.assertEqual(self.check(ordered[3]).status_code, 401)
+        self.assertIsNone(self.check(ordered[4]).json["update_offer"])
+
     def test_candidate_ids_nickname_changes_pause_and_outcome(self):
         chosen = self.clock()
         other = self.clock()

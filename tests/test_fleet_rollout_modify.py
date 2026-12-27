@@ -81,6 +81,54 @@ class ModifyRolloutTests(unittest.TestCase):
         resumed = rollouts.modify(self.conn, 1, {"paused": False}, "admin")
         self.assertEqual(resumed, {**result, "paused": False})
 
+    def test_increases_attempt_only_missing_targets_in_rank_order(self):
+        # Even an ignored duplicate fires a BEFORE INSERT trigger.
+        self.conn.executescript("""
+            CREATE TEMP TABLE attempts (installation_id TEXT);
+            CREATE TEMP TRIGGER record_attempt BEFORE INSERT ON rollout_targets
+            BEGIN INSERT INTO attempts VALUES (NEW.installation_id); END;
+            INSERT INTO rollout_cohort VALUES (1, 'e', 3), (1, 'd', 4);
+        """)
+        original = self.current()["targets"][0]
+        for percentage, expected in [(20, []), (41, ["b", "a"]), (100, ["b", "a", "e", "d"])]:
+            with self.subTest(percentage=percentage):
+                result = rollouts.modify(self.conn, 1, {"percentage": percentage}, "admin")
+                attempts = self.conn.execute("SELECT installation_id FROM attempts ORDER BY rowid")
+                self.assertEqual([row[0] for row in attempts], expected)
+                self.assertIn(original, result["targets"])
+                self.assertEqual(result["target_count"], 1 + len(expected))
+
+    def test_increase_repairs_missing_prefix_even_with_unrelated_targets(self):
+        self.conn.executescript("""
+            UPDATE rollouts SET percentage=33;
+            UPDATE rollout_targets SET installation_id='outside';
+            INSERT INTO rollouts(release_id, kind, percentage, created_at, administrator)
+            VALUES (1, 'candidate', 100, 100, 'admin');
+            INSERT INTO rollout_targets(id, rollout_id, installation_id, updated_at)
+            VALUES ('other', 2, 'c', 100);
+        """)
+        original = self.current()["targets"][0]
+        result = rollouts.modify(self.conn, 1, {"percentage": 34}, "admin")
+        self.assertIn(original, result["targets"])
+        self.assertEqual({t["installation_id"] for t in result["targets"]}, {"outside", "c", "b"})
+
+    def test_partial_cutoff_counts_rows_not_rank_values(self):
+        # The schema permits holes, negative ranks and ties.
+        self.conn.executescript("""
+            UPDATE rollout_cohort SET rank=-1 WHERE installation_id='c';
+            UPDATE rollout_cohort SET rank=8 WHERE installation_id IN ('a', 'b');
+            INSERT INTO rollout_cohort VALUES (1, 'd', 20);
+        """)
+        ordered = self.conn.execute(
+            "SELECT installation_id FROM rollout_cohort WHERE rollout_id=1 ORDER BY rank"
+        ).fetchall()
+        for percentage, count in [(50, 2), (51, 3), (100, 4)]:
+            result = rollouts.modify(self.conn, 1, {"percentage": percentage}, "admin")
+            self.assertEqual(
+                {t["installation_id"] for t in result["targets"]},
+                {row[0] for row in ordered[:count]},
+            )
+
     def test_audit_failure_rolls_back_pause_and_expansion(self):
         before = self.current()
         self.conn.execute("""

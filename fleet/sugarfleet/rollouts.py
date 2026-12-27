@@ -133,17 +133,38 @@ def add_target(connection, rollout_id, installation_id, now):
     )
 
 
+def _target_count(size, percentage):
+    return math.ceil(size * percentage / 100)
+
+
 def expand(connection, row):
-    cohort = connection.execute(
-        "SELECT installation_id FROM rollout_cohort WHERE rollout_id=? ORDER BY rank",
-        (row["id"],),
+    # Rank isn't constrained to be dense or unique. Take the ordered prefix
+    # first, then skip existing targets so a missing earlier target is repaired.
+    params = {"id": row["id"]}
+    eligible = "SELECT installation_id, rank FROM rollout_cohort WHERE rollout_id=:id"
+    if row["percentage"] < 100:
+        size = connection.execute(
+            "SELECT COUNT(*) FROM rollout_cohort WHERE rollout_id=:id", params
+        ).fetchone()[0]
+        params["count"] = _target_count(size, row["percentage"])
+        eligible += " ORDER BY rank LIMIT :count"
+
+    selected = connection.execute(
+        f"SELECT c.installation_id FROM ({eligible}) c "
+        "WHERE NOT EXISTS (SELECT 1 FROM rollout_targets t "
+        "WHERE t.rollout_id=:id AND t.installation_id=c.installation_id) "
+        "ORDER BY c.rank",
+        params,
     ).fetchall()
+    _insert_targets(connection, row["id"], selected)
+
+
+def _insert_targets(connection, rollout_id, selected):
     now = now_epoch()
-    selected = cohort[: math.ceil(len(cohort) * row["percentage"] / 100)]
     if selected:
         connection.executemany(
             "INSERT OR IGNORE INTO rollout_targets(id,rollout_id,installation_id,updated_at) VALUES(?,?,?,?)",
-            [(str(uuid.uuid4()), row["id"], item["installation_id"], now) for item in selected],
+            [(str(uuid.uuid4()), rollout_id, item["installation_id"], now) for item in selected],
         )
 
 
@@ -260,7 +281,9 @@ def create(connection, value, administrator):
         row = connection.execute(
             "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
         ).fetchone()
-        expand(connection, row)
+        # The new cohort is already in rank order and has no existing targets.
+        count = _target_count(len(selected), percentage)
+        _insert_targets(connection, rollout_id, selected[:count])
         audit(
             connection,
             administrator,
