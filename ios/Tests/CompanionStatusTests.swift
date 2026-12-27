@@ -3,6 +3,10 @@ import XCTest
 
 private actor StatusHTTP: LocalHTTP {
     private(set) var paths: [String] = []
+    private(set) var timeouts: [TimeInterval] = []
+    private var losses: Set<Int> = []
+    func drop(_ indices: Set<Int>) { losses = indices }
+
     let replies: [Data]
     let error: URLError.Code?
     let slowAt: Int?
@@ -29,8 +33,10 @@ private actor StatusHTTP: LocalHTTP {
         }
         let index = paths.count
         paths.append(url.path)
+        timeouts.append(request.timeoutInterval)
         if let error { throw URLError(error) }
         if index == slowAt { try? await Task.sleep(nanoseconds: 2_000_000_000) } // Even a late success must be discarded.
+        if losses.contains(index) { throw URLError(.networkConnectionLost) }
         return (try XCTUnwrap(replies.indices.contains(index) ? replies[index] : nil), index == partialAt ? 206 : 200)
     }
 }
@@ -89,6 +95,83 @@ private actor StatusHTTP: LocalHTTP {
         }
         let calls = await http.paths
         XCTAssertEqual(calls, route + route)
+    }
+
+    func testOpeningLossRestartsWithFreshSettingsAndSchema() async throws {
+        let fresh = #"{"use_mmol":true}"#
+        for lost in [0, 1] {
+            let http = StatusHTTP((lost == 0 ? [""] : [config, ""]) + [fresh, try fixture])
+            await http.drop([lost])
+            var published = 0
+            let read = try await client(http).reconnect(firmware: "0.3.6") { settings in
+                published += 1
+                XCTAssertNil(settings.values["brightness"])
+                XCTAssertEqual(settings.values["use_mmol"] as? Bool, true)
+                XCTAssertFalse(settings.durabilityReported)
+            }
+            XCTAssertEqual(published, 1)
+            XCTAssertEqual(read.fields.compactMap { $0["key"] as? String }, ["use_mmol"])
+            let pair = ["/api/config", "/api/status"]
+            let paths = await http.paths, timeouts = await http.timeouts
+            XCTAssertEqual(paths, Array(pair.prefix(lost + 1)) + pair)
+            XCTAssertEqual(timeouts, Array(repeating: 6, count: lost + 1) + [1, 1])
+        }
+    }
+
+    func testOpeningRetryIsSharedAndStillRequiresVerifiedIdentity() async throws {
+        let swapped = try fixture.replacingOccurrences(of: mac, with: other)
+        let cases: [([String], Set<Int>)] = [
+            (["", ""], [0, 1]), (["", config, ""], [0, 2]),
+            ([config, "", config, ""], [1, 3]),
+            ([config, "", config, swapped], [1]),
+            (["", config, hello, debug.replacingOccurrences(of: mac, with: other)], [0]),
+            ([config, hello, ""], [2])
+        ]
+        for (replies, losses) in cases {
+            let http = StatusHTTP(replies)
+            await http.drop(losses)
+            do {
+                _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Published unverified settings") }
+                XCTFail("Unexpected reconnect")
+            } catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
+            let count = await http.paths.count
+            XCTAssertEqual(count, replies.count)
+        }
+    }
+
+    func testOpeningRetryExcludesOtherNetworkErrorsAndOrdinaryReads() async throws {
+        for (code, expected) in [(URLError.Code.timedOut, ClockError.timeout), (.notConnectedToInternet, .disconnected)] {
+            let http = StatusHTTP([], error: code)
+            do {
+                _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Unexpected settings") }
+                XCTFail("Unexpected reconnect")
+            } catch let error as ClockError { XCTAssertEqual(error, expected) }
+            let paths = await http.paths
+            XCTAssertEqual(paths, ["/api/config"])
+        }
+        let http = StatusHTTP([], error: .networkConnectionLost)
+        do { _ = try await client(http).request("settings.get"); XCTFail("Unexpected settings") }
+        catch let error as ClockError { XCTAssertEqual(error, .disconnected) }
+        let paths = await http.paths
+        XCTAssertEqual(paths, ["/api/config"])
+    }
+
+    func testCancelledOpeningDoesNotRetryOrPublishALateSuccess() async throws {
+        for slow in [0, 1, 2] {
+            let http = StatusHTTP(["", config, try fixture], slowAt: slow)
+            await http.drop(slow == 1 ? [0, 1] : [0])
+            let task = Task {
+                _ = try await client(http).reconnect(firmware: "0.3.6") { _ in XCTFail("Published after cancellation") }
+            }
+            for _ in 0..<500 {
+                if await http.paths.count > slow { break }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            task.cancel()
+            do { try await task.value; XCTFail("Ignored cancellation") } catch is CancellationError {}
+            let count = await http.paths.count
+            XCTAssertEqual(count, slow + 1)
+        }
     }
 
     func testLateReconnectCannotPublishAfterBackgroundOrSelection() async throws {

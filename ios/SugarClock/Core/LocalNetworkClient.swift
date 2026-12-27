@@ -312,13 +312,31 @@ public enum LocalClockSchema {
     // Derive both outputs from this response, never a previous lastConfig.
     func reconnect(firmware: String, onSettings: (SettingsRead) throws -> Void) async throws
         -> (status: [String: Any], fields: [[String: Any]]) {
+        let start = ContinuousClock.now
+        do {
+            return try await readOpening(.first, firmware: firmware, onSettings: onSettings)
+        } catch is OpeningLoss {
+            guard start.duration(to: .now) < .milliseconds(500) else { throw ClockError.disconnected }
+            // A lost status leaves config unverified. Discard both and spend
+            // the one retry on a fresh pair, still pinned to the same greeting.
+            return try await readOpening(.retry, firmware: firmware, onSettings: onSettings)
+        }
+    }
+
+    private enum OpeningAttempt { case first, retry }
+    private struct OpeningLoss: Error {}
+
+    private func readOpening(_ attempt: OpeningAttempt, firmware: String, onSettings: (SettingsRead) throws -> Void) async throws
+        -> (status: [String: Any], fields: [[String: Any]]) {
+        try Task.checkCancellation()
         guard expectedIdentity != nil, !identityRejected else { throw ClockError.disconnected }
-        let (code, config) = try await send("GET", "/api/config")
+        let (code, config) = try await send("GET", "/api/config", opening: attempt)
         guard code == 200 else { throw ClockError.disconnected }
         let fields = LocalClockSchema.fields(supportedBy: config)
         guard !fields.isEmpty else { throw ClockError.malformed }
-        let current = try await status(expectedFirmware: firmware) {
+        let current = try await status(expectedFirmware: firmware, opening: attempt) {
             try Task.checkCancellation()
+            guard !identityRejected else { throw ClockError.disconnected }
             try onSettings(settings(from: config))
         }
         try Task.checkCancellation()
@@ -344,8 +362,9 @@ public enum LocalClockSchema {
         return number.boolValue
     }
     /// The Bluetooth status shape the diagnostics and firmware screens read.
-    private func status(expectedFirmware: String? = nil, verified: () throws -> Void = {}) async throws -> [String: Any] {
-        let (code, clock) = try await send("GET", "/api/status", companionStatus: true)
+    private func status(expectedFirmware: String? = nil, opening: OpeningAttempt? = nil,
+                        verified: () throws -> Void = {}) async throws -> [String: Any] {
+        let (code, clock) = try await send("GET", "/api/status", opening: opening, companionStatus: true)
         guard code == 200 else { throw ClockError.disconnected }
         if let expectedFirmware, let version = clock["firmware_version"] as? String, version != expectedFirmware {
             throw ClockError.disconnected
@@ -486,13 +505,14 @@ public enum LocalClockSchema {
         expectedIdentity = identity
         return identity
     }
-    private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
+    private func send(_ method: String, _ path: String, body: [String: Any]? = nil, opening: OpeningAttempt? = nil,
                       companionStatus: Bool = false) async throws -> (Int, [String: Any]) {
         // Every mutating route, including direct save(), checks the pinned
         // identity immediately before transmitting settings, secrets or commands.
         if method != "GET" { _ = try await verifyIdentity() }
         guard let url = URL(string: "http://\(host)\(path)") else { throw ClockError.unavailable("This clock address isn’t valid.") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
+        let timeout = opening == .retry ? min(1, requestTimeout) : requestTimeout
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         if companionStatus {
             request.setValue("1", forHTTPHeaderField: "X-SugarClock-Status")
@@ -503,7 +523,15 @@ public enum LocalClockSchema {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let data: Data, code: Int
-        do { (data, code) = try await http.send(request) } catch { throw Self.linkError(error) }
+        do { (data, code) = try await http.send(request) } catch {
+            if opening != nil { try Task.checkCancellation() }
+            // Preserve only this transport failure before linkError maps it
+            // to the same disconnect used for HTTP failures and MAC changes.
+            if opening == .first, method == "GET", (error as? URLError)?.code == .networkConnectionLost {
+                throw OpeningLoss()
+            }
+            throw Self.linkError(error)
+        }
         try Task.checkCancellation()
         if data.isEmpty && !companionStatus { return (code, [:]) }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
