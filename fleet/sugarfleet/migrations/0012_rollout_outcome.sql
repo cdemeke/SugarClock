@@ -1,3 +1,5 @@
--- Lead with status so summaries can seek to each distinct value. Rollout-only
--- detail reads can still use the existing (rollout_id, installation_id) key.
-CREATE INDEX rollout_targets_outcome ON rollout_targets(status, rollout_id, offered_at);
+-- All non-null TEXT statuses, including the empty string, satisfy this bound.
+-- Only summaries request it. Without the predicate an ANALYZE-driven skip-scan
+-- can use offer time to reorder tied targets in detail and confirmation reads.
+CREATE INDEX rollout_targets_outcome ON rollout_targets(status, rollout_id, offered_at)
+WHERE status >= '';

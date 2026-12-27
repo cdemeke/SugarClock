@@ -140,6 +140,37 @@ class RolloutTests(unittest.TestCase):
             failed = serialize_many(db, [row], target_status="failed")[0]
             self.assertEqual(failed["targets"], [t for t in full["targets"] if t["status"] == "failed"])
 
+    def test_new_index_statistics_do_not_reorder_tied_targets(self):
+        release = self.release()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("DROP INDEX rollout_targets_outcome")
+            db.execute("DELETE FROM schema_migrations WHERE version='0012_rollout_outcome.sql'")
+            db.executemany(
+                "INSERT INTO rollouts(release_id,kind,percentage,created_at,administrator) "
+                "VALUES(?,'stable',100,1,'admin')", [(release,)] * 30
+            )
+            # Existing indexes have statistics from two large rollouts. The new
+            # one also sees later small rollouts, which can favor a skip-scan.
+            for rid in range(1, 31):
+                db.executemany(
+                    "INSERT INTO rollout_targets(id,rollout_id,installation_id,status,offered_at,updated_at) "
+                    "VALUES(?,?,?,?,?,1)",
+                    ((f"{rid}-{i}", rid, f"clock-{i:04}", "failed" if i % 2 else "targeted", i % 9)
+                     for i in range(1000 if rid <= 2 else 20)),
+                )
+                if rid == 2:
+                    db.execute("ANALYZE")
+            db.commit()
+            row = db.execute("SELECT * FROM rollouts WHERE id=30").fetchone()
+            original = serialize(db, row)
+            failed = serialize_many(db, [row], target_status="failed")
+            migrate()
+            db.execute("ANALYZE rollout_targets_outcome")
+            self.assertEqual(serialize(db, row), original)
+            self.assertEqual(serialize_many(db, [row]), [original])
+            self.assertEqual(serialize_many(db, [row], target_status="failed"), failed)
+
     def test_summary_does_not_silently_drop_an_unrecognized_status(self):
         release = self.release()
         with self.app.app_context():
@@ -157,6 +188,9 @@ class RolloutTests(unittest.TestCase):
             self.assertEqual(summary[0]["target_count"], 0)
             with self.assertRaisesRegex(KeyError, "unexpected"):
                 serialize_many(db, [old], target_status="failed")
+            db.execute("UPDATE rollout_targets SET status=''")
+            with self.assertRaises(KeyError):
+                serialize_many(db, [old], include_targets=False)
 
     def test_repeat_offer_leaves_the_first_offer_index_entry_alone(self):
         self.clock()

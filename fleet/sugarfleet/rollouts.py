@@ -82,25 +82,27 @@ def serialize(connection, row):
 
 
 def _outcome_counts(connection, rollout_ids, id_ph):
-    # Seek to the next distinct status in rollout_targets_outcome, then count
-    # contiguous index ranges. Discover statuses from the data so an unexpected
-    # value in a selected rollout still reaches _serialize_one's validation.
+    # Walk distinct statuses backwards so each seek has an upper bound as
+    # well as the lower bound from migration 0012. Count the matching ranges
+    # for each rollout, including any unexpected status for _serialize_one.
     counts = {rid: [] for rid in rollout_ids}
     for rid, status, count, waiting in connection.execute(
         f"""
-        WITH RECURSIVE states(state) AS (
-            SELECT MIN(status) FROM rollout_targets
+        WITH RECURSIVE outcomes AS NOT MATERIALIZED (
+            SELECT status, rollout_id, offered_at FROM rollout_targets WHERE status >= ''
+        ), states(state) AS (
+            SELECT MAX(status) FROM outcomes
             UNION ALL
-            SELECT (SELECT MIN(status) FROM rollout_targets WHERE status > state)
+            SELECT (SELECT MAX(status) FROM outcomes WHERE status < state)
             FROM states WHERE state IS NOT NULL
         )
         SELECT ro.id, state,
-            (SELECT COUNT(*) FROM rollout_targets
+            (SELECT COUNT(*) FROM outcomes
              WHERE status = state AND rollout_id = ro.id),
             CASE WHEN state = 'targeted' THEN
-                (SELECT COUNT(*) FROM rollout_targets
+                (SELECT COUNT(*) FROM outcomes
                  WHERE status = state AND rollout_id = ro.id AND offered_at IS NULL)
-              + (SELECT COUNT(*) FROM rollout_targets
+              + (SELECT COUNT(*) FROM outcomes
                  WHERE status = state AND rollout_id = ro.id AND offered_at = 0)
             ELSE 0 END
         FROM states CROSS JOIN rollouts ro
@@ -143,10 +145,7 @@ def serialize_many(connection, rows, *, include_targets=True, target_status=None
     targets_by_rollout = {}
     if include_targets:
         targets_by_rollout = {rid: [] for rid in rollout_ids}
-        # SQLite's unary + keeps the summary index out of the detail filter.
-        # Otherwise equal updated_at values are returned in offer-time order
-        # instead of the same scan order as unfiltered targets.
-        status_filter = " AND +t.status=?" if target_status else ""
+        status_filter = " AND t.status=?" if target_status else ""
         for t in connection.execute(
             "SELECT t.*,d.id AS device_id,d.last_checkin_at,d.friendly_name FROM rollout_targets t "
             f"LEFT JOIN devices d USING(installation_id) WHERE t.rollout_id IN ({id_ph})"
