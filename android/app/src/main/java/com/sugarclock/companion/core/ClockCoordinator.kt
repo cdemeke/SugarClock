@@ -1863,30 +1863,32 @@ class ClockCoordinator(
         if (_state.value.activeLink != ClockLink.Bluetooth) return true
 
         val hint = trialHost(net, trial)
-        if (hint != null) {
+        val verified = if (hint != null) {
             // HttpURLConnection can keep blocking after cancellation. Bound the wait,
             // and leave the worker unable to publish anything on its own.
             val check = scope.async { net.verifyForHandoff(hint, trial.clockId) }
-            val verified = try {
+            val direct = try {
                 withTimeoutOrNull(400L) { check.await() }
             } finally {
                 check.cancel()
             }
             coroutineContext.ensureActive()
             if (!isCurrentTrial(trial)) return false
-            if (verified != null && trialHost(net, trial) == hint) {
-                return finishHandoff(trial, verified)
+            if (direct != null && trialHost(net, trial) == hint) {
+                return finishHandoff(trial, direct)
             }
-        }
 
-        // Legacy status, a changed subnet, or a failed hello: retry the whole
-        // discovery list, including the suggested address, with normal timeouts.
-        val found = net.discover()
-        coroutineContext.ensureActive()
-        if (!isCurrentTrial(trial)) return false
-        val match = found.firstOrNull { it.identity == trial.clockId }
-        val verified = match?.takeIf { net.isDiscoveryHost(it.host) }
-            ?.let { net.verifyForHandoff(it.host, trial.clockId) }
+            // Retry the hinted address too, now with normal timeouts.
+            net.recoverHandoff(trial.clockId) { isCurrentTrial(trial) }
+        } else {
+            // Without a usable hint, keep the normal discovery path for older clocks.
+            val found = net.discover()
+            coroutineContext.ensureActive()
+            if (!isCurrentTrial(trial)) return false
+            found.firstOrNull { it.identity == trial.clockId }
+                ?.takeIf { net.isDiscoveryHost(it.host) }
+                ?.let { net.verifyForHandoff(it.host, trial.clockId) }
+        }
         coroutineContext.ensureActive()
         if (!isCurrentTrial(trial)) return false
         return finishHandoff(trial, verified?.takeIf { net.isDiscoveryHost(it.host) })

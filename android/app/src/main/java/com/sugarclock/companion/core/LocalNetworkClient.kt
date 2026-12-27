@@ -9,6 +9,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -590,6 +593,30 @@ class LocalClockNetwork(
         return LocalClockCandidate(host, identity, firmware)
     }
 
+    // A Join retry is private to its trial. A partial scan cannot replace the discovery
+    // list or start its cooldown. Share the probe budget across overlapping retries.
+    private val handoffPermits = Semaphore(64)
+
+    internal suspend fun recoverHandoff(
+        identity: String,
+        isCurrent: () -> Boolean,
+    ): LocalClockCandidate? = channelFlow {
+        for (host in runCatching(hosts).getOrDefault(emptyList())) {
+            launch {
+                handoffPermits.withPermit {
+                    if (!isCurrent()) return@withPermit
+                    val candidate = withContext(Dispatchers.IO) { probeHost(host, probeHttp) }
+                    if (candidate?.identity != identity || !isCurrent() || !isDiscoveryHost(host)) return@withPermit
+
+                    // An address can change hands after discovery. Keep looking if
+                    // the pinned hello fails, even when another host claims the same ID.
+                    val verified = verifyForHandoff(host, identity) ?: return@withPermit
+                    if (isCurrent() && isDiscoveryHost(host)) send(verified)
+                }
+            }
+        }
+    }.firstOrNull()
+
     fun shouldSweep(now: Long = nowMs()): Boolean {
         val last = lastSweepMs ?: return true
         return now - last >= minimumSweepIntervalMs
@@ -630,6 +657,7 @@ class LocalClockNetwork(
     companion object {
         internal suspend fun probeHost(host: String, http: LocalHTTP): LocalClockCandidate? {
             suspend fun getJson(path: String, timeoutMs: Int): Map<String, Any?>? {
+                coroutineContext.ensureActive()
                 val resp = runCatching {
                     http.send(LocalHttpRequest("GET", "http://$host$path", timeoutMs = timeoutMs))
                 }.getOrNull() ?: return null

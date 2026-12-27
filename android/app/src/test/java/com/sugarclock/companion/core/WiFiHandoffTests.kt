@@ -4,12 +4,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -79,6 +79,7 @@ private class HandoffFixture(scope: TestScope) : LocalHTTP {
     val clock = ClockCoordinator(radio, network, scope = scope.backgroundScope)
     val requests = CopyOnWriteArrayList<LocalHttpRequest>()
     var target = hint
+    var duplicate: String? = null
     var beforeRead: suspend (URI) -> Unit = {}
 
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
@@ -86,7 +87,7 @@ private class HandoffFixture(scope: TestScope) : LocalHTTP {
         val uri = URI(request.url)
         beforeRead(uri)
         val data = when (uri.path) {
-            "/api/debug" -> if (uri.host == target) """{"mac":"$mac"}""" else """{"mac":"10:20:30:40:50:60"}"""
+            "/api/debug" -> if (uri.host == target || uri.host == duplicate) """{"mac":"$mac"}""" else """{"mac":"10:20:30:40:50:60"}"""
             "/api/status" -> """{"hardware":"ulanzi-tc001","firmware_version":"0.3.6"}"""
             "/api/config" -> """{"wifi_ssid":"Cafe","configuration_saved":true,"brightness":77}"""
             else -> "{}"
@@ -176,13 +177,13 @@ class WiFiHandoffTests {
             f.beforeRead = { if (it.path == "/api/status" && it.host == hint) f.target = alternate }
             f.clock.tryUpgradeToLocalWiFi(f.join())
             f.awaitReady()
-            assertTrue(f.network.searched.value)
+            assertFalse(f.network.searched.value)
             assertEquals(alternate, f.clock.state.value.clocks.single().host)
             assertFalse(f.requests.any { it.url == "http://$hint/api/config" })
         }
     }
 
-    @Test fun silentOrDroppedHelloRetriesTheAddressInDiscovery() = runTest {
+    @Test fun silentOrDroppedHelloRetriesTheAddressPrivately() = runTest {
         for (silent in listOf(true, false)) {
             val f = HandoffFixture(this)
             f.beforeRead = {
@@ -194,8 +195,63 @@ class WiFiHandoffTests {
             val start = testScheduler.currentTime
             f.clock.tryUpgradeToLocalWiFi(f.join())
             f.awaitReady()
-            assertTrue(f.network.searched.value)
+            assertFalse(f.network.searched.value)
             assertTrue(testScheduler.currentTime - start <= 400)
+        }
+    }
+
+    @Test fun earlyRetryStopsQueuedProbesWithoutReplacingMyClocks() = runTest {
+        val f = HandoffFixture(this)
+        f.addresses = listOf(hint)
+        val previous = f.network.discover()
+        f.requests.clear()
+        f.addresses = (2..254).map { "192.168.1.$it" }
+        f.target = alternate
+        f.radio.success += "trial_detail" to "Connected. IP $alternate"
+        val firstWave = CompletableDeferred<Unit>()
+        f.beforeRead = {
+            if (f.requests.size == 1) throw ClockError.Disconnected
+            if (f.requests.size >= 65) firstWave.complete(Unit) // dropped hint plus 64 probes
+            if (it.host != alternate) awaitCancellation()
+            firstWave.await()
+        }
+
+        assertTrue(f.clock.tryUpgradeToLocalWiFi(f.join()))
+        assertEquals(64, f.requests.drop(1).map { URI(it.url).host }.distinct().size)
+        assertEquals(previous, f.network.candidates.value)
+        assertFalse(f.network.searching.value)
+        f.awaitReady()
+    }
+
+    @Test fun slowPinnedHelloCanFinishAfterTheHintDeadline() = runTest {
+        val f = HandoffFixture(this)
+        f.addresses = listOf(hint)
+        f.beforeRead = { if (f.requests.last().timeoutMs == 2_500) delay(150) }
+        assertTrue(f.clock.tryUpgradeToLocalWiFi(f.join()))
+        assertEquals(400L + 3 * 150L, testScheduler.currentTime)
+        assertTrue(f.network.shouldSweep())
+        f.awaitReady()
+    }
+
+    @Test fun firstReverifiedDuplicateWinsEvenIfTheLowerAddressAnsweredFirst() = runTest {
+        for (reassigned in listOf(false, true)) {
+            val f = HandoffFixture(this)
+            f.duplicate = alternate
+            val rechecking = CompletableDeferred<Unit>()
+            f.beforeRead = { uri ->
+                if (f.requests.size == 1) throw ClockError.Disconnected
+                if (uri.host == hint) rechecking.await()
+                if (uri.host == alternate && uri.path == "/api/debug" &&
+                    f.requests.count { it.url == "http://$alternate/api/debug" } == 2
+                ) {
+                    rechecking.complete(Unit)
+                    if (reassigned) f.duplicate = null else awaitCancellation()
+                }
+            }
+            assertTrue(f.clock.tryUpgradeToLocalWiFi(f.join()))
+            f.awaitReady()
+            assertEquals(hint, f.clock.state.value.clocks.single().host)
+            assertFalse(f.requests.any { it.url == "http://$alternate/api/config" })
         }
     }
 
@@ -207,7 +263,8 @@ class WiFiHandoffTests {
         f.clock.connect("ble")
         val trial = checkNotNull(f.clock.startWiFiTrial(mapOf("wifi_ssid" to name)))
         assertTrue(f.clock.tryUpgradeToLocalWiFi(trial))
-        assertTrue(f.network.searched.value)
+        assertFalse(f.network.searched.value)
+        assertEquals(f.addresses.toSet(), f.requests.drop(1).map { URI(it.url).host }.toSet())
         assertTrue(f.requests.all { it.method == "GET" && URI(it.url).host in f.addresses })
         assertTrue(f.clock.state.value.canSend)
         assertEquals(ClockLink.Bluetooth, f.clock.state.value.activeLink)
@@ -217,12 +274,14 @@ class WiFiHandoffTests {
     @Test fun blockedSocketCannotDelayDiscoveryOrPublishAfterTimeout() = runTest {
         val f = HandoffFixture(this)
         val release = CompletableDeferred<Unit>()
+        val probing = CompletableDeferred<Unit>()
         f.beforeRead = {
             if (f.requests.size == 3) withContext(NonCancellable) { release.await() }
+            if (f.requests.size > 3) probing.complete(Unit)
         }
         val upgrade = async { f.clock.tryUpgradeToLocalWiFi(f.join()) }
         testScheduler.advanceTimeBy(401)
-        assertTrue(f.network.searched.value || f.network.searching.value)
+        probing.await()
         release.complete(Unit)
         assertTrue(upgrade.await())
         f.awaitReady()
@@ -233,20 +292,32 @@ class WiFiHandoffTests {
         val f = HandoffFixture(this)
         f.beforeRead = { if (f.requests.size == 3) f.addresses = listOf(alternate) }
         f.clock.tryUpgradeToLocalWiFi(f.join())
-        assertTrue(f.network.searched.value)
+        assertEquals(listOf(alternate, alternate), f.requests.drop(3).map { URI(it.url).host })
+        assertFalse(f.network.searched.value)
         assertNull(f.clock.state.value.selected?.host)
         assertEquals(ClockLink.Bluetooth, f.clock.state.value.activeLink)
     }
 
     @Test fun inFlightVerificationCannotOutliveItsTrialSessionOrOnboarding() = runTest {
+        for (fallback in listOf(false, true)) checkOwnership(fallback)
+    }
+
+    private suspend fun TestScope.checkOwnership(fallback: Boolean) {
         for (event in listOf("cancel", "disconnect", "dropped", "another trial", "SSID")) {
             val f = HandoffFixture(this)
             val trial = f.join()
             val release = CompletableDeferred<Unit>()
-            f.beforeRead = { if (f.requests.size == 3) release.await() }
+            f.addresses = listOf(hint)
+            val verifying = CompletableDeferred<Unit>()
+            f.beforeRead = {
+                if (fallback && f.requests.size == 1) throw ClockError.Disconnected
+                if (f.requests.size == (if (fallback) 6 else 3)) {
+                    verifying.complete(Unit)
+                    release.await()
+                }
+            }
             val upgrade = async { f.clock.tryUpgradeToLocalWiFi(trial) }
-            runCurrent()
-            assertEquals(3, f.requests.size)
+            verifying.await()
             when (event) {
                 "cancel" -> upgrade.cancelAndJoin()
                 "disconnect" -> f.clock.disconnect()
