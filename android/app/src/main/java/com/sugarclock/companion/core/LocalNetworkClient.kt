@@ -625,6 +625,8 @@ class LocalClockNetwork(
                 addresses.map { host ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
+                            // A cancelled sibling can release its permit before cancellation reaches this probe.
+                            owner?.ensureActive()
                             probeHost(host, probeHttp)
                         }
                     }

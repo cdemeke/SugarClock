@@ -17,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 private class StubLocalHTTP(
     private val handler: suspend (LocalHttpRequest) -> LocalHttpResponse,
@@ -245,6 +246,48 @@ class LocalNetworkAndCoordinatorTests {
         model.refreshAvailability()
         assertEquals(3, sweeps)
         assertEquals(ClockAvailability.OnWiFi(moved), model.state.value.availability[saved.id])
+    }
+
+    @Test
+    fun stoppingTheListKeepsQueuedProbesFromStartingOnEitherSweep() = runTest {
+        var now = 0L
+        var sweeps = 0
+        val started = List(2) { AtomicInteger() }
+        val full = List(2) { CompletableDeferred<Unit>() }
+        val release = List(2) { CompletableDeferred<Unit>() }
+        val http = object : LocalHTTP {
+            override suspend fun send(request: LocalHttpRequest): LocalHttpResponse {
+                val index = sweeps - 1
+                when (started[index].incrementAndGet()) {
+                    1 -> {
+                        release[index].awaitHttpReply()
+                        return available(request)
+                    }
+                    64 -> full[index].complete(Unit)
+                }
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val net = LocalClockNetwork(http, http, hosts = {
+            sweeps++
+            (1..253).map { "192.0.2.$it" }
+        }, nowMs = { now })
+        val model = ClockCoordinator(StubConnectionTransport(), net, scope = backgroundScope, nowMs = { now })
+        model.applyPreviewState { it.copy(clocks = listOf(saved.copy(host = null))) }
+
+        for (index in 0..1) {
+            val poll = launch { model.refreshAvailability() }
+            testScheduler.runCurrent()
+            assertEquals(index + 1, sweeps)
+            full[index].await()
+            model.suspend()
+            now += 1_100
+            model.resume()
+            release[index].complete(Unit)
+            poll.join()
+            assertEquals(64, started[index].get())
+            assertTrue(net.candidates.value.isEmpty())
+        }
     }
 
     @Test
