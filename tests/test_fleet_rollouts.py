@@ -7,6 +7,7 @@ import unittest
 import uuid
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db, migrate
+from fleet.sugarfleet.rollouts import offer, serialize, serialize_many
 from fleet.sugarfleet.security import hash_device_credential
 from fleet.sugarfleet.util import now_epoch
 
@@ -94,6 +95,81 @@ class RolloutTests(unittest.TestCase):
         if features is not None:
             value["features"] = features
         return self.client.post("/device/v1/check-in", json=value, headers=self.auth)
+
+    def test_outcome_index_upgrade_preserves_skewed_counts_and_tied_failures(self):
+        release = self.release()
+        with self.app.app_context():
+            db = get_db()
+            db.execute("DROP INDEX rollout_targets_outcome")
+            db.execute("DELETE FROM schema_migrations WHERE version='0012_rollout_outcome.sql'")
+            db.execute(
+                "INSERT INTO rollouts(release_id,kind,percentage,created_at,administrator) "
+                "VALUES(?,'stable',100,1,'admin')", (release,)
+            )
+            # Insertion, installation and offer order all differ for these failures.
+            targets = [
+                ("z", "failed", None), ("a", "failed", 9), ("m", "failed", 1),
+                ("b", "deferred", None), ("c", "installing", 0), ("d", "rolled_back", 0),
+                ("e", "targeted", None), ("f", "targeted", 0), ("g", "targeted", 3),
+            ]
+            targets.extend((str(i), "boot_validated", 3) for i in range(1000))
+            db.executemany(
+                "INSERT INTO rollout_targets(id,rollout_id,installation_id,status,offered_at,updated_at) "
+                "VALUES(?1,1,?1,?2,?3,10)", targets
+            )
+            db.commit()
+            row = db.execute("SELECT * FROM rollouts").fetchone()
+            original = serialize(db, row)
+            migrate()
+            migrate()
+            columns = db.execute("PRAGMA index_info(rollout_targets_outcome)")
+            self.assertEqual([c["name"] for c in columns], ["status", "rollout_id", "offered_at"])
+            self.assertEqual(serialize(db, row), original)
+            self.assertEqual(serialize_many(db, [row]), [original])
+            failures = [t for t in original.pop("targets") if t["status"] == "failed"]
+            self.assertEqual(original["outcomes"]["waiting_for_contact"], 2)
+            self.assertEqual(serialize_many(db, [row], include_targets=False), [original])
+            self.assertEqual(
+                serialize_many(db, [row], target_status="failed"),
+                [{**original, "targets": failures}],
+            )
+
+            # With planner statistics SQLite can scan in row order instead.
+            db.execute("ANALYZE")
+            full = serialize(db, row)
+            failed = serialize_many(db, [row], target_status="failed")[0]
+            self.assertEqual(failed["targets"], [t for t in full["targets"] if t["status"] == "failed"])
+
+    def test_summary_does_not_silently_drop_an_unrecognized_status(self):
+        release = self.release()
+        with self.app.app_context():
+            db = get_db()
+            db.executemany(
+                "INSERT INTO rollouts(release_id,kind,percentage,created_at,administrator) "
+                "VALUES(?,'stable',100,1,'admin')", [(release,), (release,)]
+            )
+            db.execute(
+                "INSERT INTO rollout_targets(id,rollout_id,installation_id,status,updated_at) "
+                "VALUES('t',1,'clock','unexpected',10)"
+            )
+            old, empty = db.execute("SELECT * FROM rollouts ORDER BY id")
+            summary = serialize_many(db, [empty], include_targets=False)
+            self.assertEqual(summary[0]["target_count"], 0)
+            with self.assertRaisesRegex(KeyError, "unexpected"):
+                serialize_many(db, [old], target_status="failed")
+
+    def test_repeat_offer_leaves_the_first_offer_index_entry_alone(self):
+        self.clock()
+        self.create(self.release(), percentage=100)
+        with self.app.app_context():
+            db = get_db()
+            device = db.execute("SELECT * FROM devices").fetchone()
+            first = offer(db, device)
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(db.execute("SELECT offered_at FROM rollout_targets").fetchone()[0])
+            changes = db.total_changes
+            self.assertEqual(offer(db, device), first)
+            self.assertEqual(db.total_changes, changes)
 
     def test_rollout_list_view_filters_within_latest_100_and_keeps_all_counts(self):
         path = "/admin/api/rollouts"
