@@ -1935,7 +1935,8 @@ curl -X POST http://DEVICE_IP/api/sysmon \
 
         // Periodically update current mode display
         async function updateCurrentMode(force, resumed = false) {
-            if (!force && typeof activeTab !== 'undefined' && (document.hidden || (activeTab !== 'display' && activeTab !== 'weather'))) return;
+            const visible = () => !document.hidden && (typeof activeTab === 'undefined' || activeTab === 'display' || activeTab === 'weather');
+            if (!force && !visible()) return;
             // Allow one replacement if a pre-hide fetch ignores abort. Never
             // accumulate more abandoned reads, even without AbortController.
             if (modeRequest || pendingModeReads >= 2) return;
@@ -1958,11 +1959,27 @@ curl -X POST http://DEVICE_IP/api/sysmon \
             const request = { controller, timeout, displayChanged: false, startedHidden: document.hidden };
             modeRequest = request;
             pendingModeReads++;
-            try {
+            const started = Date.now();
+            async function readStatus() {
                 const r = await fetch('/api/status', controller ? { signal: controller.signal } : {});
                 if (request !== modeRequest || !r.ok) return;
-                const d = await r.json();
-                if (request !== modeRequest || (controller && controller.signal.aborted) || typeof d.state !== 'string') return;
+                return r.json();
+            }
+            try {
+                let d;
+                try {
+                    d = await readStatus();
+                } catch (e) {
+                    // Share the original deadline and navigation guard. Allow only
+                    // one extra GET until a good status ends the outage.
+                    const elapsed = Date.now() - started;
+                    if (!modeRetryAvailable || e?.name !== 'TypeError' || elapsed < 0 || elapsed > 500 ||
+                        request !== modeRequest || request.displayChanged || controller?.signal.aborted || !visible()) return;
+                    modeRetryAvailable = false;
+                    d = await readStatus();
+                }
+                if (request !== modeRequest || controller?.signal.aborted || typeof d?.state !== 'string') return;
+                modeRetryAvailable = true;
                 if (!request.displayChanged) updateDisplayControls(d.state, d.glucose_display_locked);
                 weatherHasData = d.weather_temp !== undefined;
                 updateWeatherKeyState();
@@ -1978,6 +1995,7 @@ curl -X POST http://DEVICE_IP/api/sysmon \
         }
         let modeRequest = null;
         let pendingModeReads = 0;
+        let modeRetryAvailable = true;
         let resumeCooldown = false;
         let resumeQueued = false;
         setInterval(updateCurrentMode, 3000);

@@ -15,6 +15,7 @@ function boot(status, { tab = 'display', hidden = false, legacy = false } = {}) 
   const calls = [], nodes = {}, weather = [], timers = new Map();
   let now = 0, tick, interval, visibilityChanged;
   const ctx = vm.createContext({
+    Date: { now: () => now },
     activeTab: tab, weatherHasData: true, AbortController: legacy ? undefined : AbortController,
     document: {
       hidden, getElementById: id => nodes[id] ??= { addEventListener() {} },
@@ -327,5 +328,129 @@ test('30 resume phases show the new lock in one round trip and retain the pollin
       await until(cycle + 3150);
     }
     assert.equal(calls.length, expectedReads);
+  }
+});
+
+const drop = () => Promise.reject(new TypeError('network'));
+
+test('one early fetch or body loss shows the lock in two round trips, healthy in one', async () => {
+  for (const loss of ['fetch', 'body', 'none']) {
+    for (const latency of [30, 50, 300]) {
+      let reads = 0;
+      // The forced startup read starts before switchTab processes #display.
+      const { ctx, calls, nodes, advance, weather } = boot(async () => {
+        await Promise.resolve();
+        await new Promise(resolve => ctx.setTimeout(resolve, latency));
+        if (++reads === 1 && loss === 'fetch') return drop();
+        if (reads === 1 && loss === 'body') return { ok: true, json: drop };
+        return reply(lockedStatus);
+      }, { tab: 'glucose' });
+      ctx.activeTab = 'display';
+      ctx.updateCurrentMode();
+      const expected = loss === 'none' ? 1 : 2;
+      await advance(expected * latency - 1);
+      assert.equal(nodes['current-mode']?.textContent, undefined);
+      await advance(1);
+      assert.equal(nodes['current-mode'].textContent, 'Blood sugar (locked)');
+      assert.equal(nodes['display-next-btn'].disabled, true);
+      assert.equal(nodes['display-prev-btn'].disabled, true);
+      assert.deepEqual(weather, [true]);
+      assert.equal(calls.length, expected);
+      await advance(3000 - expected * latency);
+      assert.equal(calls.length, expected + 1);
+    }
+  }
+});
+
+test('persistent loss adds just one GET until a valid status restores recovery', async () => {
+  let online = false;
+  const { calls, advance, timers, weather } = boot(() => online ? reply(lockedStatus) : drop(), { tab: 'weather' });
+  await advance(59999);
+  assert.equal(calls.length, 21); // startup, one retry and 19 regular polls
+  assert.equal(timers.size, 0);
+  online = true;
+  await advance(1);
+  assert.deepEqual(weather, [true]);
+  online = false;
+  await advance(3000);
+  assert.equal(calls.length, 24);
+});
+
+test('late losses, hidden starts, other tabs and navigation responses suppress recovery', async () => {
+  for (const reason of ['late', 'hidden', 'tab', 'prev', 'next']) {
+    let reject;
+    const { ctx, calls, advance } = boot(() => new Promise((_, fail) => { reject = fail; }),
+      { hidden: reason === 'hidden' });
+    await advance(reason === 'late' ? 501 : 30);
+    if (reason === 'tab') ctx.activeTab = 'glucose';
+    if (reason === 'prev' || reason === 'next') {
+      ctx.navigation = reply({ mode: 'TIME' });
+      await ctx.displayControl(reason);
+    }
+    reject(new TypeError('network'));
+    await advance(1000);
+    assert.equal(calls.filter(c => !c.method).length, 1, reason);
+  }
+});
+
+test('a retry shares the original deadline and cannot overlap a poll or tab entry', async () => {
+  let first = true;
+  const { ctx, calls, advance } = boot(signal => {
+    if (!first) return stall(signal);
+    first = false;
+    return Promise.resolve().then(() => new Promise((_, reject) =>
+      ctx.setTimeout(() => reject(new TypeError('network')), 300)));
+  });
+  await advance(4999);
+  ctx.updateCurrentMode();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].signal.aborted, false);
+  await advance(1);
+  assert.equal(calls[1].signal.aborted, true);
+  await advance(1000);
+  assert.equal(calls.length, 3);
+});
+
+test('rapid navigation and hide/resume supersede an old retry body even without abort', async () => {
+  for (const end of ['prev', 'next', 'resume']) {
+    let finish, reads = 0;
+    const { ctx, calls, hide, nodes, advance } = boot(() => {
+      if (++reads === 1) return drop();
+      if (reads === 2) return { ok: true, json: () => new Promise(resolve => { finish = resolve; }) };
+      return reply(lockedStatus);
+    }, { legacy: true });
+    await advance(100);
+    assert.equal(calls.length, 2);
+    const locked = end !== 'next';
+    if (end === 'resume') {
+      hide(true);
+      hide(false);
+      await flush();
+    } else {
+      ctx.navigation = reply({ mode: 'WEATHER' });
+      await ctx.displayControl(end === 'prev' ? 'next' : 'prev');
+      ctx.navigation = reply({ mode: 'TIME', locked, error: 'Locked' }, !locked);
+      await ctx.displayControl(end);
+    }
+    finish({ state: 'STALE', glucose_display_locked: !locked });
+    await flush();
+    assert.equal(nodes['current-mode'].textContent, locked ? 'Blood sugar (locked)' : 'TIME');
+    assert.equal(nodes['display-next-btn'].disabled, locked);
+    assert.equal(nodes['display-prev-btn'].disabled, locked);
+  }
+});
+
+test('HTTP errors, invalid JSON, missing state and rendering errors never trigger a second GET', async () => {
+  for (const response of [
+    { ok: false, json: drop },
+    { ok: true, json: async () => { throw new SyntaxError('bad JSON'); } },
+    reply(null),
+    reply({}),
+    reply(lockedStatus),
+  ]) {
+    const { ctx, calls, advance } = boot(() => response);
+    ctx.I18n.text = () => { throw new TypeError('rendering'); };
+    await advance(2999);
+    assert.equal(calls.length, 1);
   }
 });
