@@ -76,10 +76,18 @@ class Transaction:
         self.path = path
         self.result = "unchanged"
 
+    def _firmware(self):
+        fw = getattr(self.observer, "firmware", None)
+        if fw:
+            return fw
+        return self.observer.clock.ready(self.device).get("firmware_version")
+
     def read(self, *, restoring=False):
         if not restoring:
             port_for(self.device)
-        if self.observer.clock.ready(self.device)["firmware_version"] != "0.3.10":
+        expected = getattr(self.observer, "firmware", None)
+        actual = self.observer.clock.ready(self.device)["firmware_version"]
+        if expected and actual != expected:
             raise BenchError("Unexpected firmware")
         return self.observer.clock.get("config")
 
@@ -89,9 +97,11 @@ class Transaction:
             journal = load(self.path)
         except (OSError, ValueError):
             raise BenchError("Missing or invalid restoration journal") from None
+        expected = getattr(self.observer, "firmware", None)
         if (
             journal.get("identity") != flash.binding(self.device)
-            or journal.get("firmware") != "0.3.10"
+            or not journal.get("firmware")
+            or (expected and journal.get("firmware") != expected)
             or journal.get("original") != {"data_source": 1, "server_url": None}
         ):
             raise BenchError("Wrong restoration journal")
@@ -148,7 +158,7 @@ class Transaction:
             self.path,
             {
                 "identity": flash.binding(self.device),
-                "firmware": "0.3.10",
+                "firmware": self._firmware(),
                 "run": run,
                 "original": {"data_source": 1, "server_url": None},
                 "before": before,

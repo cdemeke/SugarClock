@@ -33,7 +33,16 @@ class Clock:
         check_ip(ip)
         self.ip = ip
 
-    def request(self, path, *, etag=None, brightness=None, provider=None):
+    def request(
+        self,
+        path,
+        *,
+        etag=None,
+        brightness=None,
+        provider=None,
+        method=None,
+        json_body=None,
+    ):
         headers = {"If-None-Match": etag} if etag else {}
         body = None
         if brightness is not None:
@@ -60,9 +69,15 @@ class Clock:
                 patch = {"data_source": 0, "server_url": provider}
             headers["Content-Type"] = "application/json"
             body = json.dumps(patch)
+        if json_body is not None:
+            if body is not None or not isinstance(json_body, dict):
+                raise BenchError("Invalid JSON request body")
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(json_body)
+        verb = method or ("POST" if body else "GET")
         conn = HTTPConnection(self.ip, timeout=4)
         try:
-            conn.request("POST" if body else "GET", "/api/" + path, body, headers)
+            conn.request(verb, "/api/" + path, body, headers)
             response = conn.getresponse()
             data = response.read(65537)
             if len(data) > 65536:
@@ -83,6 +98,20 @@ class Clock:
             except ValueError:
                 pass
         raise BenchError(f"Invalid /api/{path} response (HTTP {code})")
+
+    def post_json(self, path, payload=None, *, expected_codes=(200,)):
+        code, _, data = self.request(path, method="POST", json_body=payload)
+        parsed = None
+        if data:
+            try:
+                candidate = json.loads(data)
+                if isinstance(candidate, dict):
+                    parsed = candidate
+            except ValueError:
+                pass
+        if code not in expected_codes:
+            raise BenchError(f"Unexpected /api/{path} response (HTTP {code})")
+        return code, parsed or {}
 
     def identity(self, device: Device):
         status = self.get("status")
@@ -129,6 +158,58 @@ class Clock:
             or self.brightness() != value
         ):
             raise BenchError("Brightness change did not verify")
+
+    def set_weather_enabled(self, device, enabled: bool):
+        if type(enabled) is not bool:
+            raise BenchError("Invalid weather_enabled value")
+        self.identity(device)
+        _, resp = self.post_json("config", {"weather_enabled": enabled})
+        if resp.get("status") != "ok" or self.get("config").get("weather_enabled") is not enabled:
+            raise BenchError("Weather enabled toggle did not verify")
+
+    def display_next(self, device):
+        self.identity(device)
+        return self.post_json("display/next", expected_codes=(200, 409))
+
+    def display_prev(self, device):
+        self.identity(device)
+        return self.post_json("display/prev", expected_codes=(200, 409))
+
+    def weather_mock(self, device, *, temp=72.0, description="Clear", condition_id=800):
+        self.identity(device)
+        _, resp = self.post_json(
+            "test/weather-mock",
+            {"temp": temp, "description": description, "condition_id": condition_id},
+        )
+        if resp.get("status") != "ok":
+            raise BenchError("Weather mock did not succeed")
+        return resp
+
+    def alarm_test(self, device, *, kind="warning", seconds=2, style="chirp"):
+        self.identity(device)
+        query = f"test/alarm?kind={kind}&seconds={seconds}&style={style}"
+        return self.post_json(query, expected_codes=(200, 400))
+
+    def sound_stop(self, device):
+        self.identity(device)
+        _, resp = self.post_json("test/sound/stop")
+        if resp.get("ok") is not True:
+            raise BenchError("Sound stop did not succeed")
+        return resp
+
+    def ble_identify(self, device):
+        self.identity(device)
+        _, resp = self.post_json("identify")
+        if resp.get("ok") is not True:
+            raise BenchError("BLE identify did not succeed")
+        return resp
+
+    def restart(self, device):
+        self.identity(device)
+        _, resp = self.post_json("restart")
+        if resp.get("status") != "restarting":
+            raise BenchError("Controlled restart did not acknowledge")
+        return resp
 
 
 def locate(device: Device):

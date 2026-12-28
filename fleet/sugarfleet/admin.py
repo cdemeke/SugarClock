@@ -523,6 +523,7 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
 @scope_required("read")
 def api_rollouts():
     connection = get_db()
+    rollouts.evaluate_active_rollouts(connection)
     rows = connection.execute(
         "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
     ).fetchall()
@@ -534,6 +535,7 @@ def api_rollouts():
 @scope_required("read")
 def api_rollout(rollout_id):
     connection = get_db()
+    rollouts.evaluate_rollout(connection, rollout_id)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
@@ -674,6 +676,28 @@ def tokens_page():
         tokens_enabled=bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
         valid_scopes=tokens.VALID_SCOPES,
     )
+
+
+@bp.get("/api/tokens/me")
+@admin_required
+@scope_required("read")
+def api_token_me():
+    if not is_bearer_auth():
+        return {
+            "auth": "session",
+            "actor": current_admin_actor(),
+            "scopes": list(tokens.VALID_SCOPES),
+            "candidate_devices": None,
+        }
+    token = current_admin_token()
+    return {
+        "auth": "bearer",
+        "id": token.id,
+        "label": token.label,
+        "owner": token.owner,
+        "scopes": sorted(token.scopes),
+        "candidate_devices": sorted(token.candidate_devices),
+    }
 
 
 @bp.get("/api/tokens")
