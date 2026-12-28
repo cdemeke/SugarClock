@@ -187,19 +187,33 @@ def _sanitize_report_summary(raw):
     return out
 
 
-def _report_rank(row):
-    """Authoritative ordering for reports within a stage: newest run, then highest sequence."""
-    return (row["started_at"], row["run_id"], row["sequence"], row["id"])
-
-
 def _select_latest_reports(report_rows):
-    """Choose the authoritative report per stage using (started_at, run_id, sequence, id)."""
-    latest = {}
+    """Choose the authoritative report per stage using server-arrival order across runs and highest (sequence, id) within a run."""
+    runs = {}
     for row in report_rows:
-        st = row["stage"]
-        if st not in latest or _report_rank(row) > _report_rank(latest[st]):
-            latest[st] = row
-    return latest
+        key = (row["stage"], row["run_id"])
+        entry = runs.get(key)
+        if entry is None:
+            runs[key] = {
+                "first_seen": (row["received_at"], row["id"]),
+                "latest_row": row,
+            }
+        else:
+            seen = (row["received_at"], row["id"])
+            if seen < entry["first_seen"]:
+                entry["first_seen"] = seen
+            if (row["sequence"], row["id"]) > (
+                entry["latest_row"]["sequence"],
+                entry["latest_row"]["id"],
+            ):
+                entry["latest_row"] = row
+
+    latest = {}
+    for (stage, _run_id), entry in runs.items():
+        rank = (entry["first_seen"], entry["latest_row"]["sequence"], entry["latest_row"]["id"])
+        if stage not in latest or rank > latest[stage][0]:
+            latest[stage] = (rank, entry["latest_row"])
+    return {stage: pair[1] for stage, pair in latest.items()}
 
 
 def _latest_reports_for_release_ids(connection, release_ids):
@@ -535,26 +549,32 @@ def _wave_stage_order(key):
     return {"w10": 0, "w50": 1, "w100": 2}[key]
 
 
-def _observed_wave_buckets(connection, rollout_id, current_percentage):
-    """Infer which wave buckets actually ran for a rollout from persisted audit_events."""
-    buckets = set()
+def _load_all_wave_history(connection):
+    """Pre-load rollout percentage transitions once per dashboard build for O(1) per-release lookups."""
+    by_rollout = {}
     rows = connection.execute(
         "SELECT action, summary_json, created_at FROM audit_events "
         "WHERE action IN ('create_rollout', 'update_rollout') ORDER BY id ASC"
     ).fetchall()
-    transitions = []
     for row in rows:
         try:
             summary = json.loads(row["summary_json"] or "{}")
         except ValueError:
             continue
-        if summary.get("rollout_id") != rollout_id:
-            continue
+        rid = summary.get("rollout_id")
         pct = summary.get("percentage")
-        if isinstance(pct, int) and 1 <= pct <= 100:
-            b = _wave_bucket(pct)
-            buckets.add(b)
-            transitions.append((b, pct, row["created_at"]))
+        if isinstance(rid, int) and isinstance(pct, int) and 1 <= pct <= 100:
+            entry = by_rollout.setdefault(rid, {"buckets": set(), "transitions": []})
+            bucket = _wave_bucket(pct)
+            entry["buckets"].add(bucket)
+            entry["transitions"].append((bucket, pct, row["created_at"]))
+    return by_rollout
+
+
+def _observed_wave_buckets(wave_history, rollout_id, current_percentage):
+    entry = wave_history.get(rollout_id)
+    buckets = set(entry["buckets"]) if entry else set()
+    transitions = list(entry["transitions"]) if entry else []
     buckets.add(_wave_bucket(current_percentage))
     return buckets, transitions
 
@@ -708,6 +728,7 @@ def build_dashboard(connection, now=None):
         reports_by_release.setdefault(row["release_id"], []).append(row)
 
     all_devices = connection.execute("SELECT * FROM devices").fetchall()
+    wave_history = _load_all_wave_history(connection)
 
     # Group preview & stable rows ONLY when version, hardware, and firmware_sha256 match.
     groups = []
@@ -884,15 +905,15 @@ def build_dashboard(connection, now=None):
             }
         elif stable_rollout:
             stage_dev = {
-                "state": "ok",
+                "state": "skipped",
                 "label": "No report",
-                "status": "Historical evidence unavailable",
+                "status": "No bench report",
                 "sub": "Bench report was not uploaded before this release was promoted.",
                 "kpis": [
                     {"label": "Checks", "value": "—"},
                     {"label": "Duration", "value": "—"},
                     {"label": "Restarts", "value": "—"},
-                    {"label": "Evidence", "value": "Local only"},
+                    {"label": "Evidence", "value": "Not uploaded"},
                 ],
                 "rows": [{"name": "Bench report sync", "value": "Not uploaded", "tone": "upcoming"}],
             }
@@ -980,9 +1001,9 @@ def build_dashboard(connection, now=None):
             }
         elif stable_rollout:
             stage_stable = {
-                "state": "ok",
+                "state": "skipped",
                 "label": "No report",
-                "status": "Historical evidence unavailable",
+                "status": "No bench report",
                 "sub": "Overnight report was not uploaded before this release was promoted.",
                 "kpis": [
                     {"label": "Duration", "value": "—"},
@@ -1011,12 +1032,13 @@ def build_dashboard(connection, now=None):
 
         # --- Stage 4: Approval (shared eligibility function!) ---
         eligible_for_approval, _elig_code, elig_msg = evaluate_approval_eligibility(primary, latest_reports)
-        approved = approval_row is not None or stable_rollout is not None
+        explicitly_approved = approval_row is not None
+        approved = explicitly_approved or stable_rollout is not None
         ready_to_approve = eligible_for_approval and not approved
 
-        if approved:
-            actor_name = (approval_row["actor"] if approval_row else stable_rollout["administrator"]).split(":")[0]
-            when_text = _short_datetime(approval_row["approved_at"] if approval_row else stable_rollout["created_at"])
+        if explicitly_approved:
+            actor_name = approval_row["actor"].split(":")[0]
+            when_text = _short_datetime(approval_row["approved_at"])
             stage_approval = {
                 "state": "ok",
                 "label": "Approved",
@@ -1032,6 +1054,27 @@ def build_dashboard(connection, now=None):
                     {"name": "AI Dev", "value": stage_dev["status"], "tone": stage_dev["state"]},
                     {"name": "AI Stable", "value": stage_stable["status"], "tone": stage_stable["state"]},
                     {"name": "Approved", "value": when_text, "tone": "ok"},
+                ],
+            }
+        elif stable_rollout is not None:
+            actor_name = stable_rollout["administrator"].split(":")[0]
+            when_text = _short_datetime(stable_rollout["created_at"])
+            stage_approval = {
+                "state": "skipped",
+                "label": "Direct rollout",
+                "status": "Rolled out without scorecard",
+                "sub": "Stable rollout was started directly without recording a dashboard scorecard approval.",
+                "kpis": [
+                    {"label": "Started by", "value": actor_name},
+                    {"label": "Scorecard", "value": "Not recorded"},
+                    {"label": "Bench reports", "value": f"{int(bool(dev_rep)) + int(bool(stable_rep))} / 2"},
+                    {"label": "Plan", "value": "3 waves"},
+                ],
+                "rows": [
+                    {"name": "Build", "value": stage_build["status"], "tone": stage_build["state"]},
+                    {"name": "AI Dev", "value": stage_dev["status"], "tone": stage_dev["state"]},
+                    {"name": "AI Stable", "value": stage_stable["status"], "tone": stage_stable["state"]},
+                    {"name": "Rollout started", "value": when_text, "tone": "upcoming"},
                 ],
             }
         elif ready_to_approve:
@@ -1115,7 +1158,7 @@ def build_dashboard(connection, now=None):
                 and (elapsed_wave_s >= window_s or (targeted > 0 and validated >= targeted))
             )
 
-            observed_buckets, transitions = _observed_wave_buckets(connection, stable_rollout["id"], pct)
+            observed_buckets, transitions = _observed_wave_buckets(wave_history, stable_rollout["id"], pct)
 
             clocks_visual = _build_wave_clocks(targets, slot_count=5)
             if shipped_complete:

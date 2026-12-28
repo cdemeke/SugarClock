@@ -462,6 +462,39 @@ class ReleaseDashboardTests(unittest.TestCase):
         self.assertEqual(rel_040["stages"]["w10"]["state"], "advanced")
         self.assertEqual(rel_040["stages"]["w50"]["state"], "advanced")
 
+    def test_council_run_ordering_and_unapproved_direct_rollout_states(self):
+        now = int(time.time())
+        with self.app.app_context():
+            conn = get_db()
+            # Run ordering: even if a newer failed run reports an earlier client started_at (clock skew),
+            # server-arrival order must keep the newer failed run authoritative and block approval!
+            release_dashboard.submit_report(conn, 3, {
+                "stage": "stable", "status": "running", "run_id": "skewed-run", "sequence": 1,
+                "firmware_sha256": "2" * 64, "started_at": now - 10,
+                "summary": {"elapsed_s": 60, "binary_matched": True, "distinct_clocks": True},
+            }, "local-demo", now=now - 5)
+            release_dashboard.submit_report(conn, 3, {
+                "stage": "stable", "status": "failed", "run_id": "skewed-run", "sequence": 2,
+                "firmware_sha256": "2" * 64, "started_at": now - 90000,
+                "summary": {"elapsed_s": 120, "binary_matched": True, "distinct_clocks": True},
+            }, "local-demo", now=now)
+            dash = release_dashboard.build_dashboard(conn, now=now)
+
+        rel_050 = next(r for r in dash["releases"] if r["version"] == "0.5.0")
+        self.assertEqual(rel_050["stages"]["stable"]["state"], "danger")
+        self.assertFalse(rel_050["ready_to_approve"])
+
+        # Direct rollout with no bench reports & no approval row must NOT display green 'ok' on dev/stable/approval!
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("DELETE FROM release_reports WHERE release_id=1")
+            conn.commit()
+            dash2 = release_dashboard.build_dashboard(conn, now=now)
+        rel_040 = next(r for r in dash2["releases"] if r["version"] == "0.4.0")
+        self.assertEqual(rel_040["stages"]["dev"]["state"], "skipped")
+        self.assertEqual(rel_040["stages"]["stable"]["state"], "skipped")
+        self.assertEqual(rel_040["stages"]["approval"]["state"], "skipped")
+
 
 if __name__ == "__main__":
     unittest.main()

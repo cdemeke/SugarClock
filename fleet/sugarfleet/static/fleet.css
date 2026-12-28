@@ -439,11 +439,14 @@ a.bar-row:hover, button.bar-row:hover { background: var(--bg); }
   column-gap: 32px; margin: 0 0 -8px; padding: 0; list-style: none;
 }
 .rel-checks li {
-  display: flex; align-items: center; gap: 9px; min-height: 36px;
-  border-top: 1px solid var(--line); font-size: 13.5px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; min-height: 36px; min-width: 0;
+  padding: 5px 0; border-top: 1px solid var(--line); font-size: 13.5px;
 }
 .rel-checks li:nth-child(-n+2) { border-top: 0; }
-.rel-checks .mono { margin-inline-start: auto; color: var(--muted); white-space: nowrap; }
+.rel-checks .mono {
+  margin-inline-start: auto; color: var(--muted); white-space: normal;
+  overflow-wrap: anywhere; text-align: end;
+}
 .rel-notes {
   margin: 12px 0 0; padding: 10px 0 0 18px; border-top: 1px solid var(--line);
   font-size: 13.5px;

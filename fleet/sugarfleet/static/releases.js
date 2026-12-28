@@ -119,14 +119,16 @@
     const clocks = rel.clocks || [];
     ROWS.forEach((y, i) => {
       const cState = clocks[i] || 'waiting';
-      let kind = stageState('w10');
+      const w10State = stageState('w10');
+      const w10Complete = w10State === 'ok' || w10State === 'advanced';
+      let kind = w10State;
       if (kind === 'danger') kind = { run: 'ok', done: 'ok', failed: 'danger' }[cState] || 'upcoming';
-      const end = cState === 'failed' ? 346 : 354;
+      const end = w10State === 'danger' && cState === 'failed' ? 346 : 354;
       lines += link(`M289 ${MID}C321 ${MID} 315 ${y} 340 ${y}H${end}`, kind);
-      if (cState === 'failed' && stageState('w10') === 'danger') {
+      if (w10State === 'danger' && cState === 'failed') {
         marks += `<path d="M346 ${y - 6}v12" stroke="#ab3636" stroke-width="2.5" stroke-linecap="round"/>`;
       }
-      const w10Visual = stageState('w10') === 'upcoming' || stageState('w10') === 'skipped' ? 'waiting' : cState;
+      const w10Visual = w10Complete ? 'done' : (w10State === 'upcoming' || w10State === 'skipped' ? 'waiting' : cState);
       marks += clockSvg(WAVE_COLS.w10[0], y, w10Visual, SAMPLE_READINGS[i]);
 
       const s50 = stageState('w50');
@@ -173,11 +175,12 @@
     if (empty) empty.hidden = matches.length > 0;
     tbody.innerHTML = matches.map((r) => {
       const rKey = r.key || r.id;
+      const manualPause = Boolean(r.paused && r.tone !== 'danger');
       return `
       <tr data-rel-key="${esc(rKey)}"${cur && rKey === (cur.key || cur.id) ? ' class="selected"' : ''}>
         <td><button type="button">${esc(r.id)}</button></td>
         <td class="rel-change">${esc(r.change)}</td>
-        <td><span class="rel-state">${dot(r.paused ? '' : r.tone)}${esc(r.paused ? 'Paused' : r.status)}</span></td>
+        <td><span class="rel-state">${dot(manualPause ? '' : r.tone)}${esc(manualPause ? 'Paused' : r.status)}</span></td>
         <td class="quiet">${esc(r.result)}</td>
         <td class="quiet mono">${esc(r.built)}</td>
       </tr>`;
@@ -221,9 +224,10 @@
     if (picker) {
       picker.innerHTML = dashReleases.slice(0, 5).map((r) => {
         const rKey = r.key || r.id;
+        const manualPause = Boolean(r.paused && r.tone !== 'danger');
         return `
         <button type="button" data-rel-key="${esc(rKey)}" aria-pressed="${rKey === selectedReleaseKey}">
-          ${dot(r.paused ? '' : r.tone)}${esc(r.id)}
+          ${dot(manualPause ? '' : r.tone)}${esc(r.id)}
         </button>`;
       }).join('');
     }
@@ -235,14 +239,15 @@
     }
 
     const buttons = actionButtonsHtml(rel);
-    const readoutBody = rel.paused
+    const manualPause = Boolean(rel.paused && rel.tone !== 'danger');
+    const readoutBody = manualPause
       ? '<span>Rollout paused</span>'
       : `<span class="rel-readout-time">${esc(rel.readout?.label || '')} <strong>${esc(rel.readout?.value || '')}</strong></span>`;
     byId('rel-summary').innerHTML = `
       <div class="rel-summary-main">
         <div class="rel-summary-title">
           <h2>${esc(rel.id)}</h2>
-          <span class="rel-state">${dot(rel.paused ? '' : rel.tone)}${esc(rel.paused ? 'Paused' : rel.status)}</span>
+          <span class="rel-state">${dot(manualPause ? '' : rel.tone)}${esc(manualPause ? 'Paused' : rel.status)}</span>
         </div>
         <p>${esc(rel.note)}</p>
         ${heartbeatMarkup(rel.bench_heartbeat)}
@@ -339,14 +344,16 @@
     } else {
       const pct = rel.active_percentage || 10;
       const inCanary = pct < 50;
+      const activeWaveKey = pct <= 25 ? 'w10' : (pct <= 75 ? 'w50' : 'w100');
+      const remS = Number(rel.stages?.[activeWaveKey]?.remaining_s || 0);
       const cohort = rel.cohort_count || 0;
       const curTargeted = Math.ceil((cohort * pct) / 100);
       const add50 = Math.max(0, Math.ceil((cohort * 50) / 100) - curTargeted);
       const add100 = Math.max(0, cohort - curTargeted);
-      title.textContent = `Expand ${rel.id} early?`;
-      body.innerHTML = rel.readout?.value
+      title.textContent = remS > 0 ? `Expand ${rel.id} early?` : `Expand ${rel.id}?`;
+      body.innerHTML = remS > 0 && rel.readout?.value
         ? `<strong>${esc(rel.readout.value)}</strong> remaining in the current watch window. Expanding now overrides the wait.`
-        : 'Choose the next customer wave percentage.';
+        : 'Current watch window is complete. Choose the next customer wave percentage.';
       if (inCanary) {
         options.innerHTML = `
           <label class="rel-choice"><input type="radio" name="target_pct" value="50" checked>Accelerate to 50% <small>+${add50} clocks</small></label>
