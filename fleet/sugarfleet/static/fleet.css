@@ -365,9 +365,9 @@ a.bar-row:hover, button.bar-row:hover { background: var(--bg); }
 .rel-action-msg { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .rel-action-msg.is-error { color: var(--down); }
 
-/* Pipeline diagram */
-.rel-pipeline-scroll { overflow-x: auto; margin: 18px -4px -4px; padding: 0 4px; }
-.rel-pipeline { min-width: 0; }
+/* Pipeline diagram (keep LTR coordinates synchronized across SVG & stage labels even in RTL locales) */
+.rel-pipeline-scroll { overflow-x: auto; margin: 18px -4px -4px; padding: 0 4px; direction: ltr; }
+.rel-pipeline { min-width: 0; direction: ltr; }
 .rel-pipeline svg { display: block; width: 100%; height: auto; overflow: visible; }
 .rel-link { fill: none; stroke: var(--rel-upcoming); stroke-width: 1.5; }
 .rel-link.ok, .rel-link.advanced { stroke: var(--green); stroke-width: 2; }

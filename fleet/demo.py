@@ -90,22 +90,22 @@ def build_demo(database, port, *, enable_tokens=False):
         release_dashboard.submit_report(connection, 1, {
             'stage': 'dev', 'status': 'passed', 'run_id': 'demo-dev-040', 'sequence': 1,
             'firmware_sha256': '1' * 64, 'started_at': now - 72000, 'finished_at': now - 71140,
-            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 860, 'resets': 0, 'rollbacks': 0},
+            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 860, 'resets': 0, 'rollbacks': 0, 'binary_matched': True},
         }, 'local-demo', now=now - 71140)
         release_dashboard.submit_report(connection, 1, {
             'stage': 'stable', 'status': 'passed', 'run_id': 'demo-stable-040', 'sequence': 1,
             'firmware_sha256': '1' * 64, 'started_at': now - 70000, 'finished_at': now - 5200,
-            'summary': {'duration_s': 64800, 'verified_pct': 99.8, 'min_heap_kb': 41, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True},
+            'summary': {'duration_s': 64800, 'verified_pct': 99.8, 'min_heap_kb': 41, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True, 'distinct_clocks': True},
         }, 'local-demo', now=now - 5200)
         release_dashboard.submit_report(connection, 3, {
             'stage': 'dev', 'status': 'passed', 'run_id': 'demo-dev-050', 'sequence': 1,
             'firmware_sha256': '2' * 64, 'started_at': now - 36000, 'finished_at': now - 35100,
-            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 900, 'resets': 0, 'rollbacks': 0},
+            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 900, 'resets': 0, 'rollbacks': 0, 'binary_matched': True},
         }, 'local-demo', now=now - 35100)
         release_dashboard.submit_report(connection, 3, {
             'stage': 'stable', 'status': 'passed', 'run_id': 'demo-stable-050', 'sequence': 1,
             'firmware_sha256': '2' * 64, 'started_at': now - 34000, 'finished_at': now - 1200,
-            'summary': {'duration_s': 64800, 'verified_pct': 99.9, 'min_heap_kb': 42, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True},
+            'summary': {'duration_s': 64800, 'verified_pct': 99.9, 'min_heap_kb': 42, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True, 'distinct_clocks': True},
         }, 'local-demo', now=now - 1200)
         if enable_tokens:
             desk = connection.execute("SELECT installation_id FROM devices WHERE id=1").fetchone()

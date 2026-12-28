@@ -175,7 +175,7 @@ def _sanitize_report_summary(raw):
             name = _clean_text(item.get("name"), 80)
             value = _clean_text(item.get("value", "Passed"), 48)
             tone = item.get("tone", "ok")
-            if tone not in ("ok", "active", "danger", "upcoming"):
+            if not isinstance(tone, str) or tone not in ("ok", "active", "danger", "upcoming"):
                 raise ApiError("invalid_report", "invalid assertion tone", 422)
             cleaned_items.append({"name": name, "value": value, "tone": tone})
         out["assertions"] = cleaned_items
@@ -187,22 +187,77 @@ def _sanitize_report_summary(raw):
     return out
 
 
+def _report_rank(row):
+    """Authoritative ordering for reports within a stage: newest run, then highest sequence."""
+    return (row["started_at"], row["run_id"], row["sequence"], row["id"])
+
+
+def _select_latest_reports(report_rows):
+    """Choose the authoritative report per stage using (started_at, run_id, sequence, id)."""
+    latest = {}
+    for row in report_rows:
+        st = row["stage"]
+        if st not in latest or _report_rank(row) > _report_rank(latest[st]):
+            latest[st] = row
+    return latest
+
+
+def _latest_reports_for_release_ids(connection, release_ids):
+    if not release_ids:
+        return {}
+    ph = ",".join("?" for _ in release_ids)
+    rows = connection.execute(
+        f"SELECT * FROM release_reports WHERE release_id IN ({ph})",
+        release_ids,
+    ).fetchall()
+    return _select_latest_reports(rows)
+
+
+def evaluate_approval_eligibility(primary_release, latest_reports):
+    """Single source of truth for approval eligibility shared by dashboard & approve endpoint."""
+    if not primary_release["metadata_complete"]:
+        return False, "release_metadata_incomplete", "Synchronize release metadata before approving"
+
+    build_rep = latest_reports.get("build")
+    if build_rep and build_rep["status"] != "passed":
+        return False, "stage_not_passed", f"Build checks are {build_rep['status']}"
+
+    dev_rep = latest_reports.get("dev")
+    if not dev_rep:
+        return False, "missing_dev_report", "A passing AI Dev stress test report is required before approval"
+    if dev_rep["status"] != "passed":
+        return False, "stage_not_passed", f"Cannot approve while AI Dev stage is {dev_rep['status']}"
+    dev_summary = json.loads(dev_rep["report_json"] or "{}")
+    if dev_summary.get("binary_matched") is False:
+        return False, "binary_mismatch", "AI Dev binary verification did not match this release"
+
+    stable_rep = latest_reports.get("stable")
+    if not stable_rep:
+        return False, "missing_stable_report", "A passing AI Stable overnight report is required before approval"
+    if stable_rep["status"] != "passed":
+        return False, "stage_not_passed", f"Cannot approve while AI Stable stage is {stable_rep['status']}"
+    stable_summary = json.loads(stable_rep["report_json"] or "{}")
+    if stable_summary.get("short_test") is True:
+        return False, "short_test_ineligible", "Short test runs are not eligible for release approval"
+    if stable_summary.get("binary_matched") is not True:
+        return False, "binary_mismatch", "AI Stable report must confirm exact binary match with AI Dev"
+    if stable_summary.get("distinct_clocks") is not True:
+        return False, "distinct_clocks_required", "AI Stable report must verify two distinct physical clocks were tested"
+
+    return True, None, None
+
+
 def submit_report(connection, release_id, payload, actor, now=None):
-    """Store sanitized, idempotent bench/build report evidence for a release."""
+    """Store sanitized, monotonic, idempotent bench/build report evidence for a release."""
     current = now_epoch() if now is None else int(now)
     if not isinstance(payload, dict):
         raise ApiError("invalid_report", "Report body must be a JSON object", 422)
-    release = connection.execute(
-        "SELECT * FROM releases WHERE id=?", (release_id,)
-    ).fetchone()
-    if not release:
-        raise ApiError("release_not_found", "release not found", 404)
 
     stage = payload.get("stage")
-    if stage not in VALID_REPORT_STAGES:
+    if not isinstance(stage, str) or stage not in VALID_REPORT_STAGES:
         raise ApiError("invalid_report", "stage must be build, dev, or stable", 422)
     status = payload.get("status")
-    if status not in VALID_REPORT_STATUSES:
+    if not isinstance(status, str) or status not in VALID_REPORT_STATUSES:
         raise ApiError("invalid_report", "status must be running, passed, or failed", 422)
     run_id = payload.get("run_id")
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
@@ -212,12 +267,6 @@ def submit_report(connection, release_id, payload, actor, now=None):
     sha = payload.get("firmware_sha256")
     if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha.lower()):
         raise ApiError("invalid_report", "firmware_sha256 must be a valid SHA-256 hex digest", 422)
-    if sha.lower() != release["firmware_sha256"].lower():
-        raise ApiError(
-            "firmware_hash_mismatch",
-            "Report firmware_sha256 does not match the release binary",
-            409,
-        )
 
     started_at = _validate_non_negative_int(
         payload.get("started_at", current), "started_at", maximum=4_102_444_800
@@ -242,6 +291,18 @@ def submit_report(connection, release_id, payload, actor, now=None):
 
     connection.execute("BEGIN IMMEDIATE")
     try:
+        release = connection.execute(
+            "SELECT * FROM releases WHERE id=?", (release_id,)
+        ).fetchone()
+        if not release:
+            raise ApiError("release_not_found", "release not found", 404)
+        if sha.lower() != release["firmware_sha256"].lower():
+            raise ApiError(
+                "firmware_hash_mismatch",
+                "Report firmware_sha256 does not match the release binary",
+                409,
+            )
+
         existing = connection.execute(
             "SELECT * FROM release_reports WHERE release_id=? AND stage=? AND run_id=? AND sequence=?",
             (release_id, stage, run_id, sequence),
@@ -267,6 +328,28 @@ def submit_report(connection, release_id, payload, actor, now=None):
                 "A different report already exists for this run_id and sequence",
                 409,
             )
+
+        # Reject out-of-order / stale sequences for the same run_id so delayed packets
+        # cannot supersede a newer failing or terminal update.
+        latest_in_run = connection.execute(
+            "SELECT sequence, status FROM release_reports "
+            "WHERE release_id=? AND stage=? AND run_id=? ORDER BY sequence DESC LIMIT 1",
+            (release_id, stage, run_id),
+        ).fetchone()
+        if latest_in_run:
+            if sequence < latest_in_run["sequence"]:
+                raise ApiError(
+                    "stale_report_sequence",
+                    f"Sequence {sequence} is older than latest recorded sequence {latest_in_run['sequence']} for run {run_id}",
+                    409,
+                )
+            if latest_in_run["status"] in ("passed", "failed"):
+                raise ApiError(
+                    "run_already_finalized",
+                    f"Run {run_id} already finished with status '{latest_in_run['status']}'",
+                    409,
+                )
+
         cursor = connection.execute(
             "INSERT INTO release_reports(release_id, firmware_sha256, stage, run_id, sequence, status, "
             "started_at, deadline_at, finished_at, received_at, actor, report_json) "
@@ -314,135 +397,107 @@ def submit_report(connection, release_id, payload, actor, now=None):
 
 
 def approve_release(connection, release_id, payload, actor, now=None):
-    """Record interactive scorecard approval against an exact binary hash, optionally starting 10% canary."""
+    """Atomically verify eligibility, record scorecard approval, and optionally start 10% canary."""
     current = now_epoch() if now is None else int(now)
-    payload = payload or {}
+    payload = {} if payload is None else payload
     if not isinstance(payload, dict):
         raise ApiError("invalid_approval", "Approval body must be a JSON object", 422)
-    release = connection.execute(
-        "SELECT * FROM releases WHERE id=?", (release_id,)
-    ).fetchone()
-    if not release:
-        raise ApiError("release_not_found", "release not found", 404)
+
+    notes = payload.get("notes", "")
+    if not isinstance(notes, str) or len(notes) > 240:
+        raise ApiError("invalid_approval", "notes must be a short string", 422)
+    notes = " ".join(notes.split()).strip()
+
+    raw_start = payload.get("start_canary", False)
+    if not isinstance(raw_start, bool):
+        raise ApiError("invalid_approval", "start_canary must be a boolean", 422)
+    start_canary = raw_start
 
     expected_sha = payload.get("firmware_sha256")
-    if expected_sha is not None:
-        if not isinstance(expected_sha, str) or expected_sha.lower() != release["firmware_sha256"].lower():
+    if expected_sha is not None and not isinstance(expected_sha, str):
+        raise ApiError("invalid_approval", "firmware_sha256 must be a hex string", 422)
+
+    created_rollout_row = None
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        release = connection.execute(
+            "SELECT * FROM releases WHERE id=?", (release_id,)
+        ).fetchone()
+        if not release:
+            raise ApiError("release_not_found", "release not found", 404)
+
+        if expected_sha is not None and expected_sha.lower() != release["firmware_sha256"].lower():
             raise ApiError(
                 "firmware_hash_mismatch",
                 "Approval firmware_sha256 does not match the release binary",
                 409,
             )
 
-    notes = payload.get("notes", "")
-    if not isinstance(notes, str) or len(notes) > 240:
-        raise ApiError("invalid_approval", "notes must be a short string", 422)
-    notes = " ".join(notes.split()).strip()
-    start_canary = bool(payload.get("start_canary", False))
-
-    # Reject approval if any latest bench stage for this binary is failed or a short test.
-    related_ids = [
-        r["id"]
-        for r in connection.execute(
-            "SELECT id FROM releases WHERE version=? AND hardware=? AND lower(firmware_sha256)=?",
+        related_rows = connection.execute(
+            "SELECT * FROM releases WHERE version=? AND hardware=? AND lower(firmware_sha256)=?",
             (release["version"], release["hardware"], release["firmware_sha256"].lower()),
-        )
-    ]
-    latest = _latest_reports_for_release_ids(connection, related_ids)
-    for st in ("build", "dev", "stable"):
-        rep = latest.get(st)
-        if rep:
-            if rep["status"] != "passed":
-                raise ApiError(
-                    "stage_not_passed",
-                    f"Cannot approve while {st} stage is {rep['status']}",
-                    409,
-                )
-            summary = json.loads(rep["report_json"] or "{}")
-            if st == "stable" and summary.get("short_test") is True:
-                raise ApiError(
-                    "short_test_ineligible",
-                    "Short test runs are not eligible for release approval",
-                    409,
-                )
+        ).fetchall()
+        stable_row = next((r for r in related_rows if r["channel"] == "stable"), None)
+        primary_row = stable_row or release
+        related_ids = [r["id"] for r in related_rows]
+        latest = _latest_reports_for_release_ids(connection, related_ids)
 
-    stable_row = None
-    if start_canary:
-        stable_row = connection.execute(
-            "SELECT * FROM releases WHERE version=? AND hardware=? AND lower(firmware_sha256)=? AND channel='stable'",
-            (release["version"], release["hardware"], release["firmware_sha256"].lower()),
-        ).fetchone()
-        if not stable_row or not stable_row["metadata_complete"]:
+        eligible, err_code, err_msg = evaluate_approval_eligibility(primary_row, latest)
+        if not eligible:
+            raise ApiError(err_code, err_msg, 409)
+
+        if start_canary and (not stable_row or not stable_row["metadata_complete"]):
             raise ApiError(
                 "stable_manifest_required",
                 "A matching verified stable signed manifest is required before starting a 10% customer canary",
                 409,
             )
 
-    connection.execute("BEGIN IMMEDIATE")
-    try:
         connection.execute(
             "INSERT INTO release_approvals(release_id, firmware_sha256, actor, approved_at, notes) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(release_id, firmware_sha256) DO UPDATE SET actor=excluded.actor, approved_at=excluded.approved_at, notes=excluded.notes",
-            (release_id, release["firmware_sha256"].lower(), actor, current, notes),
+            (primary_row["id"], release["firmware_sha256"].lower(), actor, current, notes),
         )
         rollouts.audit(
             connection,
             actor,
             "approve_release",
             {
-                "release_id": release_id,
+                "release_id": primary_row["id"],
                 "version": release["version"],
                 "firmware_sha256": release["firmware_sha256"].lower(),
                 "start_canary": start_canary,
             },
         )
+
+        if start_canary:
+            existing_stable = connection.execute(
+                "SELECT * FROM rollouts WHERE release_id=? AND kind='stable' ORDER BY id DESC LIMIT 1",
+                (stable_row["id"],),
+            ).fetchone()
+            if existing_stable:
+                created_rollout_row = existing_stable
+            else:
+                created_rollout_row = rollouts.create_in_tx(
+                    connection,
+                    {"release_id": stable_row["id"], "kind": "stable", "percentage": 10},
+                    actor,
+                )
+
         connection.commit()
     except Exception:
         connection.rollback()
         raise
 
-    created_rollout = None
-    if start_canary:
-        existing_stable = connection.execute(
-            "SELECT id FROM rollouts WHERE release_id=? AND kind='stable' ORDER BY id DESC LIMIT 1",
-            (stable_row["id"],),
-        ).fetchone()
-        if existing_stable:
-            created_rollout = rollouts.serialize(
-                connection,
-                connection.execute("SELECT * FROM rollouts WHERE id=?", (existing_stable["id"],)).fetchone(),
-            )
-        else:
-            created_rollout = rollouts.create(
-                connection,
-                {"release_id": stable_row["id"], "kind": "stable", "percentage": 10},
-                actor,
-            )
     return {
         "approved": True,
-        "release_id": release_id,
+        "release_id": primary_row["id"],
         "firmware_sha256": release["firmware_sha256"].lower(),
         "actor": actor,
         "approved_at": current,
-        "rollout": created_rollout,
+        "rollout": rollouts.serialize(connection, created_rollout_row) if created_rollout_row else None,
     }
-
-
-def _latest_reports_for_release_ids(connection, release_ids):
-    if not release_ids:
-        return {}
-    ph = ",".join("?" for _ in release_ids)
-    rows = connection.execute(
-        f"SELECT * FROM release_reports WHERE release_id IN ({ph}) ORDER BY id DESC",
-        release_ids,
-    ).fetchall()
-    latest = {}
-    for row in rows:
-        if row["stage"] not in latest:
-            latest[row["stage"]] = row
-    return latest
 
 
 def _clock_display_name(target):
@@ -469,6 +524,47 @@ def _wave_bucket(percentage):
 
 def _wave_stage_order(key):
     return {"w10": 0, "w50": 1, "w100": 2}[key]
+
+
+def _observed_wave_buckets(connection, rollout_id, current_percentage):
+    """Infer which wave buckets actually ran for a rollout from persisted audit_events."""
+    buckets = set()
+    rows = connection.execute(
+        "SELECT action, summary_json, created_at FROM audit_events "
+        "WHERE action IN ('create_rollout', 'modify_rollout') ORDER BY id ASC"
+    ).fetchall()
+    transitions = []
+    for row in rows:
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except ValueError:
+            continue
+        if summary.get("rollout_id") != rollout_id:
+            continue
+        pct = summary.get("percentage")
+        if isinstance(pct, int) and 1 <= pct <= 100:
+            b = _wave_bucket(pct)
+            buckets.add(b)
+            transitions.append((b, pct, row["created_at"]))
+    buckets.add(_wave_bucket(current_percentage))
+    return buckets, transitions
+
+
+def _eligible_count_for_release(devices, release_row, current):
+    """Exact same eligibility predicate as rollouts.create_in_tx() for stable rollouts."""
+    cutoff = current - 30 * 86400
+    rel_ver = rollouts.version(release_row["version"])
+    min_ver = rollouts.version(release_row["minimum_ota_version"])
+    return sum(
+        1
+        for d in devices
+        if rollouts.compatible(d)
+        and d["hardware"] == release_row["hardware"]
+        and d["last_checkin_at"]
+        and d["last_checkin_at"] >= cutoff
+        and rollouts.version(d["firmware_version"]) >= min_ver
+        and rel_ver > rollouts.version(d["firmware_version"])
+    )
 
 
 def _build_wave_clocks(targets, slot_count=5):
@@ -597,18 +693,12 @@ def build_dashboard(connection, now=None):
         for row in approvals_rows
     }
 
-    report_rows = connection.execute(
-        "SELECT * FROM release_reports ORDER BY id DESC"
-    ).fetchall()
+    report_rows = connection.execute("SELECT * FROM release_reports").fetchall()
     reports_by_release = {}
     for row in report_rows:
         reports_by_release.setdefault(row["release_id"], []).append(row)
 
-    eligible_fleet_count = connection.execute(
-        "SELECT COUNT(*) FROM devices WHERE blocked_at IS NULL AND retired_at IS NULL "
-        "AND last_checkin_at IS NOT NULL AND last_checkin_at >= ?",
-        (current - 30 * 86400,),
-    ).fetchone()[0]
+    all_devices = connection.execute("SELECT * FROM devices").fetchall()
 
     # Group preview & stable rows ONLY when version, hardware, and firmware_sha256 match.
     groups = []
@@ -637,6 +727,10 @@ def build_dashboard(connection, now=None):
         reverse=True,
     )
 
+    version_counts = {}
+    for g in groups:
+        version_counts[g["version"]] = version_counts.get(g["version"], 0) + 1
+
     built_releases = []
 
     for group in groups:
@@ -645,8 +739,14 @@ def build_dashboard(connection, now=None):
         preview_row = next((r for r in rows if r["channel"] == "preview"), None)
         primary = stable_row or preview_row or rows[0]
         row_ids = [r["id"] for r in rows]
+        unique_key = f"r{primary['id']}-{group['sha256'][:8]}"
+        display_id = (
+            f"v{group['version']} ({primary['channel']} · {group['sha256'][:6]})"
+            if version_counts[group["version"]] > 1
+            else f"v{group['version']}"
+        )
 
-        # Collect linked rollouts & latest bench reports across matching binary rows.
+        # Collect linked rollouts & authoritative bench reports across matching binary rows.
         group_rollouts = []
         for rid in row_ids:
             group_rollouts.extend(rollouts_by_release.get(rid, []))
@@ -654,11 +754,10 @@ def build_dashboard(connection, now=None):
         stable_rollout = next((r for r in group_rollouts if r["kind"] == "stable"), None)
         candidate_rollout = next((r for r in group_rollouts if r["kind"] == "candidate"), None)
 
-        latest_reports = {}
+        group_report_rows = []
         for rid in row_ids:
-            for rep in reports_by_release.get(rid, []):
-                if rep["stage"] not in latest_reports or rep["id"] > latest_reports[rep["stage"]]["id"]:
-                    latest_reports[rep["stage"]] = rep
+            group_report_rows.extend(reports_by_release.get(rid, []))
+        latest_reports = _select_latest_reports(group_report_rows)
 
         approval_row = None
         for rid in row_ids:
@@ -675,9 +774,7 @@ def build_dashboard(connection, now=None):
         build_summary = json.loads(build_rep["report_json"]) if build_rep else {}
         if not notes and build_summary.get("notes"):
             notes = list(build_summary["notes"])
-        short_change = notes[0] if notes else (
-            f"Signed {primary['channel']} firmware build"
-        )
+        short_change = notes[0] if notes else f"Signed {primary['channel']} firmware build"
         if len(short_change) > 96:
             short_change = short_change[:93].rstrip() + "…"
 
@@ -727,12 +824,18 @@ def build_dashboard(connection, now=None):
         if dev_rep:
             d_st = dev_rep["status"]
             dev_state = "ok" if d_st == "passed" else ("active" if d_st == "running" else "danger")
+            if dev_state == "ok" and dev_summary.get("binary_matched") is False:
+                dev_state = "danger"
             passed_n = dev_summary.get("checks_passed")
             total_n = dev_summary.get("checks_total")
             dev_label = (
-                f"{passed_n} of {total_n}"
-                if passed_n is not None and total_n is not None
-                else ("Passed" if dev_state == "ok" else ("Testing" if dev_state == "active" else "Failed"))
+                "Hash mismatch"
+                if dev_summary.get("binary_matched") is False
+                else (
+                    f"{passed_n} of {total_n}"
+                    if passed_n is not None and total_n is not None
+                    else ("Passed" if dev_state == "ok" else ("Testing" if dev_state == "active" else "Failed"))
+                )
             )
             dur = _format_duration(dev_summary.get("duration_s") or max(0, (dev_rep["finished_at"] or current) - dev_rep["started_at"]))
             dev_rows = dev_summary.get("assertions") or [
@@ -742,7 +845,7 @@ def build_dashboard(connection, now=None):
             stage_dev = {
                 "state": dev_state,
                 "label": dev_label,
-                "status": dev_status_text(d_st),
+                "status": "Hash mismatch" if dev_summary.get("binary_matched") is False else dev_status_text(d_st),
                 "kpis": [
                     {"label": "Checks", "value": f"{passed_n} / {total_n}" if passed_n is not None and total_n is not None else dev_status_text(d_st)},
                     {"label": "Duration", "value": dur},
@@ -773,9 +876,9 @@ def build_dashboard(connection, now=None):
         elif stable_rollout:
             stage_dev = {
                 "state": "ok",
-                "label": "Completed",
-                "status": "No bench report",
-                "sub": "Historical bench report unavailable — release already promoted to stable.",
+                "label": "No report",
+                "status": "Historical evidence unavailable",
+                "sub": "Bench report was not uploaded before this release was promoted.",
                 "kpis": [
                     {"label": "Checks", "value": "—"},
                     {"label": "Duration", "value": "—"},
@@ -806,6 +909,16 @@ def build_dashboard(connection, now=None):
         if stable_rep:
             s_st = stable_rep["status"]
             stable_state = "ok" if s_st == "passed" else ("active" if s_st == "running" else "danger")
+            invalid_reasons = []
+            if stable_summary.get("short_test") is True:
+                invalid_reasons.append("Short test (not eligible)")
+            if stable_summary.get("binary_matched") is False:
+                invalid_reasons.append("Binary hash mismatch")
+            if stable_summary.get("distinct_clocks") is False:
+                invalid_reasons.append("Distinct clocks not verified")
+            if stable_state == "ok" and invalid_reasons:
+                stable_state = "danger"
+
             elapsed_s = stable_summary.get("elapsed_s") or stable_summary.get("duration_s") or max(0, (stable_rep["finished_at"] or current) - stable_rep["started_at"])
             remaining_s = max(0, (stable_rep["deadline_at"] or 0) - current) if stable_rep["deadline_at"] else 0
             verified_pct = stable_summary.get("verified_pct")
@@ -824,20 +937,28 @@ def build_dashboard(connection, now=None):
                     "delayed": age_s >= BENCH_STALE_AFTER_S,
                 }
             s_label = (
-                f"{_format_duration(remaining_s)}"
-                if stable_state == "active" and remaining_s > 0
-                else (_format_duration(elapsed_s) if stable_state == "ok" else dev_status_text(s_st))
+                "Not eligible"
+                if invalid_reasons
+                else (
+                    f"{_format_duration(remaining_s)}"
+                    if stable_state == "active" and remaining_s > 0
+                    else (_format_duration(elapsed_s) if stable_state == "ok" else dev_status_text(s_st))
+                )
             )
+            bin_matched = stable_summary.get("binary_matched")
+            distinct_ok = stable_summary.get("distinct_clocks")
             s_rows = stable_summary.get("assertions") or [
                 {"name": "Live readings", "value": stable_summary.get("live_source", "Live"), "tone": "ok" if stable_state != "danger" else "danger"},
                 {"name": "Home Wi-Fi", "value": f"{stable_summary.get('wifi_drops', 0)} drops", "tone": "ok" if stable_summary.get("wifi_drops", 0) == 0 else "active"},
                 {"name": "Memory", "value": "Healthy" if (min_heap_kb is None or min_heap_kb >= 24) else "Low", "tone": "ok" if (min_heap_kb is None or min_heap_kb >= 24) else "danger"},
-                {"name": "Same build as AI Dev", "value": "Matched" if stable_summary.get("binary_matched", True) else "Mismatch", "tone": "ok" if stable_summary.get("binary_matched", True) else "danger"},
+                {"name": "Same build as AI Dev", "value": "Matched" if bin_matched is True else ("Mismatch" if bin_matched is False else "Unverified"), "tone": "ok" if bin_matched is True else ("danger" if bin_matched is False else "upcoming")},
+                {"name": "Distinct physical clocks", "value": "Verified" if distinct_ok is True else ("Failed" if distinct_ok is False else "Unverified"), "tone": "ok" if distinct_ok is True else ("danger" if distinct_ok is False else "upcoming")},
             ]
             stage_stable = {
                 "state": stable_state,
                 "label": s_label,
-                "status": dev_status_text(s_st),
+                "status": invalid_reasons[0] if invalid_reasons else dev_status_text(s_st),
+                "sub": "; ".join(invalid_reasons) if invalid_reasons else None,
                 "deadline_at": stable_rep["deadline_at"],
                 "remaining_s": remaining_s if stable_state == "active" else 0,
                 "kpis": [
@@ -851,9 +972,9 @@ def build_dashboard(connection, now=None):
         elif stable_rollout:
             stage_stable = {
                 "state": "ok",
-                "label": "Completed",
-                "status": "No bench report",
-                "sub": "Historical overnight report unavailable — release already promoted to stable.",
+                "label": "No report",
+                "status": "Historical evidence unavailable",
+                "sub": "Overnight report was not uploaded before this release was promoted.",
                 "kpis": [
                     {"label": "Duration", "value": "—"},
                     {"label": "Live readings", "value": "—"},
@@ -876,15 +997,14 @@ def build_dashboard(connection, now=None):
                 "rows": [{"name": "Waiting for AI Dev to pass", "value": "Not started", "tone": "upcoming"}],
             }
 
-        # --- Stage 4: Approval ---
-        all_pre_passed = (
-            stage_build["state"] == "ok"
-            and stage_dev["state"] == "ok"
-            and stage_stable["state"] == "ok"
-            and not (stable_summary.get("short_test") is True)
-        )
+        # --- Exact release-specific eligible fleet count (reusing rollouts.create predicate) ---
+        release_eligible_count = _eligible_count_for_release(all_devices, primary, current)
+
+        # --- Stage 4: Approval (shared eligibility function!) ---
+        eligible_for_approval, _elig_code, elig_msg = evaluate_approval_eligibility(primary, latest_reports)
         approved = approval_row is not None or stable_rollout is not None
-        ready_to_approve = all_pre_passed and not approved
+        ready_to_approve = eligible_for_approval and not approved
+
         if approved:
             actor_name = (approval_row["actor"] if approval_row else stable_rollout["administrator"]).split(":")[0]
             when_text = _short_datetime(approval_row["approved_at"] if approval_row else stable_rollout["created_at"])
@@ -906,7 +1026,7 @@ def build_dashboard(connection, now=None):
                 ],
             }
         elif ready_to_approve:
-            first_wave_est = max(1, math.ceil(eligible_fleet_count * 0.10)) if eligible_fleet_count else 0
+            first_wave_est = max(1, math.ceil(release_eligible_count * 0.10)) if release_eligible_count else 0
             stage_approval = {
                 "state": "active",
                 "label": "Ready",
@@ -930,6 +1050,7 @@ def build_dashboard(connection, now=None):
                 "state": "upcoming",
                 "label": "Waiting",
                 "status": "Upcoming",
+                "sub": elig_msg if (dev_rep or stable_rep) else None,
                 "kpis": [
                     {"label": "Checks", "value": f"{passed_count} / 3"},
                     {"label": "Clocks tested", "value": "2"},
@@ -945,7 +1066,7 @@ def build_dashboard(connection, now=None):
             }
 
         # --- Stages 5a (10%), 5b (50%), 5c (100%) ---
-        cohort_total = stable_rollout["cohort_count"] if stable_rollout else eligible_fleet_count
+        cohort_total = stable_rollout["cohort_count"] if stable_rollout else release_eligible_count
         est_10 = max(1, math.ceil(cohort_total * 0.10)) if cohort_total else 0
         est_50 = max(est_10, math.ceil(cohort_total * 0.50)) if cohort_total else 0
         est_100 = cohort_total
@@ -953,7 +1074,6 @@ def build_dashboard(connection, now=None):
         clocks_visual = ["waiting"] * 5
         wave_stages = {}
         alert_info = None
-        active_wave_key = None
         shipped_complete = False
 
         if stable_rollout:
@@ -977,14 +1097,16 @@ def build_dashboard(connection, now=None):
             elapsed_wave_s = max(0, current - stage_started)
             remaining_wave_s = max(0, window_s - elapsed_wave_s)
 
-            # Determine if 100% rollout is fully shipped (window elapsed & no pause/failures).
+            # S7: Require EXACTLY 100% for Shipped status!
             shipped_complete = (
-                cur_wave == "w100"
+                pct == 100
                 and not paused
                 and rollbacks_n == 0
                 and failed_n == 0
                 and (elapsed_wave_s >= window_s or (targeted > 0 and validated >= targeted))
             )
+
+            observed_buckets, transitions = _observed_wave_buckets(connection, stable_rollout["id"], pct)
 
             clocks_visual = _build_wave_clocks(targets, slot_count=5)
             if shipped_complete:
@@ -1018,20 +1140,36 @@ def build_dashboard(connection, now=None):
             for wkey, est_total, est_add, soak_label, after_label in wave_defs:
                 widx = _wave_stage_order(wkey)
                 if widx < cur_idx:
-                    wave_stages[wkey] = {
-                        "state": "ok",
-                        "label": f"{est_total} clocks",
-                        "status": "Passed",
-                        "kpis": [
-                            {"label": "Validated", "value": f"{est_total} / {est_total}"},
-                            {"label": "Watch time", "value": soak_label},
-                            {"label": "Retries", "value": "0"},
-                            {"label": "Rollbacks", "value": "0"},
-                        ],
-                        "rows": [{"name": "Completed before expanding", "value": "Passed", "tone": "ok"}],
-                    }
+                    # S8: Never fabricate perfect counts/zero retries for earlier waves!
+                    if wkey in observed_buckets:
+                        matching_ts = [ts for b, _p, ts in transitions if b == wkey]
+                        wave_stages[wkey] = {
+                            "state": "advanced",
+                            "label": "Expanded",
+                            "status": "Expanded",
+                            "sub": "Rollout expanded past this wave; live per-clock counts are shown on the active wave.",
+                            "kpis": [
+                                {"label": "Status", "value": "Expanded"},
+                                {"label": "Started", "value": _short_date(matching_ts[0]) if matching_ts else "—"},
+                                {"label": "Current wave", "value": f"{pct}%"},
+                                {"label": "Cohort", "value": str(cohort_total)},
+                            ],
+                            "rows": [
+                                {"name": "Expanded to later wave", "value": f"{pct}% active", "tone": "ok"},
+                            ],
+                        }
+                    else:
+                        wave_stages[wkey] = {
+                            "state": "skipped",
+                            "label": "Skipped",
+                            "status": "Skipped",
+                            "sub": f"Rollout moved directly to {pct}% without stopping at this wave.",
+                            "kpis": [],
+                            "rows": [
+                                {"name": "Skipped wave", "value": f"Jumped to {pct}%", "tone": "upcoming"},
+                            ],
+                        }
                 elif widx == cur_idx:
-                    active_wave_key = wkey
                     if auto_paused:
                         wstate = "danger"
                         wstatus = "Auto-paused"
@@ -1043,7 +1181,11 @@ def build_dashboard(connection, now=None):
                     else:
                         wstate = "active"
                         wstatus = "Paused" if paused else "Testing"
-                        wlabel = f"{validated}/{targeted} validated" if targeted else f"{pct}% active"
+                        wlabel = (
+                            f"{pct}% · {validated}/{targeted}"
+                            if pct not in (10, 50, 100)
+                            else (f"{validated}/{targeted} validated" if targeted else f"{pct}% active")
+                        )
 
                     kpis = [
                         {"label": "Validated", "value": f"{validated} / {targeted}"},
@@ -1058,6 +1200,7 @@ def build_dashboard(connection, now=None):
                         "state": wstate,
                         "label": wlabel,
                         "status": wstatus,
+                        "percentage": pct,
                         "sub": rollback_msg if auto_paused else healthy_sub,
                         "remaining_s": remaining_wave_s if wstate == "active" else 0,
                         "kpis": kpis,
@@ -1123,7 +1266,7 @@ def build_dashboard(connection, now=None):
                 ],
                 "rows": [
                     {"name": "Starts after", "value": "10% review", "tone": "upcoming"},
-                    {"label": "Needs approval", "value": "Yes", "tone": "upcoming"},
+                    {"name": "Needs approval", "value": "Yes", "tone": "upcoming"},
                 ],
             }
             wave_stages["w100"] = {
@@ -1138,7 +1281,7 @@ def build_dashboard(connection, now=None):
                 ],
                 "rows": [
                     {"name": "Starts after", "value": "50% review", "tone": "upcoming"},
-                    {"label": "Needs approval", "value": "Yes", "tone": "upcoming"},
+                    {"name": "Needs approval", "value": "Yes", "tone": "upcoming"},
                 ],
             }
 
@@ -1170,11 +1313,11 @@ def build_dashboard(connection, now=None):
                 default_stage = "w100"
             else:
                 tone = "active"
-                status_label = f"{pct}% canary" if cur_wave == "w10" else f"{pct}% rollout"
+                status_label = f"{pct}% canary" if pct <= 25 else f"{pct}% rollout"
                 result_summary = f"{validated} of {targeted} validated"
-                next_label = "50% review in" if cur_wave == "w10" else ("100% review in" if cur_wave == "w50" else "Final review in")
+                next_label = "50% review in" if pct < 50 else ("100% review in" if pct < 100 else "Final review in")
                 readout = (
-                    {"label": "Ready to expand", "value": f"{pct}% soak done"}
+                    {"label": "Ready to expand" if pct < 100 else "Monitoring complete", "value": f"{pct}% soak done"}
                     if rem_s == 0
                     else {"label": next_label, "value": _format_duration(rem_s)}
                 )
@@ -1195,7 +1338,7 @@ def build_dashboard(connection, now=None):
         elif stage_stable["state"] == "danger":
             tone = "danger"
             status_label = "Failed AI Stable"
-            result_summary = "Overnight check failed"
+            result_summary = stage_stable["status"]
             readout = {"label": "AI Stable", "value": "Failed"}
             default_stage = "stable"
         elif stage_dev["state"] == "active":
@@ -1207,7 +1350,7 @@ def build_dashboard(connection, now=None):
         elif stage_dev["state"] == "danger":
             tone = "danger"
             status_label = "Failed AI Dev"
-            result_summary = "Stress check failed"
+            result_summary = stage_dev["status"]
             readout = {"label": "AI Dev", "value": "Failed"}
             default_stage = "dev"
         elif approved and stable_row:
@@ -1225,7 +1368,8 @@ def build_dashboard(connection, now=None):
 
         built_releases.append(
             {
-                "id": f"v{group['version']}",
+                "key": unique_key,
+                "id": display_id,
                 "release_id": primary["id"],
                 "stable_release_id": stable_row["id"] if stable_row else None,
                 "preview_release_id": preview_row["id"] if preview_row else None,
@@ -1305,7 +1449,6 @@ def build_dashboard(connection, now=None):
 
     return {
         "generated_at": current,
-        "eligible_fleet_count": eligible_fleet_count,
         "releases": built_releases,
     }
 

@@ -32,7 +32,7 @@
   const SAMPLE_READINGS = ['112', '98', '124', '106', '141', '87', '119', '133', '104', '95', '128', '116', '109', '137', '101'];
 
   let dashReleases = [];
-  let selectedReleaseId = null;
+  let selectedReleaseKey = null;
   let selectedStage = null;
   let historyFilter = 'All';
   let releases = [];
@@ -49,7 +49,7 @@
 
   function currentRelease() {
     if (!dashReleases.length) return null;
-    return dashReleases.find((r) => r.id === selectedReleaseId) || dashReleases[0];
+    return dashReleases.find((r) => (r.key || r.id) === selectedReleaseKey) || dashReleases[0];
   }
 
   function led(x, y) {
@@ -126,7 +126,7 @@
       if (cState === 'failed' && stageState('w10') === 'danger') {
         marks += `<path d="M346 ${y - 6}v12" stroke="#ab3636" stroke-width="2.5" stroke-linecap="round"/>`;
       }
-      const w10Visual = stageState('w10') === 'upcoming' ? 'waiting' : cState;
+      const w10Visual = stageState('w10') === 'upcoming' || stageState('w10') === 'skipped' ? 'waiting' : cState;
       marks += clockSvg(WAVE_COLS.w10[0], y, w10Visual, SAMPLE_READINGS[i]);
 
       const s50 = stageState('w50');
@@ -137,7 +137,7 @@
         const wState = stageState(key);
         WAVE_COLS[key].forEach((x, c) => {
           let cellState = 'waiting';
-          if (wState === 'ok') cellState = 'done';
+          if (wState === 'ok' || wState === 'advanced') cellState = 'done';
           else if (wState === 'active') cellState = c === 0 && cState === 'run' ? 'run' : 'installing';
           else if (wState === 'danger') cellState = i === 0 && c === 0 ? 'failed' : (cState === 'run' ? 'run' : 'waiting');
           marks += clockSvg(x, y, cellState, SAMPLE_READINGS[(i * 4 + c * 7 + (key === 'w50' ? 5 : 2)) % 15]);
@@ -171,14 +171,17 @@
       return (historyFilter === 'All' || group === historyFilter) && haystack.includes(query);
     });
     if (empty) empty.hidden = matches.length > 0;
-    tbody.innerHTML = matches.map((r) => `
-      <tr data-rel-id="${esc(r.id)}"${cur && r.id === cur.id ? ' class="selected"' : ''}>
+    tbody.innerHTML = matches.map((r) => {
+      const rKey = r.key || r.id;
+      return `
+      <tr data-rel-key="${esc(rKey)}"${cur && rKey === (cur.key || cur.id) ? ' class="selected"' : ''}>
         <td><button type="button">${esc(r.id)}</button></td>
         <td class="rel-change">${esc(r.change)}</td>
         <td><span class="rel-state">${dot(r.paused ? '' : r.tone)}${esc(r.paused ? 'Paused' : r.status)}</span></td>
         <td class="quiet">${esc(r.result)}</td>
         <td class="quiet mono">${esc(r.built)}</td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
   }
 
   function actionButtonsHtml(rel) {
@@ -212,14 +215,17 @@
     if (emptyState) emptyState.hidden = true;
 
     const rel = currentRelease();
-    selectedReleaseId = rel.id;
+    selectedReleaseKey = rel.key || rel.id;
     if (!selectedStage || !rel.stages[selectedStage]) selectedStage = rel.open;
 
     if (picker) {
-      picker.innerHTML = dashReleases.slice(0, 5).map((r) => `
-        <button type="button" data-rel-id="${esc(r.id)}" aria-pressed="${r.id === rel.id}">
+      picker.innerHTML = dashReleases.slice(0, 5).map((r) => {
+        const rKey = r.key || r.id;
+        return `
+        <button type="button" data-rel-key="${esc(rKey)}" aria-pressed="${rKey === selectedReleaseKey}">
           ${dot(r.paused ? '' : r.tone)}${esc(r.id)}
-        </button>`).join('');
+        </button>`;
+      }).join('');
     }
 
     const alertEl = byId('rel-alert');
@@ -250,7 +256,8 @@
     if (releaseCard) releaseCard.classList.toggle('is-paused', Boolean(rel.paused));
 
     const diagramEl = byId('rel-diagram');
-    const diagramKey = `${rel.id}:${rel.status}:${rel.paused}:${rel.active_percentage}:${(rel.clocks || []).join(',')}`;
+    const stageSig = STAGES.map(([k]) => rel.stages[k]?.state || '').join(',');
+    const diagramKey = `${selectedReleaseKey}:${stageSig}:${rel.paused}:${rel.active_percentage}:${(rel.clocks || []).join(',')}`;
     if (diagramEl && diagramEl.dataset.key !== diagramKey) {
       diagramEl.dataset.key = diagramKey;
       diagramEl.innerHTML = diagramSvg(rel);
@@ -368,7 +375,7 @@
     });
     dashRoot.addEventListener('mouseleave', () => setHover(null));
     dashRoot.addEventListener('click', async (event) => {
-      const target = event.target.closest('[data-rel-id], [data-stage], #rel-pause-btn, #rel-expand-btn, #rel-approve-btn');
+      const target = event.target.closest('[data-rel-key], [data-stage], #rel-pause-btn, #rel-expand-btn, #rel-approve-btn');
       if (!target) return;
       const rel = currentRelease();
       if (target.id === 'rel-approve-btn') {
@@ -398,8 +405,8 @@
         renderDashboard();
         return;
       }
-      if (target.dataset.relId) {
-        selectedReleaseId = target.dataset.relId;
+      if (target.dataset.relKey) {
+        selectedReleaseKey = target.dataset.relKey;
         const next = currentRelease();
         selectedStage = next ? next.open : 'build';
         showActionMessage('');
@@ -489,7 +496,7 @@
   }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(tickPipeline);
 
-  // Keep live bench heartbeat seconds ticking smoothly.
+  // Keep live bench heartbeat seconds ticking smoothly and poll read-only dashboard every 30s while visible.
   setInterval(() => {
     const nowSec = Math.floor(Date.now() / 1000);
     document.querySelectorAll('.rel-heartbeat[data-hb-ts]').forEach((el) => {
@@ -499,6 +506,19 @@
       if (el.lastElementChild) el.lastElementChild.textContent = `Bench heartbeat · ${age}s ago${delayed ? ' · Delayed' : ''}`;
     });
   }, 1000);
+
+  let pollInFlight = false;
+  setInterval(async () => {
+    if (pollInFlight || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    const dialog = byId('rel-confirm');
+    if (dialog && dialog.open) return;
+    pollInFlight = true;
+    try {
+      await loadDashboard();
+    } finally {
+      pollInFlight = false;
+    }
+  }, 30000);
 
   // --- Existing manual deployment tools & signed manifests table ---
   const kind = document.querySelector('#deployment-kind');

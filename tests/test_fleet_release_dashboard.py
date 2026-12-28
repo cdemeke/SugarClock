@@ -169,6 +169,21 @@ class ReleaseDashboardTests(unittest.TestCase):
                 conn,
                 short_id,
                 {
+                    "stage": "dev",
+                    "status": "passed",
+                    "run_id": "dev-short-1",
+                    "sequence": 1,
+                    "firmware_sha256": "6" * 64,
+                    "started_at": now - 600,
+                    "summary": {"checks_passed": 8, "checks_total": 8, "binary_matched": True},
+                },
+                "local-demo",
+                now=now - 500,
+            )
+            release_dashboard.submit_report(
+                conn,
+                short_id,
+                {
                     "stage": "stable",
                     "status": "passed",
                     "run_id": "short-1",
@@ -278,6 +293,128 @@ class ReleaseDashboardTests(unittest.TestCase):
         rel_050 = next(r for r in dash["releases"] if r["version"] == "0.5.0")
         self.assertTrue(rel_050["bench_heartbeat"]["delayed"])
         self.assertGreaterEqual(rel_050["bench_heartbeat"]["age_s"], 90)
+
+    def test_round1_review_regressions_approval_sequence_percentage_and_types(self):
+        csrf = self._csrf()
+        now = int(time.time())
+
+        # S13: Non-string stage/status must return 422, never unhandled TypeError!
+        bad_stage = self._post(
+            "/admin/api/releases/3/reports",
+            {"stage": ["dev"], "status": "passed", "run_id": "r1", "sequence": 1, "firmware_sha256": "2" * 64},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(bad_stage.status_code, 422)
+        bad_status = self._post(
+            "/admin/api/releases/3/reports",
+            {"stage": "dev", "status": {"ok": True}, "run_id": "r1", "sequence": 1, "firmware_sha256": "2" * 64},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(bad_status.status_code, 422)
+
+        # S5: String "false" for start_canary must be rejected with 422 (never bool("false") == True)!
+        bad_bool = self._post(
+            "/admin/api/releases/3/approve",
+            {"firmware_sha256": "2" * 64, "start_canary": "false"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(bad_bool.status_code, 422)
+
+        # S1: Approval MUST fail when dev or stable reports are missing (release_id=4 has zero reports).
+        missing_reports = self._post(
+            "/admin/api/releases/4/approve",
+            {"firmware_sha256": "3" * 64, "start_canary": False},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(missing_reports.status_code, 409)
+        self.assertEqual(missing_reports.get_json()["error"]["code"], "missing_dev_report")
+
+        # S2: binary_matched=False or distinct_clocks=False MUST block approval AND ready_to_approve!
+        with self.app.app_context():
+            conn = get_db()
+            cur = conn.execute(
+                "INSERT INTO releases(version,channel,manifest_url,firmware_url,firmware_sha256,"
+                "firmware_size,published_at,imported_at,approved_by,metadata_complete) "
+                "VALUES('0.7.0','stable','https://example.invalid/070.json','https://example.invalid/070.bin',?,1000000,'2026-09-15T00:00:00Z',?,'demo',1)",
+                ("7" * 64, now),
+            )
+            rel7 = cur.lastrowid
+            conn.commit()
+            release_dashboard.submit_report(conn, rel7, {
+                "stage": "dev", "status": "passed", "run_id": "d7", "sequence": 1,
+                "firmware_sha256": "7" * 64, "started_at": now - 500,
+                "summary": {"checks_passed": 8, "checks_total": 8, "binary_matched": True},
+            }, "local-demo", now=now - 400)
+            release_dashboard.submit_report(conn, rel7, {
+                "stage": "stable", "status": "passed", "run_id": "s7", "sequence": 2,
+                "firmware_sha256": "7" * 64, "started_at": now - 300,
+                "summary": {"duration_s": 50000, "binary_matched": False, "distinct_clocks": False},
+            }, "local-demo", now=now - 100)
+            dash = release_dashboard.build_dashboard(conn, now=now)
+        r7 = next(r for r in dash["releases"] if r["version"] == "0.7.0")
+        self.assertFalse(r7["ready_to_approve"])
+        deny_r7 = self._post(
+            f"/admin/api/releases/{rel7}/approve",
+            {"firmware_sha256": "7" * 64, "start_canary": False},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(deny_r7.status_code, 409)
+
+        # S4: Delayed lower sequence (1) after terminal sequence (2) MUST be rejected with 409!
+        stale_seq = self._post(
+            f"/admin/api/releases/{rel7}/reports",
+            {
+                "stage": "stable", "status": "passed", "run_id": "s7", "sequence": 1,
+                "firmware_sha256": "7" * 64, "started_at": now - 300,
+                "summary": {"duration_s": 50000, "binary_matched": True, "distinct_clocks": True},
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(stale_seq.status_code, 409)
+        self.assertEqual(stale_seq.get_json()["error"]["code"], "stale_report_sequence")
+
+        # S3: Older version canary creation failure MUST roll back the approval atomically!
+        with self.app.app_context():
+            conn = get_db()
+            release_dashboard.submit_report(conn, 4, {
+                "stage": "dev", "status": "passed", "run_id": "d4", "sequence": 1,
+                "firmware_sha256": "3" * 64, "started_at": now - 500,
+                "summary": {"checks_passed": 8, "checks_total": 8, "binary_matched": True},
+            }, "local-demo", now=now - 400)
+            release_dashboard.submit_report(conn, 4, {
+                "stage": "stable", "status": "passed", "run_id": "s4", "sequence": 1,
+                "firmware_sha256": "3" * 64, "started_at": now - 300,
+                "summary": {"duration_s": 50000, "binary_matched": True, "distinct_clocks": True},
+            }, "local-demo", now=now - 100)
+        older_canary = self._post(
+            "/admin/api/releases/4/approve",
+            {"firmware_sha256": "3" * 64, "start_canary": True},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(older_canary.status_code, 409)
+        with self.app.app_context():
+            appr_count = get_db().execute("SELECT COUNT(*) FROM release_approvals WHERE release_id=4").fetchone()[0]
+            self.assertEqual(appr_count, 0)
+
+        # S6, S7, S8: Unique binary keys, 80% NOT Shipped (still pausable & expandable), and skipped waves NOT fabricated!
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute("UPDATE releases SET firmware_sha256=? WHERE id=2", ("9" * 64,))
+            conn.execute("UPDATE rollouts SET percentage=80, stage_changed_at=? WHERE id=1", (now - 400_000,))
+            conn.execute("UPDATE rollout_targets SET status='boot_validated' WHERE rollout_id=1")
+            conn.commit()
+            dash2 = release_dashboard.build_dashboard(conn, now=now)
+        r050_cards = [r for r in dash2["releases"] if r["version"] == "0.5.0"]
+        self.assertEqual(len(r050_cards), 2)
+        self.assertNotEqual(r050_cards[0]["key"], r050_cards[1]["key"])
+        self.assertNotEqual(r050_cards[0]["id"], r050_cards[1]["id"])
+        r040 = next(r for r in dash2["releases"] if r["version"] == "0.4.0")
+        self.assertNotEqual(r040["status"], "Shipped")
+        self.assertTrue(r040["pausable"])
+        self.assertTrue(r040["expandable"])
+        # Rollout started at 10% and jumped to 80% -> w50 was skipped (not fabricated as passed!).
+        self.assertEqual(r040["stages"]["w50"]["state"], "skipped")
+        self.assertEqual(r040["stages"]["w10"]["state"], "advanced")
 
 
 if __name__ == "__main__":

@@ -327,7 +327,8 @@ def expand(connection, row):
         )
 
 
-def create(connection, value, administrator):
+def create_in_tx(connection, value, administrator):
+    """Create a rollout inside an active BEGIN IMMEDIATE transaction; caller commits/rolls back."""
     release_id = value.get("release_id")
     kind = value.get("kind")
     if type(release_id) is not int or kind not in {"candidate", "stable"}:
@@ -354,99 +355,104 @@ def create(connection, value, administrator):
             "Stable rollout requires a signed stable-channel manifest",
             422,
         )
+    previous = connection.execute(
+        "SELECT ro.*,r.version FROM rollouts ro JOIN releases r ON r.id=ro.release_id WHERE kind='stable' ORDER BY ro.id DESC LIMIT 1"
+    ).fetchone()
+    if kind == "stable" and previous:
+        if version(release["version"]) <= version(previous["version"]):
+            raise ApiError(
+                "newer_release_required",
+                "Corrective releases must have a strictly higher version",
+                409,
+            )
+    fallback = previous
+    while fallback and (fallback["percentage"] != 100 or fallback["paused"]):
+        fallback = connection.execute(
+            "SELECT * FROM rollouts WHERE id=?", (fallback["previous_stable_id"],)
+        ).fetchone()
+    now = now_epoch()
+    eligible = [
+        d
+        for d in connection.execute("SELECT * FROM devices")
+        if compatible(d)
+        and d["hardware"] == release["hardware"]
+        and version(d["firmware_version"]) >= version(release["minimum_ota_version"])
+    ]
+    if kind == "candidate":
+        ids = value.get("installation_ids")
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or len(ids) > 10000
+            or any(not isinstance(i, str) for i in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ApiError("invalid_targets", "select unique installation IDs")
+        by_id = {d["installation_id"]: d for d in eligible}
+        if any(i not in by_id for i in ids):
+            raise ApiError(
+                "ineligible_target",
+                "Each candidate target must be a compatible, active fleet-aware installation",
+                422,
+            )
+        selected = [by_id[i] for i in ids]
+        if any(
+            version(release["version"]) <= version(d["firmware_version"])
+            for d in selected
+        ):
+            raise ApiError(
+                "newer_release_required",
+                "Candidate must be newer than every selected clock",
+                409,
+            )
+        percentage = 100
+    else:
+        selected = [
+            d
+            for d in eligible
+            if d["last_checkin_at"]
+            and d["last_checkin_at"] >= now - 30 * 86400
+            and version(release["version"]) > version(d["firmware_version"])
+        ]
+    cursor = connection.execute(
+        "INSERT INTO rollouts(release_id,kind,percentage,previous_stable_id,created_at,stage_changed_at,administrator) VALUES(?,?,?,?,?,?,?)",
+        (
+            release_id,
+            kind,
+            percentage,
+            fallback["id"] if kind == "stable" and fallback else None,
+            now,
+            now,
+            administrator,
+        ),
+    )
+    rollout_id = cursor.lastrowid
+    selected.sort(
+        key=lambda d: hashlib.sha256(
+            f"{rollout_id}:{d['installation_id']}".encode()
+        ).digest()
+    )
+    connection.executemany(
+        "INSERT INTO rollout_cohort VALUES(?,?,?)",
+        [(rollout_id, d["installation_id"], rank) for rank, d in enumerate(selected)],
+    )
+    row = connection.execute(
+        "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
+    ).fetchone()
+    expand(connection, row)
+    audit(
+        connection,
+        administrator,
+        "create_rollout",
+        {"rollout_id": rollout_id, "kind": kind, "percentage": percentage},
+    )
+    return row
+
+
+def create(connection, value, administrator):
     connection.execute("BEGIN IMMEDIATE")
     try:
-        previous = connection.execute(
-            "SELECT ro.*,r.version FROM rollouts ro JOIN releases r ON r.id=ro.release_id WHERE kind='stable' ORDER BY ro.id DESC LIMIT 1"
-        ).fetchone()
-        if kind == "stable" and previous:
-            if version(release["version"]) <= version(previous["version"]):
-                raise ApiError(
-                    "newer_release_required",
-                    "Corrective releases must have a strictly higher version",
-                    409,
-                )
-        fallback = previous
-        while fallback and (fallback["percentage"] != 100 or fallback["paused"]):
-            fallback = connection.execute(
-                "SELECT * FROM rollouts WHERE id=?", (fallback["previous_stable_id"],)
-            ).fetchone()
-        now = now_epoch()
-        eligible = [
-            d
-            for d in connection.execute("SELECT * FROM devices")
-            if compatible(d)
-            and d["hardware"] == release["hardware"]
-            and version(d["firmware_version"]) >= version(release["minimum_ota_version"])
-        ]
-        if kind == "candidate":
-            ids = value.get("installation_ids")
-            if (
-                not isinstance(ids, list)
-                or not ids
-                or len(ids) > 10000
-                or any(not isinstance(i, str) for i in ids)
-                or len(set(ids)) != len(ids)
-            ):
-                raise ApiError("invalid_targets", "select unique installation IDs")
-            by_id = {d["installation_id"]: d for d in eligible}
-            if any(i not in by_id for i in ids):
-                raise ApiError(
-                    "ineligible_target",
-                    "Each candidate target must be a compatible, active fleet-aware installation",
-                    422,
-                )
-            selected = [by_id[i] for i in ids]
-            if any(
-                version(release["version"]) <= version(d["firmware_version"])
-                for d in selected
-            ):
-                raise ApiError(
-                    "newer_release_required",
-                    "Candidate must be newer than every selected clock",
-                    409,
-                )
-            percentage = 100
-        else:
-            selected = [
-                d
-                for d in eligible
-                if d["last_checkin_at"]
-                and d["last_checkin_at"] >= now - 30 * 86400
-                and version(release["version"]) > version(d["firmware_version"])
-            ]
-        cursor = connection.execute(
-            "INSERT INTO rollouts(release_id,kind,percentage,previous_stable_id,created_at,stage_changed_at,administrator) VALUES(?,?,?,?,?,?,?)",
-            (
-                release_id,
-                kind,
-                percentage,
-                fallback["id"] if kind == "stable" and fallback else None,
-                now,
-                now,
-                administrator,
-            ),
-        )
-        rollout_id = cursor.lastrowid
-        selected.sort(
-            key=lambda d: hashlib.sha256(
-                f"{rollout_id}:{d['installation_id']}".encode()
-            ).digest()
-        )
-        connection.executemany(
-            "INSERT INTO rollout_cohort VALUES(?,?,?)",
-            [(rollout_id, d["installation_id"], rank) for rank, d in enumerate(selected)],
-        )
-        row = connection.execute(
-            "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
-        ).fetchone()
-        expand(connection, row)
-        audit(
-            connection,
-            administrator,
-            "create_rollout",
-            {"rollout_id": rollout_id, "kind": kind, "percentage": percentage},
-        )
+        row = create_in_tx(connection, value, administrator)
         connection.commit()
     except Exception:
         connection.rollback()
