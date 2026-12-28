@@ -16,8 +16,16 @@ struct OtaSafetyInputs {
     uint32_t free_heap;
 };
 
-// Returns nullptr when safe, otherwise a stable concise reason string.
+constexpr uint32_t OTA_MIN_FREE_HEAP_BYTES = 75000U;
+constexpr uint32_t OTA_ACTIVE_TRANSFER_MIN_FREE_HEAP_BYTES = 24000U;
+
+// Returns nullptr when safe before starting the firmware transfer, otherwise a
+// stable concise reason string.
 const char* ota_safety_failure(const OtaSafetyInputs& inputs);
+
+// Same runtime safety checks once the firmware TLS session and transfer buffer
+// are already allocated, enforcing the post-TLS heap floor.
+const char* ota_active_transfer_safety_failure(const OtaSafetyInputs& inputs);
 
 // True inside the configured one-hour local installation window.
 bool ota_in_install_window(int current_hour, int configured_hour);

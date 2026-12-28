@@ -34,13 +34,16 @@ SugarClock (Sugar Clock) is free, open-source firmware that turns the [Ulanzi TC
 
 ## Availability
 
-This README describes source on `main`; published firmware and bundled installers can differ. **Checked November 8, 2026:**
+Source, published firmware, and bundled installers can have different versions. Check the installed version on the clock's **Device** page and compare these sources before choosing an installation or update path:
 
-- The newest published stable firmware is [v0.2.18](https://github.com/cdemeke/SugarClock/releases/tag/v0.2.18), published October 25. GitHub's `/releases/latest` currently points to the older [v0.2.13](https://github.com/cdemeke/SugarClock/releases/tag/v0.2.13), so use the explicit release links when checking versions.
-- The [browser installer manifest](docs/manifest.json) and [bundled firmware metadata](docs/installer-artifacts.json) identify **v0.2.15**. The Mac setup app's bundled firmware matches that version too. LibreLinkUp, all seven pixel companions, the redesigned dashboard, and the mmol/L display fix shipped in v0.2.13 and are included in v0.2.15; they are no longer source-only features.
-- Neither v0.2.18 nor the release currently selected by `/releases/latest` has a Mac DMG asset. Use the browser installer or build from source. The [Mac setup app source](onboarding/TC001Setup) remains available for developers.
+| What you need | Authoritative source |
+| --- | --- |
+| Published firmware, release notes, and downloadable assets | [GitHub Releases](https://github.com/cdemeke/SugarClock/releases). Check the release tag and assets; the `/releases/latest` shortcut can select an older release. |
+| Firmware installed by the public browser installer | [Live installer manifest](https://sugarclock.com/manifest.json). The repository's [manifest](docs/manifest.json) and [artifact hashes](docs/installer-artifacts.json) record its bundled release. |
+| Mac setup app | [Setup app source](onboarding/TC001Setup). Only use a prebuilt Mac download if the chosen release actually lists a DMG asset; otherwise use the browser installer or build from source. |
+| Mobile companions and Bluetooth requirements | [iOS instructions](ios/README.md), [Android instructions](android/README.md), and the [firmware migration guide](docs/BLE_MIGRATION.md). App distribution and compatible clock firmware are separate requirements. |
 
-Newer source capabilities, including the [iPhone companion](#iphone-companion-firmware-030--protocol-1), have separate firmware and distribution requirements. Do not assume they are included in these released installer images.
+A source version or app build does not establish which firmware the browser installer installs. Bluetooth pairing requires firmware 0.3.0 or later with protocol 1; check compatibility and migration instructions before installing a companion. See the [dated marketing review](docs/marketing-content-review.md) for historical release and installer findings.
 
 ## Features
 
@@ -60,9 +63,9 @@ Newer source capabilities, including the [iPhone companion](#iphone-companion-fi
 - **Compact weather animations** — A dedicated pixel icon sits beside the temperature: looping clouds, falling rain, straight-falling snowflakes, and a small lightning bolt. Clear skies use a static sun. [See the display design](docs/images/weather-side-animation-design.png).
 - **Pixel Companions** — Choose Pip the goldfish, Boo the ghost, Mochi the axolotl, Sprout the dinosaur, Pebble the turtle, Inky the octopus, or Maple the red panda in Settings → Display. Choose companion + text, companion + range icon, or the companion alone centered on screen. Preview low, in-range, and high poses; range text/icons use red for both low and high by default, with an option to follow your configured glucose colors. Greetings and sleepy poses apply only in range. The clock remembers your choices, and urgent readings replace the companion with the glucose number.
 
-## Video demo studio
+## Local development
 
-Try the virtual 32×8 SugarClock in [`docs/demo/`](docs/demo/README.md): glucose presets, seven pixel companions, animated weather, live timers, display rotation, and physical-button interactions. Includes a controls-free filming view and runs locally without a device or account.
+The [clock simulator](tools/clock-simulator/README.md) is for testing and recording with synthetic data. Keep it outside the published website.
 
 ## What You Need
 
@@ -104,7 +107,7 @@ A Nightscout site root or standard entries response is **not directly supported*
 For a configured clock, follow the [preservation and migration guide](docs/BLE_MIGRATION.md) before any USB installation. The browser installer can erase settings; these steps are for a fresh installation.
 
 1. Connect your Ulanzi TC001 to a computer with a USB-C **data** cable.
-2. Open the [browser installer](https://sugarclock.com/#install) in Chrome or Edge and follow its prompts. It installs the bundled version listed in **Availability** above.
+2. Open the [browser installer](https://sugarclock.com/#install) in Chrome or Edge and follow its prompts. Check the [live installer manifest](https://sugarclock.com/manifest.json) for its bundled version; it may predate newer firmware releases and Bluetooth support.
 3. For first-time WiFi setup, join the **SugarClock-Setup** network from a phone or computer, open `http://192.168.4.1` in a normal browser, and use **WiFi → Join this network**.
 4. Once connected, open the clock's local address from a device on the same network to configure your data source, units, ranges, and display. **Double-click the middle button** to show that address.
 
@@ -207,4 +210,12 @@ pairing, saved clocks, settings, clock-side Wi-Fi trials and existing signed Wi-
 See the [protocol specification](protocol/SUGARCLOCK_BLE_V1.md),
 [preservation migration paths](docs/BLE_MIGRATION.md), and
 [physical acceptance checklist](docs/BLE_ACCEPTANCE.md). Hardware qualification and
-Apple signing remain required before distribution; no release is published by this change.
+Apple signing remain required for distribution. Check the iOS instructions for distribution history and current requirements; an app build alone does not update the clock firmware.
+
+## Android companion
+
+The native [Android companion source and build instructions](android/README.md)
+cover Android 8.0 or later, local Wi-Fi support for 0.2.x firmware, and BLE protocol 1
+for 0.3.x firmware. It shares the [companion specification](protocol/companion/)
+with iOS. Follow the firmware migration guide before expecting Bluetooth discovery;
+source availability does not establish Play Store distribution.

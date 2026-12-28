@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deviceLayout, DEVICE_GEOMETRY } from "../docs/demo/device-geometry.js";
+import { deviceLayout, DEVICE_GEOMETRY } from "../tools/clock-simulator/device-geometry.js";
 
 test("TC001 body dimensions and square 32×8 pitch remain proportional at every size", () => {
   for (const width of [280, 320, 640, 760, 1100, 1920]) {

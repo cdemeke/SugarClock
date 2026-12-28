@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SugarClock Privacy Policy</title>
+  <meta name="description"
+    content="Privacy policy for the SugarClock companion apps for Android and iOS, compatible SugarClock LED display firmware, and the SugarClock.com website.">
+  <link rel="canonical" href="https://sugarclock.com/privacy/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SugarClock">
+  <meta property="og:title" content="SugarClock Privacy Policy">
+  <meta property="og:description" content="How the SugarClock Android and iOS companion apps handle your settings, Bluetooth, local Wi-Fi, and clock data.">
+  <meta property="og:url" content="https://sugarclock.com/privacy/">
+  <link rel="icon" type="image/png" sizes="192x192" href="../android-chrome-192x192.png">
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    .privacy-wrap { width: min(848px, calc(100% - 32px)); margin: 0 auto; }
+    .privacy-nav { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; border-bottom: var(--border-thin); }
+    .privacy-article { max-width: 760px; padding: 44px 0 80px; }
+    .privacy-eyebrow { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 10px; }
+    .privacy-article h1 { font-size: clamp(42px, 7vw, 78px); }
+    .privacy-article h1 span { color: var(--accent-dark); }
+    .privacy-nav { flex-wrap: wrap; gap: 12px; }
+    .privacy-nav > a:last-child { color: var(--ink); font-weight: 700; }
+    .privacy-article { margin-inline: auto; }
+    .privacy-article p + p { margin-block-start: 14px; }
+    .privacy-article h2 { font-size: 26px; margin: 34px 0 12px; line-height: 1.2; }
+    .privacy-article p, .privacy-article li { color: var(--muted); line-height: 1.65; }
+    .privacy-article ul { padding-left: 22px; margin: 12px 0; }
+    .privacy-article a { text-decoration: underline; text-underline-offset: 3px; }
+    .privacy-summary { background: var(--mint); border: var(--border-thin); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px 22px; margin: 20px 0 28px; }
+    .privacy-summary p { margin: 0; color: var(--ink); }
+  </style>
+</head>
+
+<body>
+  <div class="privacy-wrap">
+    <nav class="privacy-nav">
+      <a class="nav-brand" href="../">
+        <img class="nav-logo" src="../images/logo.png" alt="" width="36" height="36">
+        <span>SugarClock</span>
+      </a>
+      <a href="../app.html">Back to SugarClock App</a>
+    </nav>
+
+    <main class="privacy-article">
+      <p class="privacy-eyebrow">Privacy Policy · Effective December 25, 2026</p>
+      <h1>Your phone.<br>Your clock.<br><span>Your information.</span></h1>
+
+      <div class="privacy-summary">
+        <p><strong>Short version:</strong> The SugarClock companion apps for Android (<code>com.sugarclock.companion</code>) and iOS do not require an account, contain no ads or analytics SDKs, and do not collect or share personal user data with SugarClock servers. Your settings stay encrypted on your phone and are sent directly to your own SugarClock hardware over Bluetooth or local Wi-Fi.</p>
+      </div>
+
+      <h2>1. Data Stored on Your Phone</h2>
+      <p>SugarClock stores saved clock identifiers, nicknames, and configuration snapshots locally on your device so you can reconnect and edit settings easily:</p>
+      <ul>
+        <li><strong>Android:</strong> Saved settings and pending edits are encrypted on-device using Android Keystore (AES-256-GCM) with cloud backup disabled (<code>allowBackup="false"</code>).</li>
+        <li><strong>iOS:</strong> Saved settings and pending edits use device-only Keychain storage available when the phone is unlocked, without iCloud Keychain synchronization.</li>
+        <li><strong>Secrets:</strong> If you type a replacement Wi-Fi password or provider credential, it is held in encrypted local storage only until the update is sent to your clock or discarded. Normal clock status responses report whether a secret is set without returning its value.</li>
+      </ul>
+      <p>The companion apps include <strong>no advertising SDKs, no third-party analytics SDKs, and no SugarClock user accounts or sign-in</strong>. They do not read Apple HealthKit or Android Health Connect, and they do not collect, store, or transmit your GPS location.</p>
+
+      <h2>2. Permissions Used by the App</h2>
+      <ul>
+        <li><strong>Bluetooth (Nearby Devices):</strong> Used solely to discover, pair with, and transfer configuration settings to nearby SugarClock hardware. On Android 12 and newer, Bluetooth scanning declares <code>neverForLocation</code>. On Android 8–11, Android requires Location permission to scan for Bluetooth LE peripherals; SugarClock never reads, stores, or transmits location data.</li>
+        <li><strong>Local Network / Wi-Fi:</strong> Used solely to communicate directly with your SugarClock hardware on your local Wi-Fi network (for live display mirroring, settings sync, diagnostics, and firmware updates).</li>
+      </ul>
+
+      <h2>3. Between the App and Your Clock Hardware</h2>
+      <p>Bluetooth LE and local LAN Wi-Fi transfer your settings directly from your phone to your selected SugarClock device. Pairing uses an on-clock passkey and OS-managed Bluetooth bonding. Your clock stores its configuration locally so it can operate independently when the app is closed.</p>
+
+      <h2>4. From the Clock Hardware to Online Services</h2>
+      <p>Once configured, your SugarClock hardware uses its own Wi-Fi connection to connect to the services you enable, such as your chosen reading provider (Dexcom Share, FreeStyle Libre / LibreLinkUp, or Nightscout), optional weather service, signed firmware downloads, and SugarClock's firmware fleet health service.</p>
+      <p>Your provider credentials are sent directly from your clock to the provider you choose and are governed by that provider's own privacy policy. The clock sends a pseudonymous installation identifier, firmware version, operational state, and enabled-feature categories to SugarClock’s fleet health service. These messages exclude glucose readings, personal identifiers, provider credentials, Wi-Fi names, and custom URLs.</p>
+
+      <h2>5. Your Choices &amp; Data Deletion</h2>
+      <ul>
+        <li><strong>Discard pending edits:</strong> Remove individual or all pending edits directly inside the app's Review sheet at any time.</li>
+        <li><strong>Remove saved clocks:</strong> Deleting a clock inside the app immediately erases its locally stored encrypted settings and metadata.</li>
+        <li><strong>Uninstall or factory reset:</strong> Uninstalling the app removes local Android app data; factory-resetting your SugarClock hardware erases all stored Wi-Fi, provider credentials, and Bluetooth bonds from the clock itself.</li>
+      </ul>
+
+      <h2>6. Medical Disclaimer</h2>
+      <p>SugarClock is a companion display configuration utility. It does not measure glucose, diagnose or treat any condition, calculate insulin doses, or replace your primary glucose monitoring device, its alarms, or professional medical advice.</p>
+
+      <h2>7. SugarClock.com Website Analytics</h2>
+      <p>The public pages on SugarClock.com (not the companion apps or your clock) use <a href="https://posthog.com/privacy" target="_blank" rel="noopener">PostHog</a>, hosted in the United States, to count visits and improve the site. It records:</p>
+      <ul>
+        <li>Pages visited and sections viewed, buttons and links clicked, FAQ questions opened, and the language you pick.</li>
+        <li>Whether copying or sharing the setup link worked, and whether a shared setup link was opened on a computer.</li>
+        <li>Whether a page stayed visible for 10, 30, or 60 seconds.</li>
+        <li>A broad arrival source, such as Google, Reddit, direct, or other. For recognized sources we also send a standard domain name such as google.com.</li>
+        <li>Technical details such as browser, operating system, device type, screen size, language, and time zone, plus random visit and browser identifiers kept in your browser's storage.</li>
+      </ul>
+      <p>PostHog also receives your IP address with each request and may use it to estimate an approximate location. We do not record your screen or what you type, and we do not send search terms, campaign tags, or full referring URLs with these events. No glucose, health, clock, or fleet data is included. If you block analytics with your browser or a content blocker, the site still works. Clearing this site's browser storage resets the identifiers.</p>
+
+      <h2>8. Contact</h2>
+      <p>Questions or privacy requests regarding SugarClock.com or the SugarClock companion apps (<code>com.sugarclock.companion</code>) can be submitted via the <a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener">SugarClock GitHub repository</a> or the developer support contact listed on the Google Play / App Store listing for SugarClock.</p>
+    </main>
+  </div>
+</body>
+
+</html>

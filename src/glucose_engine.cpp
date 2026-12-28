@@ -47,10 +47,10 @@ static bool delta_flash_active = false;
 #define DELTA_FLASH_DURATION_MS 3000
 #define CONNECTION_INFO_TIMEOUT_MS 30000
 
-// Buzzer alert state (now using shared buzzer module)
-static unsigned long alert_snooze_until_ms = 0;
-static unsigned long last_beep_ms = 0;
-#define BEEP_INTERVAL_MS 10000  // beep every 10 seconds when alerting
+// Buzzer alarm state. Snooze stores its start, not its end, so the
+// comparison stays correct when millis() wraps around.
+static bool alert_snoozed = false;
+static unsigned long alert_snooze_start_ms = 0;
 
 #define RENDER_INTERVAL_MS 50   // ~20 FPS keeps fades smooth without blocking other work
 #define DISPLAY_FADE_MS    600  // slow fade out, swap frame, then fade in
@@ -131,11 +131,21 @@ static void on_weather_pre_fetch() {
 static DisplayState toggle_order[12];
 static int toggle_count = 0;
 static int toggle_index = 0;
+static volatile bool toggle_rebuild_pending = false;
 
 // Auto-cycle timer
 static unsigned long last_cycle_ms = 0;
 
 void engine_rebuild_toggle_order() {
+#ifdef ARDUINO_ARCH_ESP32
+    // Web/BLE handlers run on other FreeRTOS tasks; defer mutation of
+    // toggle_order and user_mode to engine_loop() so Core 1 never sees a
+    // half-rebuilt list or flickers mid-transition.
+    if (engine_task != nullptr && xTaskGetCurrentTaskHandle() != engine_task) {
+        toggle_rebuild_pending = true;
+        return;
+    }
+#endif
     AppConfig& cfg = config_get();
     toggle_count = 0;
     if (cfg.glucose_enabled) {
@@ -190,20 +200,6 @@ static uint16_t themed_glucose_color(int mg_dl, const AppConfig& cfg) {
     return display_color((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
 }
 
-uint16_t glucose_color(int mg_dl, const GlucoseThresholds& t) {
-    if (mg_dl < t.urgent_low) {
-        return display_color(255, 0, 0);      // RED - urgent low
-    } else if (mg_dl < t.low) {
-        return display_color(255, 165, 0);    // ORANGE - low
-    } else if (mg_dl <= t.high) {
-        return display_color(0, 255, 0);      // GREEN - in range
-    } else if (mg_dl <= t.urgent_high) {
-        return display_color(255, 165, 0);    // ORANGE - high
-    } else {
-        return display_color(255, 0, 0);      // RED - urgent high
-    }
-}
-
 // Check if currently in night mode hours
 static bool is_night_mode() {
     AppConfig& cfg = config_get();
@@ -232,47 +228,92 @@ static uint8_t effective_brightness() {
     return cfg.brightness;
 }
 
-// True while an unsnoozed buzzer alert is due for the current reading.
-static bool alert_is_sounding() {
+static bool alert_snooze_active() {
+    if (!alert_snoozed) return false;
+    const unsigned long length_ms = (unsigned long)config_get().alert_snooze_min * 60000UL;
+    if (millis() - alert_snooze_start_ms < length_ms) return true;
+    alert_snoozed = false;
+    return false;
+}
+
+#define NO_DATA_ALARM_MS (30UL * 60UL * 1000UL)  // technical alarm after 30 min
+#define ALARM_FLASH_BRIGHTNESS 200
+static uint16_t shown_sweep_hz = 0;
+static bool alarm_flash_on = false;
+
+// Alarm due for the current reading, ignoring snooze.
+static AlarmKind glucose_alarm_due() {
     AppConfig& cfg = config_get();
-    if (!cfg.glucose_enabled || !cfg.alert_enabled) return false;
+    if (!cfg.glucose_enabled || !cfg.alert_enabled) return ALARM_NONE;
+
+    // Pushed data (source 2) never goes stale. Otherwise, once data has been
+    // received, a long silence is itself an alarm.
+    unsigned long age = http_time_since_last_reading();
+    if (cfg.data_source != 2 && http_has_ever_received() && age >= NO_DATA_ALARM_MS) {
+        return ALARM_TECHNICAL;
+    }
 
     const GlucoseReading& reading = http_get_reading();
-    if (!reading.valid) return false;
+    if (!reading.valid) return ALARM_NONE;
 
-    // Check if snoozed
-    if (millis() < alert_snooze_until_ms) return false;
-
-    // Do not sound alerts if glucose data is stale
+    // Briefly stale data sounds nothing.
     unsigned long stale_ms = (unsigned long)cfg.stale_timeout_min * 60UL * 1000UL;
-    unsigned long age = http_time_since_last_reading();
     int failures = http_get_failure_count();
     bool is_stale = (cfg.data_source != 2) && (age >= stale_ms || failures >= FAILURE_STALE_COUNT);
-    if (is_stale) return false;
+    if (is_stale) return ALARM_NONE;
 
-    return reading.glucose < cfg.alert_low || reading.glucose > cfg.alert_high;
+    // Thresholds are not required to be ordered; urgent lows always escalate
+    // when low alarms are active.
+    const int mode = (cfg.alert_mode >= 0 && cfg.alert_mode <= 2) ? cfg.alert_mode : 0;
+    const bool low_enabled = mode != 2;
+    const bool high_enabled = mode != 1;
+    if (low_enabled && reading.glucose < cfg.thresh_urgent_low) return ALARM_URGENT;
+    if ((low_enabled && reading.glucose < cfg.alert_low) ||
+        (high_enabled && reading.glucose > cfg.alert_high)) return ALARM_WARNING;
+    return ALARM_NONE;
 }
 
+static AlarmKind select_alarm() {
+    return alert_snooze_active() ? ALARM_NONE : glucose_alarm_due();
+}
+
+// True while a glucose alarm or a sound test can be silenced by the button.
 bool engine_alert_sounding() {
-    return alert_is_sounding();
+    return select_alarm() != ALARM_NONE || buzzer_test_active();
 }
 
-// Handle buzzer alerts
-static void check_alerts() {
-    if (!alert_is_sounding()) return;
-
-    // Beep periodically using shared buzzer module
-    if (millis() - last_beep_ms >= BEEP_INTERVAL_MS) {
-        last_beep_ms = millis();
-        buzzer_beep(1, 2000, 200);
+// Urgent alarms flash the display bright in time with each pulse, even in
+// night mode. Runs every loop so the flash edges track the buzzer.
+static void update_alarm_flash() {
+    const bool on = buzzer_active_alarm() == ALARM_URGENT && buzzer_alarm_output_on();
+    const uint8_t normal = effective_brightness();
+    if (on) display_set_brightness(normal < ALARM_FLASH_BRIGHTNESS ? ALARM_FLASH_BRIGHTNESS : normal);
+    if (on != alarm_flash_on) {
+        alarm_flash_on = on;
+        if (!on) display_set_brightness(normal);
+        display_show();
     }
 }
 
-static bool urgent_glucose_is_active() {
-    AppConfig& cfg = config_get();
-    if (!cfg.glucose_enabled) return false;
-    const GlucoseReading& reading = http_get_reading();
-    if (!reading.valid) return false;
+// Choose the glucose alarm and show the pitch of a running sweep test.
+static void check_alerts() {
+    const AppConfig& cfg = config_get();
+    const AlarmStyle style = cfg.alarm_style >= 0 && cfg.alarm_style < ALARM_STYLE_COUNT
+        ? (AlarmStyle)cfg.alarm_style : ALARM_STYLE_STEADY;
+    const uint16_t hz = cfg.alarm_hz >= 200 && cfg.alarm_hz <= 8000 ? cfg.alarm_hz : ALARM_DEFAULT_HZ;
+    buzzer_set_alarm(select_alarm(), hz, style);
+
+    const uint16_t sweep_hz = buzzer_sweep_hz();
+    if (sweep_hz != 0 && sweep_hz != shown_sweep_hz) {
+        char text[16];
+        snprintf(text, sizeof(text), "%u Hz", (unsigned)sweep_hz);
+        notify_push(text, 2, false);
+    }
+    shown_sweep_hz = sweep_hz;
+}
+
+static bool urgent_glucose_reading_fresh(const AppConfig& cfg, const GlucoseReading& reading) {
+    if (!cfg.glucose_enabled || !reading.valid) return false;
 
     if (cfg.data_source != 2) {
         unsigned long stale_ms = (unsigned long)cfg.stale_timeout_min * 60UL * 1000UL;
@@ -282,18 +323,45 @@ static bool urgent_glucose_is_active() {
         }
     }
 
-    return reading.glucose < cfg.thresh_urgent_low ||
-           reading.glucose > cfg.thresh_urgent_high;
+    return true;
+}
+
+static bool urgent_low_is_active() {
+    AppConfig& cfg = config_get();
+    const GlucoseReading& reading = http_get_reading();
+    return urgent_glucose_reading_fresh(cfg, reading) &&
+           reading.glucose < cfg.thresh_urgent_low;
+}
+
+static bool urgent_glucose_is_active() {
+    AppConfig& cfg = config_get();
+    const GlucoseReading& reading = http_get_reading();
+    return urgent_glucose_reading_fresh(cfg, reading) &&
+           (reading.glucose < cfg.thresh_urgent_low ||
+            reading.glucose > cfg.thresh_urgent_high);
 }
 
 bool engine_urgent_glucose_active() {
     return urgent_glucose_is_active();
 }
 
-// Snooze alerts (called from button handler)
+bool engine_urgent_low_active() {
+    return urgent_low_is_active();
+}
+
+// Snooze alerts (called from button handler). Also stops a sound test; when
+// only a test was playing, stopping it must not snooze real alarms.
 void engine_snooze_alerts() {
+    const bool testing = buzzer_test_active();
+    if (testing) buzzer_test_stop();
+    if (testing && glucose_alarm_due() == ALARM_NONE) {
+        Serial.println("[ENGINE] Sound test stopped");
+        return;
+    }
     AppConfig& cfg = config_get();
-    alert_snooze_until_ms = millis() + (cfg.alert_snooze_min * 60000UL);
+    alert_snoozed = true;
+    alert_snooze_start_ms = millis();
+    buzzer_set_alarm(ALARM_NONE);
     Serial.printf("[ENGINE] Alerts snoozed for %d minutes\n", cfg.alert_snooze_min);
 }
 
@@ -433,13 +501,15 @@ static DisplayState evaluate_state() {
 
     // Check for server-pushed force_mode
     const GlucoseReading& reading = http_get_reading();
-    if (reading.valid && reading.force_mode >= 0) {
+    if (reading.valid && reading.force_mode >= 0 &&
+        reading.force_mode <= STATE_AMBIENT_CREATURE_DISPLAY) {
         return (DisplayState)reading.force_mode;
     }
 
     // Check for server message
     if (reading.valid && strlen(reading.message) > 0) {
         strncpy(message_buf, reading.message, sizeof(message_buf) - 1);
+        message_buf[sizeof(message_buf) - 1] = '\0';
         return STATE_MESSAGE_DISPLAY;
     }
 
@@ -495,7 +565,6 @@ static void render_state(DisplayState state) {
                 color = themed_glucose_color(reading.glucose, cfg);
             }
 
-            display_set_brightness(effective_brightness());
             // Keep the last value visible even if it ages during a delta flash.
             if (is_stale) delta_flash_active = false;
 
@@ -534,8 +603,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_TIME_DISPLAY: {
-            display_set_brightness(effective_brightness());
-
             if (!time_is_available()) {
                 display_clear();
                 display_draw_text("--:--", 4, 0, display_color(100, 100, 100));
@@ -574,7 +641,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_WEATHER_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
             draw_weather_content(static_cast<uint32_t>(millis()));
             display_show();
@@ -582,14 +648,12 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_AMBIENT_CREATURE_DISPLAY: {
-            display_set_brightness(effective_brightness());
             ambient_fish_render();
             display_show();
             break;
         }
 
         case STATE_TIMER_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             TimerState ts = timer_get_state();
@@ -625,7 +689,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_STOPWATCH_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             int elapsed = stopwatch_get_elapsed_sec();
@@ -648,7 +711,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_SYSMON_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             if (sysmon_has_data()) {
@@ -687,7 +749,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_COUNTDOWN_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             long secs = countdown_get_remaining_sec();
@@ -718,7 +779,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_TREND_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             const GlucoseReading& reading = http_get_reading();
@@ -740,7 +800,6 @@ static void render_state(DisplayState state) {
         }
 
         case STATE_NOTIFY_DISPLAY: {
-            display_set_brightness(effective_brightness());
             display_clear();
 
             const char* text = notify_get_text();
@@ -800,7 +859,17 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_DATA: {
             display_clear();
-            if ((millis() / 2000) % 2 == 0) {
+            // Keep showing "Loading..." during the fade-out after the first reading
+            // arrives so the display never flashes red "NO" / "DATA" before showing it.
+            static bool no_data_loading = false;
+            if (!http_has_ever_received() && http_get_failure_count() < 2) {
+                no_data_loading = true;
+            } else if (transition_phase != TRANSITION_FADE_OUT) {
+                no_data_loading = false;
+            }
+            if (no_data_loading) {
+                display_scroll_text("Loading...", 0, display_color(60, 220, 140), 70);
+            } else if ((millis() / 2000) % 2 == 0) {
                 display_draw_text("NO", 10, 0, display_color(255, 0, 0));
             } else {
                 display_draw_text("DATA", 4, 0, display_color(255, 0, 0));
@@ -843,6 +912,9 @@ static void render_state(DisplayState state) {
                         break;
                     case WIFI_TRIAL_FAILED_TIMEOUT:
                         snprintf(trial_line, sizeof(trial_line), "Connection timed out");
+                        break;
+                    case WIFI_TRIAL_FAILED_SAVE:
+                        snprintf(trial_line, sizeof(trial_line), "Connected but save failed");
                         break;
                     default:
                         trial_line[0] = '\0';
@@ -902,13 +974,17 @@ static void render_state(DisplayState state) {
 }
 
 void engine_loop() {
+    update_alarm_flash();
+
     // Throttle rendering
     if (millis() - last_render_ms < RENDER_INTERVAL_MS) return;
     last_render_ms = millis();
 
     // Periodically rebuild toggle order (catches sysmon data appearing/disappearing)
+    // or apply a deferred rebuild requested from another task (e.g. web save).
     static unsigned long last_rebuild_ms = 0;
-    if (millis() - last_rebuild_ms > 5000) {
+    if (toggle_rebuild_pending || millis() - last_rebuild_ms > 5000) {
+        toggle_rebuild_pending = false;
         last_rebuild_ms = millis();
         engine_rebuild_toggle_order();
     }
@@ -1004,8 +1080,10 @@ void engine_loop() {
     }
 
     render_state(current_state);
+    alarm_flash_on = false;  // render_state restored normal brightness
+    update_alarm_flash();
 
-    // Check buzzer alerts (non-blocking)
+    // Choose the buzzer alarm (non-blocking)
     check_alerts();
 }
 
@@ -1053,7 +1131,7 @@ void engine_clear_force() {
 }
 
 void engine_set_message(const char* msg) {
-    strncpy(message_buf, msg, sizeof(message_buf) - 1);
+    strncpy(message_buf, msg ? msg : "", sizeof(message_buf) - 1);
     message_buf[sizeof(message_buf) - 1] = '\0';
 }
 

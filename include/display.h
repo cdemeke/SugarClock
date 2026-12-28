@@ -16,6 +16,23 @@ void display_end_frame();
 // Push buffer to LEDs (deferred inside a composed frame)
 void display_show();
 
+// Serialize SPI flash/NVS writes against FastLED's I2S DMA frame transfer.
+// ESP32 flash writes stall both cores and block non-IRAM interrupts while I2S
+// DMA keeps clocking its circular buffer, corrupting LED colors mid-frame.
+#ifdef ARDUINO_ARCH_ESP32
+void display_flash_lock();
+void display_flash_unlock();
+#else
+inline void display_flash_lock() {}
+inline void display_flash_unlock() {}
+#endif
+struct DisplayFlashGuard {
+    DisplayFlashGuard() { display_flash_lock(); }
+    ~DisplayFlashGuard() { display_flash_unlock(); }
+    DisplayFlashGuard(const DisplayFlashGuard&) = delete;
+    DisplayFlashGuard& operator=(const DisplayFlashGuard&) = delete;
+};
+
 // Last fully rendered frame, in logical left-to-right RGB order (not LED wiring order).
 // Full color for browser readability; hardware brightness remains device-only.
 struct DisplayFrame {
@@ -69,12 +86,6 @@ void display_draw_bar(int value, int max_val, uint16_t color);
 
 // Draw a single pixel at (x, y) with a 16-bit color
 void display_draw_pixel(int x, int y, uint16_t color);
-
-// Flash the entire matrix with a solid color (non-blocking, caller manages timing)
-void display_flash(uint8_t r, uint8_t g, uint8_t b);
-
-// Fill entire matrix with a single color (for testing)
-void display_fill(uint8_t r, uint8_t g, uint8_t b);
 
 // Width in pixels that `text` occupies in the default 5x7 font (6px per glyph)
 int display_text_width(const char* text);

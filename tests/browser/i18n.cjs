@@ -13,6 +13,7 @@ function serve(directory) {
     const server = http.createServer((req, res) => {
       let relative = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\//, '') || 'index.html';
       let file = path.join(directory, relative);
+      if (file.startsWith(root) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
       if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {res.writeHead(404);res.end();return;}
       const type = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.png':'image/png'}[path.extname(file)] || 'application/octet-stream';
       res.writeHead(200, {'Content-Type':type});fs.createReadStream(file).pipe(res);
@@ -81,7 +82,8 @@ test('all 20 languages render marketing and admin without overflow or script err
 });
 test('regional browser language, persistence, FAQ navigation and English override',async()=>{
  const {page,context,errors}=await pageFor('es-MX');await page.goto(siteURL);await ready(page,'es');
- assert.equal(await page.locator('[data-language-trigger]').getAttribute('aria-label'),'Idioma: Español');
+ assert.equal(await page.locator('[data-language-trigger]').evaluate(el=>el.querySelector('.language-sr').textContent+el.querySelector('.language-trigger-name').textContent),'Idioma: Español');
+ assert.equal(await page.locator('[data-language-trigger]').getAttribute('title'),'Idioma: Español');
  await page.locator('[data-language-trigger]').press('ArrowDown');
  assert.equal(await page.evaluate(()=>document.activeElement.dataset.languageOption),'auto');
  await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>'languageTrigger' in document.activeElement.dataset),true);
@@ -121,6 +123,21 @@ test('unsupported locale, unavailable storage, failed catalog, rapid selection a
  const {page,context,errors}=await pageFor('zz-ZZ');
  await context.addInitScript(()=>{Storage.prototype.getItem=()=>{throw Error('blocked')};Storage.prototype.setItem=()=>{throw Error('blocked')};Storage.prototype.removeItem=()=>{throw Error('blocked')};});
  await page.goto(siteURL);await ready(page,'en');
+ assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
+ let releaseSlowCatalog;
+ const slowCatalogBlocked=new Promise(r=>{releaseSlowCatalog=r;});
+ await page.route('**/locales/fr.json',async route=>{await slowCatalogBlocked;await route.continue();});
+ await page.evaluate(()=>{window.__slowLang=I18n.setLanguage('fr');});
+ await page.waitForFunction(()=>document.querySelector('[data-language-trigger]')?.getAttribute('aria-busy')==='true');
+ await page.evaluate(()=>I18n.setLanguage('en'));
+ assert.equal(await page.locator('[data-language-trigger]').getAttribute('aria-busy'),'false');
+ assert.equal(await page.locator('.language-picker').evaluate(el=>el.classList.contains('is-loading')),false);
+ assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
+ releaseSlowCatalog();
+ await page.evaluate(()=>window.__slowLang);
+ assert.equal(await page.locator('[data-language-trigger]').getAttribute('aria-busy'),'false');
+ assert.equal(await page.locator('html').getAttribute('lang'),'en');
+ await page.unroute('**/locales/fr.json');
  await choose(page,'es');
  await page.route('**/locales/de.json',route=>route.fulfill({status:503,body:'Unavailable'}));
  await pick(page,'de');await page.waitForFunction(()=>document.querySelector('[data-language-status]').textContent.length>0);
@@ -338,4 +355,27 @@ test('help hint: opening help early retires it, and short phone drawers keep eve
  await page.locator('.help-toggle').click();
  assert.ok(await page.locator('dialog.help-dialog').evaluate(el=>el.open));
  assert.deepEqual(errors,[]);await context.close();
+});
+test('localized landing pages restore English text when switched during pending or failed catalog load',async()=>{
+ for(const mode of ['pending','failed']){
+  const {page,context,errors}=await pageFor('en-US');
+  let releaseCatalog;
+  const catalogBlocked=new Promise(r=>{releaseCatalog=r;});
+  await page.route('**/locales/ar.json',async route=>{
+   if(mode==='pending'){await catalogBlocked;await route.fulfill({status:503,body:'Unavailable'});}
+   else await route.fulfill({status:503,body:'Unavailable'});
+  });
+  await page.goto(siteURL+'/ar/');
+  await page.waitForSelector('[data-language-trigger]');
+  if(mode==='failed') await page.waitForFunction(()=>document.querySelector('[data-language-status]')?.textContent.length>0);
+  assert.equal(await page.locator('html').getAttribute('lang'),'ar');
+  assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
+  await choose(page,'en');
+  assert.equal(await page.locator('html').getAttribute('lang'),'en');
+  assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
+  assert.equal(await page.locator('h1').innerText(),'SMALL CLOCK.\nBIG NUMBERS.');
+  assert.equal(await page.locator('.site-nav').getAttribute('aria-label'),'Main navigation');
+  if(mode==='pending') releaseCatalog();
+  assert.deepEqual(errors,[]);await context.close();
+ }
 });

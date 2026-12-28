@@ -7,27 +7,76 @@ struct ClockTimeZone:Identifiable {
     let posix:String
     let observesDaylightSaving:Bool
     var id:String {posix}
-    static let choices:[ClockTimeZone]=[
-        .init(name:"Eastern · New York",posix:"EST5EDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Central · Chicago",posix:"CST6CDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Mountain · Denver",posix:"MST7MDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Pacific · Los Angeles",posix:"PST8PDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Alaska · Anchorage",posix:"AKST9AKDT,M3.2.0,M11.1.0",observesDaylightSaving:true),
-        .init(name:"Hawaii · Honolulu",posix:"HST10",observesDaylightSaving:false),
-        .init(name:"Arizona · Phoenix",posix:"MST7",observesDaylightSaving:false),
-        .init(name:"Greenwich Mean Time · GMT",posix:"GMT0",observesDaylightSaving:false),
-        .init(name:"Coordinated Universal Time · UTC",posix:"UTC0",observesDaylightSaving:false),
-        .init(name:"United Kingdom · London",posix:"GMT0BST,M3.5.0/1,M10.5.0",observesDaylightSaving:true),
-        .init(name:"Central Europe · Paris",posix:"CET-1CEST,M3.5.0,M10.5.0/3",observesDaylightSaving:true),
-        .init(name:"East Africa · Addis Ababa",posix:"EAT-3",observesDaylightSaving:false),
-        .init(name:"India · Kolkata",posix:"IST-5:30",observesDaylightSaving:false),
-        .init(name:"China · Shanghai",posix:"CST-8",observesDaylightSaving:false),
-        .init(name:"Japan · Tokyo",posix:"JST-9",observesDaylightSaving:false)
-    ]
+    static let choices:[ClockTimeZone]=CompanionSpec.timeZones.map {
+        .init(name:$0.name,posix:$0.posix,observesDaylightSaving:$0.observesDaylightSaving)
+    }
     static func matching(_ value:String)->ClockTimeZone? {
-        // Explicit 02:00 transition times and a positive offset sign are equivalent.
-        let normalized=value.replacingOccurrences(of:"/0?2(?::00)?(?=,|$)",with:"",options:.regularExpression).replacingOccurrences(of:"+",with:"")
+        if let exact=choices.first(where:{$0.posix==value}) {return exact}
+        // Explicit 02:00 transition times and an optional positive offset sign
+        // outside quoted <...> abbreviations (e.g. EST+5 -> EST5) are equivalent.
+        let normalized=value
+            .replacingOccurrences(of:"/0?2(?::00)?(?=,|$)",with:"",options:.regularExpression)
+            .replacingOccurrences(of:"(?<![<0-9])\\+(?=[0-9])",with:"",options:.regularExpression)
         return choices.first {$0.posix==normalized}
+    }
+    /// Best-match POSIX rule for the iPhone's current IANA time zone.
+    /// Returns an exact IANA rule when known, synthesizes a fixed-offset POSIX
+    /// rule for non-DST zones (so no location is silently mapped to UTC or given
+    /// bogus DST rules), and returns `nil` for unknown DST-observing zones so
+    /// callers can preserve the clock's existing setting instead of guessing.
+    static func forPhoneTimeZone(_ timeZone:TimeZone = .current)->ClockTimeZone? {
+        if let posix=CompanionSpec.ianaToPosix[timeZone.identifier],let match=choices.first(where:{$0.posix==posix}) {
+            return match
+        }
+        // Determine standard (non-DST) UTC offset reliably across both hemispheres.
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:0)!
+        let year=calendar.component(.year,from:Date())
+        let jan=calendar.date(from:DateComponents(year:year,month:1,day:1)) ?? Date()
+        let jul=calendar.date(from:DateComponents(year:year,month:7,day:1)) ?? Date()
+        let standardOffset=min(timeZone.secondsFromGMT(for:jan),timeZone.secondsFromGMT(for:jul))
+        let hasDST=timeZone.nextDaylightSavingTimeTransition != nil
+        if !hasDST {
+            // Prefer a named non-DST choice when the offset matches exactly.
+            if let posix=CompanionSpec.fixedOffsetToPosix[standardOffset],let match=choices.first(where:{$0.posix==posix}) {
+                return match
+            }
+            return fixedOffsetRule(secondsFromGMT:standardOffset,identifier:timeZone.identifier)
+        }
+        // Only apply regional DST rules when the IANA region matches; never guess
+        // US/EU daylight saving transitions for unrelated countries.
+        if timeZone.identifier.hasPrefix("Europe/") {
+            switch standardOffset {
+            case 0:    return choices.first {$0.posix=="GMT0BST,M3.5.0/1,M10.5.0"}
+            case 3600: return choices.first {$0.posix=="CET-1CEST,M3.5.0,M10.5.0/3"}
+            case 7200: return choices.first {$0.posix=="EET-2EEST,M3.5.0/3,M10.5.0/4"}
+            default:   return nil
+            }
+        }
+        return nil
+    }
+    /// Synthesizes a POSIX TZ string for a fixed-offset (non-DST) zone.
+    /// POSIX offsets invert the ISO sign: UTC+4 is `<+04>-4`, UTC-5 is `<-05>5`.
+    private static func fixedOffsetRule(secondsFromGMT:Int,identifier:String)->ClockTimeZone? {
+        guard secondsFromGMT % 60 == 0 else {return nil}
+        let totalMinutes=secondsFromGMT / 60
+        let absMinutes=abs(totalMinutes)
+        let hours=absMinutes / 60
+        let minutes=absMinutes % 60
+        guard hours <= 14 else {return nil}
+        let isoSign=totalMinutes >= 0 ? "+":"-"
+        let posixSign=totalMinutes > 0 ? "-":""
+        let label=minutes == 0
+            ? String(format:"<%@%02d>",isoSign,hours)
+            : String(format:"<%@%02d%02d>",isoSign,hours,minutes)
+        let offset=minutes == 0 ? "\(posixSign)\(hours)" : String(format:"%@%d:%02d",posixSign,hours,minutes)
+        let posix=label + offset
+        guard posix.utf8.count <= 63 else {return nil}
+        let city=identifier.split(separator:"/").last.map {String($0).replacingOccurrences(of:"_",with:" ")} ?? "Local"
+        let displayOffset=minutes == 0
+            ? String(format:"UTC%@%d",isoSign,hours)
+            : String(format:"UTC%@%d:%02d",isoSign,hours,minutes)
+        return ClockTimeZone(name:"\(displayOffset) · \(city)",posix:posix,observesDaylightSaving:false)
     }
 }
 
@@ -68,7 +117,7 @@ struct SettingsCategory:Identifiable {
         return fields.filter {$0["key"] as? String != "ambient_creature"}
     }
     var enableKey:String? {
-        ["glucose":"glucose_enabled","time":"time_display_enabled","companions":"ambient_enabled","weather":"weather_enabled","pomodoro":"timer_enabled","stopwatch":"stopwatch_enabled","countdown":"countdown_enabled","system":"sysmon_enabled"][id]
+        ["glucose":"glucose_enabled","time":"time_display_enabled","companions":"ambient_enabled","weather":"weather_enabled","pomodoro":"timer_enabled","stopwatch":"stopwatch_enabled","countdown":"countdown_enabled"][id]
     }
     func supported(by fields:[[String:Any]])->Bool {
         let keys=Set(fields.compactMap {$0["key"] as? String})
@@ -81,10 +130,10 @@ struct SettingsCategory:Identifiable {
     }
     static let all:[SettingsCategory]=[
         .init(id:"glucose",title:"Blood Sugar",subtitle:"Source, credentials and glucose ranges",symbol:"drop",sections:[
-            ("Blood sugar readings",["glucose_enabled","data_source","dexcom_username","dexcom_password","dexcom_us","server_url","auth_token","poll_interval","stale_timeout_min"]),
+            ("Blood sugar readings",["glucose_enabled","data_source","dexcom_username","dexcom_password","dexcom_us","libre_email","libre_password","server_url","auth_token","poll_interval","stale_timeout_min"]),
             ("Reading display",["show_delta"]),
             ("Units and ranges",["use_mmol","thresh_urgent_low","thresh_low","thresh_high","thresh_urgent_high"]),
-            ("Glucose alerts",["alert_enabled","alert_low","alert_high","alert_snooze_min"])]),
+            ("Glucose alerts",["alert_enabled","alert_mode","alert_low","alert_high","alert_snooze_min","alarm_style","alarm_hz"])]),
         .init(id:"display",title:"Display",subtitle:"Choose how screens cycle",symbol:"sun.max",sections:[
             ("Screen rotation",["auto_cycle_enabled","auto_cycle_sec"])]),
         .init(id:"time",title:"Time",subtitle:"Time zone and clock format",symbol:"moon.stars",sections:[
@@ -98,8 +147,6 @@ struct SettingsCategory:Identifiable {
         .init(id:"stopwatch",title:"Stopwatch",subtitle:"Use the clock’s buttons to control the stopwatch.",symbol:"stopwatch",sections:[
             ("Stopwatch",["stopwatch_enabled"])]),
         .init(id:"countdown",title:"Countdown",subtitle:"Count down to an event.",symbol:"calendar.badge.clock",sections:[
-            ("Countdown",["countdown_enabled","countdown_name","countdown_target"])]),
-        .init(id:"system",title:"System Monitor",subtitle:"Requires an integration that sends system data to your clock.",symbol:"desktopcomputer",sections:[
-            ("System monitor",["sysmon_enabled","sysmon_label","sysmon_display_mode","sysmon_warn_pct","sysmon_crit_pct"])])
+            ("Countdown",["countdown_enabled","countdown_name","countdown_target"])])
     ]
 }

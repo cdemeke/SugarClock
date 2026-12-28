@@ -148,10 +148,6 @@ bool ota_is_busy() {
 }
 
 static OtaSafetyInputs collect_safety_inputs() {
-    AppConfig& cfg = config_get();
-    const GlucoseReading& reading = http_get_reading();
-    bool urgent_glucose = reading.valid &&
-        (reading.glucose < cfg.thresh_urgent_low || reading.glucose > cfg.thresh_urgent_high);
     TimerState timer_state = timer_get_state();
 
     OtaSafetyInputs inputs = {};
@@ -160,17 +156,13 @@ static OtaSafetyInputs collect_safety_inputs() {
     inputs.setup_or_ap_active = wifi_is_ap_mode() || improv_is_active();
     inputs.buzzer_active = buzzer_is_active();
     inputs.urgent_notification = notify_is_urgent();
-    inputs.urgent_glucose = urgent_glucose;
+    inputs.urgent_glucose = engine_urgent_glucose_active();
     inputs.timer_running = timer_state == TIMER_RUNNING || timer_state == TIMER_BREAK ||
                            timer_state == TIMER_LONG_BREAK;
     inputs.stopwatch_running = stopwatch_get_state() == SW_RUNNING;
     inputs.battery_percent = sensors_get_battery_percent();
     inputs.free_heap = ESP.getFreeHeap();
     return inputs;
-}
-
-bool ota_automatic_install_is_safe() {
-    return ota_safety_failure(collect_safety_inputs()) == nullptr;
 }
 
 static String resolve_redirect(const String& current, const String& location) {
@@ -327,9 +319,15 @@ static bool install_firmware(const OtaManifest& manifest, char* error, size_t er
     }
 
     // Redirects/TLS may consume the authorization lease or cross a local window.
-    // Recheck just before touching flash, and retry with a new authorization later.
-    const char* safety = ota_safety_failure(collect_safety_inputs());
-    if (!fleet_update_authorization_current() || safety) {
+    // Recheck just before touching flash, using the post-TLS heap floor since
+    // this firmware TLS session and transfer buffer are already allocated.
+    const OtaSafetyInputs inputs = collect_safety_inputs();
+    const char* safety = ota_active_transfer_safety_failure(inputs);
+    const bool auth_current = fleet_update_authorization_current();
+    if (!auth_current || safety) {
+        Serial.printf("[OTA] Deferred before flash: auth=%d safety=%s free=%u\n",
+                      int(auth_current), safety ? safety : "ok",
+                      static_cast<unsigned>(inputs.free_heap));
         copy_text(error, error_size, "authorization_or_safety_changed");
         http.end();
         return false;

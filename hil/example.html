@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SugarClock reliability report</title>
+<style>body{max-width:880px;margin:auto;padding:24px;font:16px system-ui;color:#143346;background:#f5f8fa}
+header{background:#12354b;color:white;padding:22px;border-radius:14px}h1{margin:6px 0}
+table{width:100%;background:white;border-collapse:collapse}th,td{padding:9px;text-align:left;border-bottom:1px solid #dbe5ec;overflow-wrap:anywhere}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-top:20px}
+section div{background:white;border-radius:10px;padding:16px;color:#346176}
+strong{display:block;font-size:26px;color:#08695f}td{font-variant-numeric:tabular-nums}
+th{color:#08695f}h2{margin:28px 0 10px}a{color:#006a83}</style>
+<header>SUGARCLOCK / provider-outage<h1>Reliability report</h1>
+20260101T000000Z-12345678 · passed · 0.3.10 (simulation)</header>
+<section><div>Samples<strong>38</strong></div><div>Observed resets<strong>0</strong></div><div>Fresh data (s)<strong>15</strong></div><div>Fresh frame (s)<strong>15</strong></div></section>
+<h2>Assertions</h2><table><tr><th>Check</th><th>Result</th></tr><tr><td>Healthy</td><td>Pass</td></tr><tr><td>Outage</td><td>Pass</td></tr><tr><td>Recovered</td><td>Pass</td></tr><tr><td>Configuration restored</td><td>Pass</td></tr><tr><td>No observed reset</td><td>Pass</td></tr></table>
+<h2>Run</h2><table><tr><th>Metric</th><th>Value</th></tr><tr><td>scenario</td><td>provider-outage</td></tr><tr><td>start</td><td>2026-01-01T00:00:00+00:00</td></tr><tr><td>device</td><td>Synthetic TC001</td></tr><tr><td>firmware</td><td>0.3.10 (simulation)</td></tr><tr><td>poll s</td><td>15</td></tr><tr><td>fault</td><td>503</td></tr><tr><td>failure target</td><td>10</td></tr><tr><td>provider restored</td><td>2026-01-01T00:02:30+00:00</td></tr><tr><td>fresh recovery s</td><td>15</td></tr><tr><td>display recovery s</td><td>15</td></tr><tr><td>end</td><td>2026-01-01T00:02:45+00:00</td></tr><tr><td>restoration</td><td>verified</td></tr></table>
+<h2>Memory in bytes</h2><table><tr><th>Metric</th><th>First</th><th>Minimum</th><th>Last</th><th>Change</th></tr><tr><td>free_heap</td><td>60000</td><td>59835</td><td>59835</td><td>-165</td></tr><tr><td>largest_block</td><td>23000</td><td>23000</td><td>23000</td><td>0</td></tr></table>
+<h2>Events</h2><p>3 screen transitions recorded in JSON.</p><table><tr><th>UTC</th><th>Event</th><th>State</th><th>Duration (s)</th></tr><tr><td>2026-01-01T00:00:15+00:00</td><td>provider</td><td></td><td></td></tr><tr><td>2026-01-01T00:01:15+00:00</td><td>stale</td><td></td><td></td></tr><tr><td>2026-01-01T00:01:15+00:00</td><td>display</td><td></td><td></td></tr><tr><td>2026-01-01T00:02:45+00:00</td><td>provider_recovered</td><td></td><td>150</td></tr><tr><td>2026-01-01T00:02:45+00:00</td><td>stale_recovered</td><td></td><td>90</td></tr><tr><td>2026-01-01T00:02:45+00:00</td><td>display_recovered</td><td></td><td>90</td></tr></table>
+<h2>Display evidence</h2>No frames attached
+<h2>Latest observation</h2><table><tr><th>Metric</th><th>Value</th></tr><tr><td>at</td><td>2026-01-01T00:02:45+00:00</td></tr><tr><td>boot</td><td>abcdef12</td></tr><tr><td>lan</td><td>ok</td></tr><tr><td>fleet</td><td>online</td></tr><tr><td>uptime s</td><td>1165</td></tr><tr><td>valid</td><td>True</td></tr><tr><td>age s</td><td>1</td></tr><tr><td>failures</td><td>0</td></tr><tr><td>stale</td><td>False</td></tr><tr><td>http</td><td>200</td></tr><tr><td>wifi</td><td>True</td></tr><tr><td>ota</td><td>idle</td></tr><tr><td>screen</td><td>GLUCOSE</td></tr><tr><td>free heap</td><td>59835</td></tr><tr><td>largest block</td><td>23000</td></tr><tr><td>synthetic match</td><td>False</td></tr><tr><td>phase</td><td>restored</td></tr></table></html>

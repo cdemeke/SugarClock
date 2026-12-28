@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Mirrors iOS NSAllowsLocalNetworking: SugarClock clocks serve their admin API over local LAN HTTP. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

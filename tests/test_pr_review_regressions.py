@@ -16,13 +16,15 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_actual_settings_application_for_all_persistence_outcomes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/settings_apply.cpp').read_text()
+            time_source=(ROOT/'src/time_engine.cpp').read_text()
+            (pathlib.Path(tmp)/'time_timezone.inc').write_text(time_source[time_source.index('void time_apply_timezone()'):time_source.index('void time_init()')])
             (pathlib.Path(tmp)/'settings_apply.inc').write_text(source[source.index('bool settings_apply('):])
             self.compile_run(tmp,'test_settings_apply',['src/config_patch.cpp','src/libre_patient.cpp'])
 
     def test_actual_wifi_scan_and_ble_failure_responses(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/wifi_manager.cpp').read_text()
-            start=source[source.index('bool wifi_scan_start()'):source.index('// Fold the raw scan')]
+            start=source[source.index('bool wifi_scan_start()'):source.index('// ---------------------------------------------------------------------------\n// Main loop')]
             poll=source[source.index('    // Async scan bookkeeping'):source.index('    // Deferred AP teardown')]
             (pathlib.Path(tmp)/'wifi_scan.inc').write_text(start+'\nvoid poll_scan() {\n'+poll+'}\n'+source[source.index('bool wifi_scan_failed()'):source.index('bool wifi_scan_in_progress()')])
             ble=(ROOT/'src/ble_manager.cpp').read_text()
@@ -63,3 +65,11 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertLess(loop.index('if (weather_paused) return;'),loop.index('force_requested.exchange(false)'))
         self.assertNotIn('weather_do_fetch(',loop)
         self.assertLess(loop.index('ble_acquire_network()'),loop.index('xTaskCreate(weather_worker'))
+
+    def test_ota_install_uses_post_tls_heap_floor_after_opening_download_stream(self):
+        source = (ROOT / 'src/ota_manager.cpp').read_text()
+        install = source[source.index('static bool install_firmware('):source.index('static void record_failure(')]
+        run = source[source.index('static void run_ota_update('):source.index('static void ota_worker(')]
+        self.assertIn('ota_active_transfer_safety_failure(', install)
+        self.assertNotIn('ota_safety_failure(', install)
+        self.assertGreaterEqual(run.count('ota_safety_failure('), 2)

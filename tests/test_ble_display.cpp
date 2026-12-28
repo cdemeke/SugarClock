@@ -7,7 +7,8 @@ unsigned long millis() {return now;}
 FakeLEDs FastLED;
 static bool enabled=true,suspended=false,secure=false,admission=true;
 static bool updating=false,buzzing=false,urgent=false;
-static uint32_t passkeyUntil=0,passkey=123456;
+static uint32_t passkeyUntil=0,passkey=123456,identifyUntil=0;
+static char identity[20]="DC20F8319D48";
 struct Reading {bool valid=true;int glucose=100;} reading;
 struct Config {bool glucose_enabled=true;int thresh_urgent_low=55,thresh_urgent_high=300;} cfg;
 bool windowOpen() {return admission;}
@@ -15,7 +16,7 @@ bool ota_is_busy() {return updating;}
 bool buzzer_is_active() {return buzzing;}
 bool notify_is_urgent() {return urgent;}
 static bool stale=false;
-bool engine_urgent_glucose_active() {return cfg.glucose_enabled && reading.valid && !stale && (reading.glucose<cfg.thresh_urgent_low || reading.glucose>cfg.thresh_urgent_high);}
+bool engine_urgent_low_active() {return cfg.glucose_enabled && reading.valid && !stale && reading.glucose<cfg.thresh_urgent_low;}
 // The test runner supplies the actual renderer body from ble_manager.cpp.
 #include "ble_render.inc"
 static void frame(char expected) {
@@ -35,11 +36,34 @@ int main() {
  updating=true;frame('G');updating=false;
  buzzing=true;frame('G');buzzing=false;
  urgent=true;frame('G');urgent=false;
- reading.glucose=40;frame('G');stale=true;frame('P');stale=false;reading.glucose=350;frame('G');reading.glucose=100;
+ reading.glucose=40;frame('G');stale=true;frame('P');stale=false;reading.glucose=350;frame('P');reading.glucose=100;
  enabled=false;frame('G');enabled=true;
  passkeyUntil=now+30000;
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
  assert(FastLED.last[3].r==0); // Code pixels replace all normal/admission text.
  int lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
+ // Urgent high still shows the passkey; urgent low still preempts it.
+ reading.glucose=350;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[3].r==0);
+ lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
+ reading.glucose=40;frame('G');reading.glucose=100;
  now=passkeyUntil;frame('P'); // Expired passkey is never left visible.
+ // Periodically shows the 6-char device suffix during open pairing.
+ now=5000;
+ display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
+ assert(FastLED.last[3].r==0);
+ lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
+ // Identify shows HI! even during open pairing admission, while yielding to passkeys and urgent glucose.
+ passkeyUntil=0;admission=true;now=100;identifyUntil=now+3000;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r=='H');
+ passkeyUntil=now+30000;
+ display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r!='H');
+ passkeyUntil=0;admission=false;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r=='H');
+ reading.glucose=40;frame('G');reading.glucose=100;
+ now=identifyUntil;frame('G');
 }

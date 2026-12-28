@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { renderCompanionFrame } from "../docs/demo/companion-renderer.js";
+import { renderCompanionFrame } from "../tools/clock-simulator/companion-renderer.js";
 
 const productionSource = readFileSync(
   new URL("../data/www/companions.js", import.meta.url),
@@ -23,7 +23,7 @@ const kinds = [
 test("demo companion source is identical to production dashboard", () => {
   assert.equal(
     readFileSync(
-      new URL("../docs/demo/companions.js", import.meta.url),
+      new URL("../tools/clock-simulator/companions.js", import.meta.url),
       "utf8",
     ),
     productionSource,

@@ -70,6 +70,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     @Published private(set) var lastStatusRefresh:Date?
     @Published private var refreshingSettings=false
     private var settingsDurable=false
+    private var settingsDurabilityReported=true
     private var pendingSave:PendingSave?
     @Published private(set) var settingsDraft=SettingsDraft()
     @Published private(set) var settingsUpdatePhase:SettingsUpdatePhase = .idle
@@ -90,6 +91,26 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
 
     var hasLoadedSettings:Bool {!settings.isEmpty && !fields.isEmpty}
+    var isWiFiConfigured:Bool {
+        !(settings["wifi_ssid"] as? String ?? "").isEmpty ||
+        status["network_saved"] as? Bool == true ||
+        (status["wifi"] as? String)?.uppercased() == "CONNECTED"
+    }
+    var isGlucoseSourceConfigured:Bool {
+        if settings["glucose_enabled"] as? Bool == false {return true}
+        if status["data_received"] as? Bool == true {return true}
+        let source=settings["data_source"] as? Int ?? 0
+        switch source {
+        case 0: return settings["server_url_configured"] as? Bool == true
+        case 1: return settings["dexcom_password_configured"] as? Bool == true && !(settings["dexcom_username"] as? String ?? "").isEmpty
+        case 2: return true
+        case 3: return settings["libre_email_configured"] as? Bool == true && settings["libre_password_configured"] as? Bool == true
+        default: return false
+        }
+    }
+    var needsSetup:Bool {selected != nil && hasLoadedSettings && (!isWiFiConfigured || !isGlucoseSourceConfigured)}
+    var supportsIdentify:Bool {(hello["capabilities"] as? [String] ?? []).contains("identify")}
+    var supportsAlarmTest:Bool {(hello["capabilities"] as? [String] ?? []).contains("alarm.test")}
     var quietReconnect:Bool {reconnecting && hasLoadedSettings}
     var syncingSettings:Bool {!updatingClock && (reconnecting || checkingConnection || refreshingSettings)}
     var connectionStatus:ConnectionStatus {
@@ -112,10 +133,13 @@ private struct EstablishedRoute:@unchecked Sendable {
     /// The clock list's status line: the open clock's session, or whether any
     /// other clock answers on Wi-Fi. Nil before the first check.
     func listStatus(for clock:SavedClock)->(level:ConnectionStatus.Level,text:String)? {
-        if clock.id==selected?.id {return (connectionStatus.level,connectionSummary)}
+        if clock.id==selected?.id {
+            let text=(sessionReady && !updatingClock && !syncingSettings) ? "Connected" : connectionSummary
+            return (connectionStatus.level, text)
+        }
         switch availability[clock.id] {
         case .checking?:return (.connecting,"Searching…")
-        case .onWiFi?:return (.connected,"Available on Wi-Fi")
+        case .onWiFi?:return (.connected,"Connected")
         case .notFound?:return (.idle,"Not connected")
         case nil:return nil
         }
@@ -261,7 +285,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     }
     private func restoreLocalSettings(for clock:SavedClock) {
         settingsUpdateMessage="";draftStorageMessage=""
-        settingsDurable=false
+        settingsDurable=false;settingsDurabilityReported=true
         draftClockID=clock.id;settingsDraft=SettingsDraft();submittedSettingsDraft=nil;localRestoreFailed=false;localPersistenceFailed=false
         do {
             guard let snapshot=try localSettingsStore.load(clockID:clock.id) else {return}
@@ -528,7 +552,7 @@ private struct EstablishedRoute:@unchecked Sendable {
         automaticReconnect=true
         if selected?.peripheral != id {
             finishPendingAsUnconfirmed();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil
-            sessionReady=false;unconfirmedChange=false;settingsDurable=false
+            sessionReady=false;unconfirmedChange=false;settingsDurable=false;settingsDurabilityReported=true
             selected=clocks.first(where:{$0.peripheral==id})
             settings=[:];status=[:];hello=[:];fields=[];schemaIdentity=nil;networks=[];wifiScanMessage=""
             settingsDraft=SettingsDraft();draftClockID=nil;submittedSettingsDraft=nil;localRestoreFailed=false;localPersistenceFailed=false
@@ -683,7 +707,8 @@ private struct EstablishedRoute:@unchecked Sendable {
         let greetedIdentity=SchemaIdentity(greeting)
         let needsStatus=status.isEmpty || greetedIdentity==nil || SchemaIdentity(hello) != greetedIdentity
         if selected?.id != identity {settings=[:];status=[:];fields=[];schemaIdentity=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil}
-        let saved=clocks.first(where:{$0.id==identity}) ?? SavedClock(id:identity,peripheral:id,nickname:greeting["name"] as? String ?? "SugarClock")
+        let clockDeviceName=LocalClockIdentity.normalizedDeviceName(greeting["device_name"] as? String)
+        let saved=clocks.first(where:{$0.id==identity}) ?? SavedClock(id:identity,peripheral:id,nickname:clockDeviceName ?? (greeting["name"] as? String) ?? "SugarClock")
         let host=link.host ?? saved.host
         selected=SavedClock(id:identity,peripheral:id,nickname:saved.nickname,host:host)
         // A saved clock found under a new peripheral ID keeps its workspace.
@@ -704,8 +729,12 @@ private struct EstablishedRoute:@unchecked Sendable {
         // A local rename can replace selected with the older library record
         // while reads await. Commit the identity/peripheral verified by this
         // attempt, retaining the latest user-chosen name without that old ID.
-        let nickname=clocks.first(where:{$0.id==identity})?.nickname
+        let existingNickname=clocks.first(where:{$0.id==identity})?.nickname
             ?? (selected?.id==identity ? selected?.nickname:nil) ?? saved.nickname
+        let reportedName=LocalClockIdentity.normalizedDeviceName(settings["device_name"] as? String) ?? clockDeviceName
+        let hasPendingRename=draftClockID==identity && settingsDraft.changed.contains("device_name")
+        let renamedDuringAdopt=existingNickname != saved.nickname
+        let nickname=(!hasPendingRename && !renamedDuringAdopt ? reportedName:nil) ?? existingNickname
         let confirmed=SavedClock(id:identity,peripheral:id,nickname:nickname,host:host)
         selected=confirmed
         if let index=clocks.firstIndex(where:{$0.id==identity}) {clocks[index]=confirmed}
@@ -714,13 +743,20 @@ private struct EstablishedRoute:@unchecked Sendable {
         remember()
         refreshLocalDraft()
     }
-    /// Keep saved clocks' Wi-Fi addresses current whenever a search sees them.
+    /// Keep saved clocks' Wi-Fi addresses (and default nicknames) current whenever a search sees them.
     func rememberLocalHosts(_ found:[LocalClockCandidate]) {
         var changed=false
         for candidate in found {
-            guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}),clocks[index].host != candidate.host else {continue}
-            clocks[index].host=candidate.host;changed=true
-            if selected?.id==candidate.identity {selected?.host=candidate.host}
+            guard let index=clocks.firstIndex(where:{$0.id==candidate.identity}) else {continue}
+            if clocks[index].host != candidate.host {
+                clocks[index].host=candidate.host;changed=true
+                if selected?.id==candidate.identity {selected?.host=candidate.host}
+            }
+            if let deviceName=candidate.deviceName,
+               clocks[index].nickname==candidate.name || clocks[index].nickname=="SugarClock" {
+                clocks[index].nickname=deviceName;changed=true
+                if selected?.id==candidate.identity {selected?.nickname=deviceName}
+            }
         }
         if changed {remember()}
     }
@@ -808,8 +844,17 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let loaded=response["settings"] as? [String:Any] else {throw ClockError.malformed}
         try Task.checkCancellation()
         settings=loaded;lastSettingsRefresh=Date();settingsDurable=response["saved"] as? Bool == true
-        verifyPendingSave(loaded,durable:settingsDurable)
-        if !reconnecting {refreshLocalDraft()}
+        settingsDurabilityReported=response["durability_reported"] as? Bool ?? true
+        verifyPendingSave(loaded,durable:settingsDurable,durabilityReported:settingsDurabilityReported)
+        if !reconnecting {
+            refreshLocalDraft()
+            if let clockID=selected?.id,
+               let reportedName=LocalClockIdentity.normalizedDeviceName(loaded["device_name"] as? String),
+               !(draftClockID==clockID && settingsDraft.changed.contains("device_name")),
+               let index=clocks.firstIndex(where:{$0.id==clockID}),clocks[index].nickname != reportedName {
+                clocks[index].nickname=reportedName;selected=clocks[index];remember()
+            }
+        }
     }
     func refresh() async throws {
         try await refreshSettings()
@@ -821,12 +866,16 @@ private struct EstablishedRoute:@unchecked Sendable {
         try Task.checkCancellation()
         status=loadedStatus;lastStatusRefresh=Date()
     }
-    private func verifyPendingSave(_ loaded:[String:Any],durable:Bool) {
+    private func verifyPendingSave(_ loaded:[String:Any],durable:Bool,durabilityReported:Bool=true) {
         guard let pending=pendingSave,pending.clockID==selected?.id,
               saveReceipts[pending.clockID]?.id==pending.receiptID else {return}
         // Matching live values alone do not prove that the clock committed them.
         // Keep read-only verification possible if its storage recovery is pending.
-        guard durable else {
+        // Legacy Wi-Fi firmware (e.g., 0.2.18) predates `configuration_saved` in
+        // GET /api/config; confirm only when POST /api/config returned 200 OK
+        // (`acknowledged`) and the immediate readback matches every written key.
+        let legacyAcknowledged = !durabilityReported && pending.acknowledged
+        guard durable || legacyAcknowledged else {
             saveReceipts[pending.clockID]?.phase = .unconfirmed
             return
         }
@@ -838,6 +887,9 @@ private struct EstablishedRoute:@unchecked Sendable {
         // success when the clock also acknowledged the original mutation.
         if matches, pending.acknowledged || !pending.containsSecrets {
             saveReceipts[pending.clockID]?.phase = .saved(Date())
+            if settingsUpdatePhase == .idle, !settingsUpdateMessage.isEmpty {
+                settingsUpdateMessage = "Updated on clock."
+            }
             if draftClockID==pending.clockID,let submitted=submittedSettingsDraft {
                 settingsDraft.confirm(submitted:submitted,settings:loaded,fields:fields)
                 submittedSettingsDraft=nil
@@ -926,7 +978,21 @@ private struct EstablishedRoute:@unchecked Sendable {
             pendingSave=PendingSave(receiptID:receipt.id,clockID:clock.id,expected:expected,acknowledged:true,containsSecrets:!secretKeys.isDisjoint(with:patch.keys))
             saveReceipts[clock.id]?.phase = .checking
             // A status/glucose refresh is unrelated to whether settings were saved.
-            try await refreshSettings()
+            // Over local Wi-Fi, retry a transient read-only readback drop before
+            // treating an already-acknowledged save as unconfirmed.
+            let readbackAttempts = activeLink?.host != nil ? 3 : 1
+            for attempt in 1...readbackAttempts {
+                do {
+                    try await refreshSettings()
+                    break
+                } catch {
+                    if attempt < readbackAttempts, Self.canRetryConnection(error), foreground, !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        continue
+                    }
+                    throw error
+                }
+            }
             if case .saved = saveReceipts[clock.id]?.phase {return true}
             return false
         } catch {
@@ -1021,14 +1087,27 @@ private struct EstablishedRoute:@unchecked Sendable {
             }
         }
     }
-    @discardableResult func scanWiFi(pollDelay:UInt64=1_000_000_000) async -> Bool {
+    /// Reads whatever networks the clock already has cached (for example from its boot scan)
+    /// without starting a new radio sweep.
+    @discardableResult func loadCachedWiFiNetworks() async -> [[String:Any]] {
+        guard canSend,let client else {return networks}
+        guard let response=try? await client.request("wifi.results"),
+              let found=response["networks"] as? [[String:Any]],!found.isEmpty else {return networks}
+        let merged=Self.mergeWiFiNetworks(fresh:found,cached:networks)
+        networks=merged
+        return merged
+    }
+    @discardableResult func scanWiFi(pollDelay:UInt64=1_500_000_000) async -> Bool {
         guard canSend,let client else {return false}
         busy=true;scanningWiFi=true;wifiScanMessage="";operationTitle="Finding networks…"
         defer {busy=false;scanningWiFi=false;if !sessionReady {startReconnect()}}
         do {
             _=try await client.request("wifi.scan")
-            for _ in 0..<15 {
-                try await Task.sleep(nanoseconds:pollDelay)
+            for poll in 0..<15 {
+                // Give the first poll a slightly longer beat so the ESP32 2.4 GHz radio can
+                // sweep channels with fewer BLE interruptions; unit tests pass pollDelay == 0.
+                let wait = (poll == 0 && pollDelay >= 500_000_000) ? min(pollDelay * 2, 2_500_000_000) : pollDelay
+                try await Task.sleep(nanoseconds:wait)
                 let response=try await client.request("wifi.results")
                 guard let scanning=response["scanning"] as? Bool,
                       let networks=response["networks"] as? [[String:Any]] else {throw ClockError.malformed}
@@ -1047,8 +1126,97 @@ private struct EstablishedRoute:@unchecked Sendable {
         }
         return false
     }
+    /// Merge freshly scanned Wi-Fi networks with previously cached networks (deduped by SSID,
+    /// preferring fresh RSSI) so a transient channel miss during BLE coexistence never hides an AP.
+    static func mergeWiFiNetworks(fresh:[[String:Any]],cached:[[String:Any]])->[[String:Any]] {
+        var bySSID:[String:[String:Any]]=[:]
+        for entry in cached {
+            if let ssid=entry["ssid"] as? String,!ssid.isEmpty {bySSID[ssid]=entry}
+        }
+        for entry in fresh {
+            if let ssid=entry["ssid"] as? String,!ssid.isEmpty {bySSID[ssid]=entry}
+        }
+        return Array(bySSID.values)
+    }
+    func renameSelected(_ rawName:String) {
+        guard let name=LocalClockIdentity.normalizedDeviceName(rawName),
+              let index=clocks.firstIndex(where:{$0.id==selected?.id}) else {return}
+        clocks[index].nickname=name;selected=clocks[index];remember()
+    }
+    /// Persists the selected clock's nickname onto the clock when supported by firmware
+    /// so other devices discovering it over Wi-Fi display the same label.
+    @discardableResult func syncSelectedDeviceName() async -> Bool {
+        guard let clock=selected,
+              let name=LocalClockIdentity.normalizedDeviceName(clock.nickname),
+              fields.contains(where:{$0["key"] as? String=="device_name"}) else {return false}
+        if LocalClockIdentity.normalizedDeviceName(settings["device_name"] as? String)==name {
+            if draftClockID==clock.id,settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
+            return true
+        }
+        if canSend {
+            let draftBeforeSave=settingsDraft.text["device_name"]
+            let saved=await save(["device_name":name])
+            let currentNickname=LocalClockIdentity.normalizedDeviceName(selected?.nickname)
+            let currentDraft=settingsDraft.text["device_name"]
+            let draftStillCovered=currentDraft==draftBeforeSave ||
+                LocalClockIdentity.normalizedDeviceName(currentDraft)==name
+            if saved,selected?.id==clock.id,draftClockID==clock.id,
+               currentNickname==name,draftStillCovered,
+               settingsDraft.changed.contains("device_name"),canEditSettingsDraft {
+                var next=settingsDraft
+                next.discardChange("device_name",settings:settings,fields:fields)
+                setDraft(next)
+            }
+            return saved
+        }
+        if canEditSettingsDraft {
+            var next=settingsDraft
+            next.setText(name,key:"device_name")
+            setDraft(next)
+        }
+        return false
+    }
+    @discardableResult func identifyClock() async -> Bool {
+        guard canSend,let client else {return false}
+        do { _=try await client.request("identify"); return true }
+        catch { return false }
+    }
+    @discardableResult func testAlarmSound(style:Int,hz:Int) async -> Bool {
+        guard canSend,let client else {return false}
+        do { _=try await client.request("alarm.test",fields:["style":style,"hz":hz]); return true }
+        catch { return false }
+    }
+    func stopAlarmSound() async {
+        guard canSend,let client else {return}
+        _ = try? await client.request("alarm.stop")
+    }
+    func triggerGlucoseTest() async {
+        guard canSend,let client else {return}
+        _ = try? await client.request("glucose.test")
+    }
+    /// Sends an identity-verified display screen step (`prev` / `next`) through
+    /// the active client so a DHCP address reassignment cannot control another clock.
+    func stepDisplay(_ direction:String) async -> String? {
+        guard canSend,activeLink?.host != nil,let client else {return nil}
+        let op = direction == "prev" ? "display.prev" : "display.next"
+        guard let response = try? await client.request(op) else {return nil}
+        return response["mode"] as? String
+    }
+    func tryUpgradeToLocalWiFi() async {
+        guard let localNetwork,let clock=selected,activeLink == .bluetooth else {return}
+        let found=await localNetwork.discover()
+        rememberLocalHosts(found)
+        if found.contains(where:{$0.identity==clock.id}) {
+            lastUpgrade=nil
+            preferLocalNetwork()
+        }
+    }
     func disconnect() {
-        stopReconnecting();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil;settingsDurable=false;selected=nil;settings=[:];status=[:];fields=[];hello=[:];schemaIdentity=nil;networks=[];wifiScanMessage=""
+        stopReconnecting();pendingSave=nil;lastSettingsRefresh=nil;lastStatusRefresh=nil;settingsDurable=false;settingsDurabilityReported=true;selected=nil;settings=[:];status=[:];fields=[];hello=[:];schemaIdentity=nil;networks=[];wifiScanMessage=""
         settingsDraft=SettingsDraft();draftClockID=nil;submittedSettingsDraft=nil;localRestoreFailed=false;localPersistenceFailed=false
         settingsUpdateMessage="";draftStorageMessage=""
         remember()

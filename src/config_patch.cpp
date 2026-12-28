@@ -1,4 +1,5 @@
 #include "config_patch.h"
+#include <ctype.h>
 #include <string.h>
 #include <stdlib.h>
 #include <string>
@@ -46,9 +47,12 @@ const Field fields[] = {
     {"ambient_character",offsetof(AppConfig,ambient_creature),sizeof(((AppConfig*)0)->ambient_creature),Kind::Int,0,6,false},
     {"ambient_seasonal",offsetof(AppConfig,ambient_seasonal),sizeof(((AppConfig*)0)->ambient_seasonal),Kind::Bool,0,2147483647,false},
     {"alert_enabled",offsetof(AppConfig,alert_enabled),sizeof(((AppConfig*)0)->alert_enabled),Kind::Bool,0,2147483647,false},
+    {"alert_mode",offsetof(AppConfig,alert_mode),sizeof(((AppConfig*)0)->alert_mode),Kind::Int,0,2,false},
     {"alert_low",offsetof(AppConfig,alert_low),sizeof(((AppConfig*)0)->alert_low),Kind::Int,20,600,false},
     {"alert_high",offsetof(AppConfig,alert_high),sizeof(((AppConfig*)0)->alert_high),Kind::Int,20,600,false},
     {"alert_snooze_min",offsetof(AppConfig,alert_snooze_min),sizeof(((AppConfig*)0)->alert_snooze_min),Kind::Int,1,120,false},
+    {"alarm_hz",offsetof(AppConfig,alarm_hz),sizeof(((AppConfig*)0)->alarm_hz),Kind::Int,200,8000,false},
+    {"alarm_style",offsetof(AppConfig,alarm_style),sizeof(((AppConfig*)0)->alarm_style),Kind::Int,0,4,false},
     {"color_urgent_low",offsetof(AppConfig,color_urgent_low),sizeof(((AppConfig*)0)->color_urgent_low),Kind::UInt,0,16777215,false},
     {"color_low",offsetof(AppConfig,color_low),sizeof(((AppConfig*)0)->color_low),Kind::UInt,0,16777215,false},
     {"color_in_range",offsetof(AppConfig,color_in_range),sizeof(((AppConfig*)0)->color_in_range),Kind::UInt,0,16777215,false},
@@ -91,6 +95,7 @@ const Field fields[] = {
     {"countdown_enabled",offsetof(AppConfig,countdown_enabled),sizeof(((AppConfig*)0)->countdown_enabled),Kind::Bool,0,2147483647,false},
     {"countdown_name",offsetof(AppConfig,countdown_name),sizeof(((AppConfig*)0)->countdown_name),Kind::Text,0,2147483647,false},
     {"countdown_target",offsetof(AppConfig,countdown_target),sizeof(((AppConfig*)0)->countdown_target),Kind::ULong,0,2147483647,false},
+    {"device_name",offsetof(AppConfig,device_name),sizeof(((AppConfig*)0)->device_name),Kind::Text,0,2147483647,false},
 };
 }
 void config_schema(JsonArray a) {
@@ -145,6 +150,7 @@ const char* config_patch(AppConfig& c,JsonObjectConst patch,bool web,const Libre
    long value;
    if(web && !strncmp(f.name,"color_",6) && v.is<const char*>()) {
     const char* s=v.as<const char*>(); if(strlen(s)!=7 || s[0]!='#') return f.name;
+    for(int i=1;i<7;++i) if(!isxdigit((unsigned char)s[i])) return f.name;
     char* end;value=strtol(s+1,&end,16);if(*end) return f.name;
    } else { if(!v.is<long>()) return f.name;value=v.as<long>(); }
    if(value<f.lo || value>f.hi) return f.name;
@@ -169,7 +175,7 @@ const char* config_patch(AppConfig& c,JsonObjectConst patch,bool web,const Libre
   } else c.libre_patient_name[0]=0;
  }
  if(!(c.thresh_urgent_low<=c.thresh_low && c.thresh_low<c.thresh_high && c.thresh_high<=c.thresh_urgent_high)) return "threshold_order";
- if(c.alert_low>=c.alert_high) return "alert_order";
+ if(c.alert_mode==0 && c.alert_low>=c.alert_high) return "alert_order";
  if(!c.glucose_enabled) c.alert_enabled=false;
  if(!c.time_display_enabled && c.default_mode==1) c.default_mode=0;
  if(!c.ambient_enabled && c.default_mode==3) c.default_mode=0;

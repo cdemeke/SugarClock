@@ -32,6 +32,7 @@ for file in [*(ROOT/'site').glob('*.html'), SITE/'app.html']:
         target=urlsplit(url)
         if target.scheme or target.netloc:continue
         linked=(file.parent/unquote(target.path)).resolve() if target.path else file
+        if linked.is_dir():linked=linked/'index.html'
         assert linked.exists(),(file,url)
         if target.fragment:
             destination=Page(linked);destination.feed(linked.read_text())
