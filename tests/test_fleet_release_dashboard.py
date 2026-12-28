@@ -416,6 +416,52 @@ class ReleaseDashboardTests(unittest.TestCase):
         self.assertEqual(r040["stages"]["w50"]["state"], "skipped")
         self.assertEqual(r040["stages"]["w10"]["state"], "advanced")
 
+    def test_round2_cross_channel_run_guard_reapproval_and_real_wave_progression(self):
+        csrf = self._csrf()
+        now = int(time.time())
+
+        # S4: A terminal failed run on preview (release_id=2) MUST block overriding the same run_id via stable (release_id=3)!
+        with self.app.app_context():
+            conn = get_db()
+            release_dashboard.submit_report(conn, 2, {
+                "stage": "stable", "status": "failed", "run_id": "cross-channel-run", "sequence": 2,
+                "firmware_sha256": "2" * 64, "started_at": now - 200,
+                "summary": {"duration_s": 50000, "binary_matched": True, "distinct_clocks": True},
+            }, "local-demo", now=now - 100)
+        override_attempt = self._post(
+            "/admin/api/releases/3/reports",
+            {
+                "stage": "stable", "status": "passed", "run_id": "cross-channel-run", "sequence": 3,
+                "firmware_sha256": "2" * 64, "started_at": now - 200,
+                "summary": {"duration_s": 50000, "binary_matched": True, "distinct_clocks": True},
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(override_attempt.status_code, 409)
+        self.assertEqual(override_attempt.get_json()["error"]["code"], "run_already_finalized")
+
+        # S2: Even if a release was previously approved, a newer failed report MUST flip can_start_canary to False!
+        with self.app.app_context():
+            conn = get_db()
+            conn.execute(
+                "INSERT INTO release_approvals(release_id, firmware_sha256, actor, approved_at, notes) VALUES (3, ?, 'local-demo', ?, '')",
+                ("2" * 64, now - 500),
+            )
+            conn.commit()
+            dash = release_dashboard.build_dashboard(conn, now=now)
+        rel_050 = next(r for r in dash["releases"] if r["version"] == "0.5.0")
+        self.assertFalse(rel_050["can_start_canary"])
+
+        # S8: Real sequential 10% -> 50% -> 100% progression via rollouts.modify() marks BOTH w10 & w50 as 'advanced' (NOT 'skipped')!
+        with self.app.app_context():
+            conn = get_db()
+            rollouts.modify(conn, 1, {"percentage": 50}, "local-demo")
+            rollouts.modify(conn, 1, {"percentage": 100}, "local-demo")
+            dash_prog = release_dashboard.build_dashboard(conn, now=now)
+        rel_040 = next(r for r in dash_prog["releases"] if r["version"] == "0.4.0")
+        self.assertEqual(rel_040["stages"]["w10"]["state"], "advanced")
+        self.assertEqual(rel_040["stages"]["w50"]["state"], "advanced")
+
 
 if __name__ == "__main__":
     unittest.main()

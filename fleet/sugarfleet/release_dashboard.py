@@ -303,9 +303,18 @@ def submit_report(connection, release_id, payload, actor, now=None):
                 409,
             )
 
+        related_ids = [
+            r["id"]
+            for r in connection.execute(
+                "SELECT id FROM releases WHERE version=? AND hardware=? AND lower(firmware_sha256)=?",
+                (release["version"], release["hardware"], release["firmware_sha256"].lower()),
+            )
+        ]
+        ph = ",".join("?" for _ in related_ids)
+
         existing = connection.execute(
-            "SELECT * FROM release_reports WHERE release_id=? AND stage=? AND run_id=? AND sequence=?",
-            (release_id, stage, run_id, sequence),
+            f"SELECT * FROM release_reports WHERE release_id IN ({ph}) AND stage=? AND run_id=? AND sequence=? ORDER BY id DESC LIMIT 1",
+            (*related_ids, stage, run_id, sequence),
         ).fetchone()
         if existing:
             if (
@@ -316,7 +325,7 @@ def submit_report(connection, release_id, payload, actor, now=None):
                 connection.commit()
                 return {
                     "id": existing["id"],
-                    "release_id": release_id,
+                    "release_id": existing["release_id"],
                     "stage": stage,
                     "run_id": run_id,
                     "sequence": sequence,
@@ -329,12 +338,12 @@ def submit_report(connection, release_id, payload, actor, now=None):
                 409,
             )
 
-        # Reject out-of-order / stale sequences for the same run_id so delayed packets
-        # cannot supersede a newer failing or terminal update.
+        # Reject out-of-order / stale sequences and post-terminal updates across ALL
+        # channel rows sharing the same binary (version + hardware + firmware_sha256).
         latest_in_run = connection.execute(
-            "SELECT sequence, status FROM release_reports "
-            "WHERE release_id=? AND stage=? AND run_id=? ORDER BY sequence DESC LIMIT 1",
-            (release_id, stage, run_id),
+            f"SELECT sequence, status FROM release_reports "
+            f"WHERE release_id IN ({ph}) AND stage=? AND run_id=? ORDER BY sequence DESC, id DESC LIMIT 1",
+            (*related_ids, stage, run_id),
         ).fetchone()
         if latest_in_run:
             if sequence < latest_in_run["sequence"]:
@@ -531,7 +540,7 @@ def _observed_wave_buckets(connection, rollout_id, current_percentage):
     buckets = set()
     rows = connection.execute(
         "SELECT action, summary_json, created_at FROM audit_events "
-        "WHERE action IN ('create_rollout', 'modify_rollout') ORDER BY id ASC"
+        "WHERE action IN ('create_rollout', 'update_rollout') ORDER BY id ASC"
     ).fetchall()
     transitions = []
     for row in rows:
@@ -1391,7 +1400,7 @@ def build_dashboard(connection, now=None):
                 "bench_heartbeat": bench_heartbeat,
                 "ready_to_approve": ready_to_approve,
                 "approved": approved,
-                "can_start_canary": bool(stable_row and stable_row["metadata_complete"] and not stable_rollout and (ready_to_approve or approved)),
+                "can_start_canary": bool(eligible_for_approval and stable_row and stable_row["metadata_complete"] and not stable_rollout),
                 "active_rollout_id": stable_rollout["id"] if stable_rollout and not stable_rollout["ended_at"] else None,
                 "active_percentage": stable_rollout["percentage"] if stable_rollout else None,
                 "paused": bool(stable_rollout["paused"]) if stable_rollout else False,

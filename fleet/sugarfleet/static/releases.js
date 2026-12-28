@@ -307,11 +307,20 @@
     el.classList.toggle('is-error', Boolean(isError));
   }
 
+  let pendingDashboardPayload = null;
+
   function openConfirmDialog(mode) {
     const rel = currentRelease();
     const dialog = byId('rel-confirm');
     if (!rel || !dialog) return;
+    // Snapshot exact release, binary hash, rollout ID, and confirmed action at open time
+    // so an in-flight background refresh can never change what the user is confirming.
     dialog.dataset.mode = mode;
+    dialog.dataset.releaseId = String(rel.release_id || '');
+    dialog.dataset.releaseLabel = String(rel.id || '');
+    dialog.dataset.firmwareSha256 = String(rel.firmware_sha256 || '');
+    dialog.dataset.startCanary = rel.can_start_canary ? 'true' : 'false';
+    dialog.dataset.rolloutId = String(rel.active_rollout_id || '');
     const title = byId('rel-dialog-title');
     const body = byId('rel-dialog-body');
     const options = byId('rel-dialog-options');
@@ -352,10 +361,25 @@
     else dialog.setAttribute('open', '');
   }
 
+  function applyPendingDashboard() {
+    if (pendingDashboardPayload !== null) {
+      dashReleases = pendingDashboardPayload;
+      pendingDashboardPayload = null;
+      renderDashboard();
+    }
+  }
+
   async function loadDashboard() {
     try {
       const data = await fleet.request('/admin/api/releases/dashboard', undefined, 'GET');
-      dashReleases = data.releases || [];
+      const nextReleases = data.releases || [];
+      const dialog = byId('rel-confirm');
+      if (dialog && dialog.open) {
+        pendingDashboardPayload = nextReleases;
+        return;
+      }
+      pendingDashboardPayload = null;
+      dashReleases = nextReleases;
       renderDashboard();
     } catch (error) {
       showActionMessage(error.message, true);
@@ -439,32 +463,43 @@
         byId('rel-dialog-submit').textContent = `Expand to ${event.target.value}%`;
       }
     });
-    byId('rel-dialog-cancel')?.addEventListener('click', () => confirmDialog.close());
+    byId('rel-dialog-cancel')?.addEventListener('click', () => {
+      confirmDialog.close();
+      applyPendingDashboard();
+    });
+    confirmDialog.addEventListener('cancel', () => {
+      setTimeout(applyPendingDashboard, 0);
+    });
     confirmDialog.querySelector('form')?.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const rel = currentRelease();
-      if (!rel) return;
       const mode = confirmDialog.dataset.mode;
+      const releaseId = Number(confirmDialog.dataset.releaseId || 0);
+      const releaseLabel = confirmDialog.dataset.releaseLabel || 'Release';
+      const firmwareSha256 = confirmDialog.dataset.firmwareSha256 || '';
+      const startCanary = confirmDialog.dataset.startCanary === 'true';
+      const rolloutId = Number(confirmDialog.dataset.rolloutId || 0);
       const submitBtn = byId('rel-dialog-submit');
       submitBtn.disabled = true;
       try {
-        if (mode === 'approve') {
-          await fleet.request(`/admin/api/releases/${rel.release_id}/approve`, {
-            firmware_sha256: rel.firmware_sha256,
-            start_canary: Boolean(rel.can_start_canary),
+        if (mode === 'approve' && releaseId > 0) {
+          await fleet.request(`/admin/api/releases/${releaseId}/approve`, {
+            firmware_sha256: firmwareSha256,
+            start_canary: startCanary,
           });
-          showActionMessage(rel.can_start_canary ? `${rel.id} approved and 10% canary started.` : `${rel.id} scorecard approved.`);
-        } else if (rel.active_rollout_id) {
+          showActionMessage(startCanary ? `${releaseLabel} approved and 10% canary started.` : `${releaseLabel} scorecard approved.`);
+        } else if (rolloutId > 0) {
           const pctField = event.target.elements.target_pct;
           const pct = Number(pctField ? pctField.value : 100);
-          await fleet.request(`/admin/api/rollouts/${rel.active_rollout_id}`, { percentage: pct }, 'PATCH');
-          showActionMessage(`${rel.id} expanded to ${pct}%.`);
+          await fleet.request(`/admin/api/rollouts/${rolloutId}`, { percentage: pct }, 'PATCH');
+          showActionMessage(`${releaseLabel} expanded to ${pct}%.`);
         }
+        pendingDashboardPayload = null;
         confirmDialog.close();
         await Promise.all([loadDashboard(), loadRollouts()]);
       } catch (error) {
         showActionMessage(error.message, true);
         confirmDialog.close();
+        applyPendingDashboard();
       } finally {
         submitBtn.disabled = false;
       }
