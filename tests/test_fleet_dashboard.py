@@ -39,7 +39,8 @@ class FleetDashboardTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node is required for frontend behavior tests')
     def test_overview_rendering_behavior(self):
         root = Path(__file__).resolve().parents[1]
-        result = subprocess.run(['node', '--test', 'tests/test_fleet_overview.cjs'],
+        result = subprocess.run(['node', '--test', 'tests/test_fleet_overview.cjs',
+                                 'tests/test_fleet_reports.cjs'],
                                 cwd=root, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

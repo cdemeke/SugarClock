@@ -6,7 +6,7 @@ from flask import Blueprint, current_app, request
 
 from .db import get_db
 from .enrollment import registration_rate_allowed
-from . import telemetry, rollouts
+from . import maintenance, telemetry, rollouts
 from .geolocation import public_ip
 from .security import (
     credential_hash_needs_upgrade,
@@ -236,6 +236,13 @@ def check_in():
             device["id"],
         ),
     )
+    # Only authenticated check-ins contribute to reliability, in the same
+    # transaction as the inventory update. Never store the full request.
+    connection.execute(
+        "INSERT OR REPLACE INTO firmware_checkins(device_id, observed_at, version, uptime_seconds) "
+        "VALUES (?, ?, ?, ?)",
+        (device["id"], now, value["firmware_version"], value["uptime_seconds"]),
+    )
     telemetry.maintenance(connection, now)
     current_device = connection.execute(
         "SELECT * FROM devices WHERE id=?", (device["id"],)
@@ -246,6 +253,7 @@ def check_in():
         "AND expires_at<=?",
         (device["id"], now),
     )
+    maintenance.reconcile(connection, current_device, value.get("maintenance_window"), now)
     pending = connection.execute(
         "SELECT id, type, payload_json, created_at, expires_at FROM commands "
         "WHERE device_id=? AND status IN ('queued','delivered') AND expires_at>? "
