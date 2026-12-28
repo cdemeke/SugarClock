@@ -6,13 +6,16 @@
 #include "config_journal_layouts.inc"
 static_assert(offsetof(AppConfig, night_disable_auto_cycle) == sizeof(PreviousAppConfig),
               "Appended settings must not consume padding from the previous journal");
+static_assert(offsetof(AppConfig, alert_mode) == sizeof(PreAlertAppConfig),
+              "The pre-alert journal includes the Libre record's trailing padding");
 constexpr uint32_t CONFIG_MAGIC=1234;
 AppConfig config{};
 struct Prefs {
  std::vector<unsigned char> bytes;
- bool isKey(const char* key) { return !strcmp(key,"pending_v1") && !bytes.empty(); }
+ bool v2=false;
+ bool isKey(const char* key) { return !strcmp(key,v2 ? "pending_v2":"pending_v1") && !bytes.empty(); }
  bool remove(const char*) { bytes.clear();return true; }
- size_t getBytesLength(const char*) {return bytes.size();}
+ size_t getBytesLength(const char* key) {assert(!strcmp(key,v2 ? "pending_v2":"pending_v1"));return bytes.size();}
  size_t getBytes(const char*,void* out,size_t n) {assert(n<=bytes.size());memcpy(out,bytes.data(),n);return n;}
 } prefs;
 unsigned saves=0;
@@ -21,33 +24,47 @@ void recover() {
 #include "glucose_journal.inc"
 }
 int main() {
- AppConfig old{};strcpy(old.dexcom_password,"keep-secret");old.alert_enabled=true;old.magic=CONFIG_MAGIC;
- auto bytes=reinterpret_cast<unsigned char*>(&old);
- prefs.bytes.assign(bytes,bytes+offsetof(AppConfig,glucose_enabled));
- config.glucose_enabled=false;recover();
- assert(config.glucose_enabled && config.alert_enabled && saves==1);
- assert(!strcmp(config.dexcom_password,"keep-secret"));
- old.glucose_enabled=false;prefs.bytes.assign(bytes,bytes+sizeof(old));
- recover();assert(!config.glucose_enabled && !config.alert_enabled && saves==2);
- assert(!strcmp(config.dexcom_password,"keep-secret"));
- // The immediately preceding BLE layout retains its disabled state while
- // newly appended settings loaded from NVS survive replay of the old prefix.
- config.ambient_style=2;
- prefs.bytes.assign(bytes,bytes+offsetof(AppConfig,ambient_style));
- recover();assert(!config.glucose_enabled && config.ambient_style==2 && saves==3);
- // A main-era journal must preserve appended defaults, and a new one must
- // restore the pause setting alongside all other settings after interruption.
- const size_t previous_end=offsetof(PreviousAppConfig,libre_patient_name)+sizeof(((PreviousAppConfig*)0)->libre_patient_name);
- for(bool loaded_pause:{false,true}) {
-  config.night_disable_auto_cycle=loaded_pause;
-  prefs.bytes.assign(bytes,bytes+sizeof(PreviousAppConfig));
-  // Padding in a previously persisted object is not a boolean setting.
-  for(size_t i=previous_end;i<prefs.bytes.size();++i) prefs.bytes[i]=0xff;
-  recover();assert(config.night_disable_auto_cycle==loaded_pause);
+ AppConfig journal{};
+ strcpy(journal.dexcom_password,"keep-secret");
+ journal.alert_enabled=true;journal.magic=CONFIG_MAGIC;
+ journal.alert_mode=2;strcpy(journal.device_name,"Journal Clock");
+ const auto* bytes=reinterpret_cast<const unsigned char*>(&journal);
+ const size_t libre_end=offsetof(PreAlertAppConfig,libre_patient_name)+sizeof(journal.libre_patient_name);
+ assert(libre_end < sizeof(PreAlertAppConfig)); // exercise real trailing padding
+ // Every supported released-main prefix preserves newly loaded NVS settings.
+ for(bool v2:{false,true}) for(bool loaded_pause:{false,true}) {
+  prefs.v2=v2;
+  for(size_t length:{offsetof(AppConfig,glucose_enabled),offsetof(AppConfig,ambient_style),
+                     sizeof(PreAlertAppConfig),offsetof(AppConfig,device_name),sizeof(PreviousAppConfig)}) {
+   config={};config.night_disable_auto_cycle=loaded_pause;
+   config.glucose_enabled=false;config.ambient_style=2;config.alert_mode=1;
+   strcpy(config.device_name,"NVS Clock");
+   prefs.bytes.assign(bytes,bytes+length);
+   // An old Libre record's padding must never become pause or alert_mode.
+   if(length==sizeof(PreAlertAppConfig))
+    for(size_t i=libre_end;i<length;++i) prefs.bytes[i]=0xff;
+   const unsigned before=saves;recover();assert(saves==before+1);
+   assert(!strcmp(config.dexcom_password,"keep-secret"));
+   assert(config.night_disable_auto_cycle==loaded_pause);
+   const bool predates_glucose=length==offsetof(AppConfig,glucose_enabled);
+   assert(config.glucose_enabled==predates_glucose);
+   assert(config.alert_enabled==predates_glucose);
+   assert(config.ambient_style==(length<=offsetof(AppConfig,ambient_style) ? 2:0));
+   assert(config.alert_mode==(length<=offsetof(AppConfig,alert_mode) ? 1:2));
+   assert(!strcmp(config.device_name,length<=offsetof(AppConfig,device_name) ? "NVS Clock":"Journal Clock"));
+  }
+  // Current journal overrides either loaded pause value, in both directions.
+  for(bool saved_pause:{false,true}) {
+   journal.night_disable_auto_cycle=saved_pause;
+   config.night_disable_auto_cycle=loaded_pause;
+   prefs.bytes.assign(bytes,bytes+sizeof(journal));
+   const unsigned before=saves;recover();
+   assert(saves==before+1 && config.night_disable_auto_cycle==saved_pause);
+  }
  }
- assert(saves==5);
- old.night_disable_auto_cycle=true;prefs.bytes.assign(bytes,bytes+sizeof(old));
- recover();assert(config.night_disable_auto_cycle && saves==6);
- // An unrecognized journal must not be interpreted as a partial configuration.
- prefs.bytes.resize(2);recover();assert(saves==6);
+ // Unknown length and invalid magic must not apply any configuration.
+ const unsigned before=saves;
+ prefs.bytes.resize(2);recover();assert(saves==before);
+ journal.magic=0;prefs.bytes.assign(bytes,bytes+sizeof(journal));
+ recover();assert(saves==before);
 }

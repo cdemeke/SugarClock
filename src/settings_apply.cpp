@@ -4,8 +4,7 @@
 #include "net_check.h"
 #include "glucose_engine.h"
 #include "display.h"
-#include <cstdlib>
-#include <ctime>
+#include "time_engine.h"
 
 bool settings_apply(const AppConfig& candidate) {
     ConfigGuard guard;
@@ -21,6 +20,6 @@ bool settings_apply(const AppConfig& candidate) {
     }
     engine_rebuild_toggle_order();
     if(!active.auto_brightness) display_set_brightness(active.brightness);
-    setenv("TZ",active.timezone,1);tzset();
+    time_apply_timezone();
     return saved;
 }

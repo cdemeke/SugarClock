@@ -1,9 +1,12 @@
 .git
 .pio
 .venv
+.venv-*
 __pycache__/
 *.pyc
 *.db
 *.db-*
 fleet/.env
 simulator-state.json
+
+.hil-local

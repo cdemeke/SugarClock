@@ -4,14 +4,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title data-i18n="SugarClock (Sugar Clock) | Open-Source CGM Display">SugarClock (Sugar Clock) | Open-Source CGM Display</title>
+  <script>if((location.protocol==="https:"||location.protocol==="http:")&&/\/index\.html$/.test(location.pathname)){location.replace(location.pathname.slice(0,-10)+location.search+location.hash);}</script>
+  <title data-i18n="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout</title>
   <meta name="description"
-    content="SugarClock (Sugar Clock) turns a Ulanzi TC001 into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout. Free, open source.">
+    content="Turn a ~$40 Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout. Free, open source, no subscription.">
   <link rel="canonical" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="x-default" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="en" href="https://sugarclock.com/">
+  <link rel="alternate" hreflang="de" href="https://sugarclock.com/de/">
+  <link rel="alternate" hreflang="es" href="https://sugarclock.com/es/">
+  <link rel="alternate" hreflang="fr" href="https://sugarclock.com/fr/">
+  <link rel="alternate" hreflang="ar" href="https://sugarclock.com/ar/">
+  <link rel="alternate" hreflang="pt" href="https://sugarclock.com/pt/">
+  <link rel="alternate" hreflang="ru" href="https://sugarclock.com/ru/">
+  <link rel="alternate" hreflang="zh" href="https://sugarclock.com/zh/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SugarClock">
-  <meta property="og:title" content="SugarClock (Sugar Clock) | Open-Source CGM Display">
-  <meta property="og:description" content="Turn an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.">
+  <meta property="og:title" content="SugarClock | Open-Source Blood Sugar Clock for Dexcom, Libre &amp; Nightscout">
+  <meta property="og:description" content="Turn a ~$40 Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout. Free, open source.">
   <meta property="og:url" content="https://sugarclock.com/">
   <meta property="og:image" content="https://sugarclock.com/images/hero.png">
   <meta property="og:image:alt" content="SugarClock pixel clock displaying a glucose reading and trend arrow">
@@ -19,393 +29,583 @@
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "WebSite",
-      "@id": "https://sugarclock.com/#website",
-      "url": "https://sugarclock.com/",
-      "name": "SugarClock",
-      "alternateName": "Sugar Clock",
-      "description": "Free, open-source software that turns a Ulanzi TC001 pixel clock into a blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout."
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "@id": "https://sugarclock.com/#website",
+          "url": "https://sugarclock.com/",
+          "name": "SugarClock",
+          "alternateName": "Sugar Clock",
+          "description": "Free, open-source software that turns a Ulanzi TC001 pixel clock into a blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout."
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "https://sugarclock.com/#software",
+          "name": "SugarClock",
+          "alternateName": "Sugar Clock",
+          "applicationCategory": "UtilitiesApplication",
+          "operatingSystem": "ESP32 (Ulanzi TC001), Web Serial (Chrome/Edge)",
+          "url": "https://sugarclock.com/",
+          "downloadUrl": "https://github.com/cdemeke/SugarClock/releases/latest",
+          "softwareHelp": "https://sugarclock.com/guides.html",
+          "license": "https://opensource.org/licenses/MIT",
+          "isAccessibleForFree": true,
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          },
+          "description": "Open-source firmware that turns a Ulanzi TC001 smart pixel clock into a Wi-Fi continuous glucose monitor display for Dexcom Share, FreeStyle Libre (LibreLinkUp), and Nightscout."
+        },
+        {
+          "@type": "VideoObject",
+          "name": "SugarClock demo: $40 open-source blood sugar clock",
+          "description": "See SugarClock running on a Ulanzi TC001 pixel clock displaying live CGM glucose readings, trend arrows, and animations.",
+          "thumbnailUrl": "https://img.youtube.com/vi/vfTbYTnHQdA/maxresdefault.jpg",
+          "embedUrl": "https://www.youtube-nocookie.com/embed/vfTbYTnHQdA",
+          "contentUrl": "https://www.youtube.com/watch?v=vfTbYTnHQdA"
+        }
+      ]
     }
   </script>
 
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link
-    href="https://fonts.googleapis.com/css2?family=Lilita+One&amp;family=Source+Sans+3:wght@300;400;500;600;700&amp;display=swap"
-    rel="stylesheet">
-
+  <link rel="preload" href="fonts/barlow-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="js/i18n.css">
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="guides.css">
+  <link rel="stylesheet" href="home.css">
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
   <link rel="icon" href="favicon.ico">
   <link rel="manifest" href="site.webmanifest">
-  <meta name="theme-color" content="#fff7cc">
-  <script src="https://unpkg.com/feather-icons"></script>
-  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <meta name="theme-color" content="#fff9e7">
   <script defer src="js/analytics-config.js"></script>
   <script defer src="js/analytics.js"></script>
-    <link rel="stylesheet" href="js/i18n.css">
-    <script src="js/i18n.js"></script>
+  <script defer src="js/i18n.js"></script>
+  <script defer src="js/site-nav.js"></script>
+  <script defer src="js/home.js"></script>
+  <script defer src="js/installer.js"></script>
 </head>
-
 <body>
-  <nav class="site-nav">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <nav class="site-nav" aria-label="Main navigation" data-i18n-aria-label="Main navigation">
     <div class="container">
       <a href="./" class="nav-brand" aria-label="SugarClock home" data-i18n-aria-label="SugarClock home">
-        <img src="images/logo.png" alt="" class="nav-logo">
+        <picture>
+          <source srcset="images/logo.webp" type="image/webp">
+          <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+        </picture>
         <span>SugarClock</span>
       </a>
 
-      <ul class="nav-links">
-        <li><a href="#why"><span data-i18n="Why">Why</span></a></li>
-        <li><a href="#process"><span data-i18n="Process">Process</span></a></li>
-        <li><a href="app.html"><span data-i18n="App">App</span></a></li>
-        <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation"><span data-i18n="FAQ">FAQ</span></a></li>
+      <ul class="nav-links" id="site-nav-links">
+        <li>
+          <a href="#process"><span data-i18n="How it works">How it works</span></a>
+        </li>
+        <li>
+          <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="navigation">
+            <span data-i18n="Guides">Guides</span>
+          </a>
+        </li>
+        <li>
+          <a href="app.html"><span data-i18n="App">App</span></a>
+        </li>
+        <li>
+          <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="navigation">
+            <span data-i18n="FAQ">FAQ</span>
+          </a>
+        </li>
       </ul>
 
       <div class="nav-actions">
         <div data-language-picker="site"></div>
-        <a href="#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation"><span data-i18n="Install Now">Install Now</span></a>
+        <a href="#install" class="btn btn-sm" data-track-event="install_cta_clicked" data-track-location="navigation">
+          <span data-i18n="Install">Install</span>
+        </a>
+        <button
+          class="nav-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="site-nav-links"
+          aria-label="Open navigation"
+          data-i18n-aria-label="Open navigation"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
       </div>
     </div>
   </nav>
-
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="masthead fade-up">
-          <img src="images/logo.png" alt="SugarClock display showing a glucose trend" class="brand-mark" data-i18n-alt="SugarClock display showing a glucose trend">
-          <div class="brand-lockup">
-            <h1 class="brand-title">SugarClock</h1>
-            <p class="masthead-tagline"><span data-i18n="A glanceable CGM for shared spaces.">A glanceable CGM for shared spaces.</span></p>
-          </div>
-
-          <ul class="reassurance-list">
-            <li><i data-feather="check" aria-hidden="true"></i><span data-i18n="No subscription">No subscription</span></li>
-            <li><i data-feather="check" aria-hidden="true"></i><span data-i18n="Works with Dexcom / Libre / Nightscout">Works with Dexcom / Libre / Nightscout</span></li>
-            <li><i data-feather="check" aria-hidden="true"></i><span data-i18n="No coding required">No coding required</span></li>
-          </ul>
+  <main id="main">
+    <section class="wrap hero mosaic">
+      <div class="panel butter billboard">
+        <div class="message" dir="auto">
+          <h1>
+            <span data-i18n="Small clock.">Small clock.</span>
+            <em><span data-i18n="Big numbers.">Big numbers.</span></em>
+          </h1>
+          <p class="price-copy">
+            <strong data-i18n="About $40 for the clock.">About $40 for the clock.</strong>
+            <span data-i18n="Free software. No monthly fees.">Free software. No monthly fees.</span>
+          </p>
         </div>
-
-        <div class="hero-stack">
-          <p class="section-desc"><span data-i18n="SugarClock (Sugar Clock) turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.">SugarClock (Sugar Clock) turns an affordable Ulanzi TC001 pixel clock into a Wi-Fi blood sugar display for Dexcom Share, FreeStyle Libre via LibreLinkUp, and Nightscout.</span></p>
-          <div class="hero-actions">
-            <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="hero"><span data-i18n="Install Now">Install Now</span></a>
-            <a href="https://github.com/cdemeke/SugarClock" class="btn btn-secondary" target="_blank"
-              rel="noopener" data-track-event="github_viewed" data-track-location="hero"><i data-feather="github" aria-hidden="true"></i><span data-i18n="View on GitHub">View on GitHub</span></a>
+        <figure data-tour aria-label="SugarClock">
+          <svg class="glints" viewBox="0 0 100 82" aria-hidden="true">
+            <path d="M57 2Q59 35 89 39Q59 41 57 77Q53 41 24 39Q54 35 57 2Z"></path>
+            <path
+              d="M18 3q1 15 15 16Q19 20 18 34Q17 20 3 19Q17 18 18 3ZM87 53q0 12 11 13Q87 67 87 79Q86 67 75 66Q86 65 87 53Z"
+            ></path>
+          </svg>
+          <div class="device">
+            <div class="glass">
+              <svg class="pixels" width="320" height="80" viewBox="0 0 320 80" aria-hidden="true">
+                <use href="images/clock-tour.svg#glucose-0"></use>
+              </svg>
+            </div>
           </div>
-
-          <figure class="hero-photo-wrap">
-            <button class="youtube-facade" type="button" data-video-id="vfTbYTnHQdA"
-              data-track-event="demo_video_requested"
-              aria-label="Play video: SugarClock demo" data-i18n-aria-label="Play video: SugarClock demo">
-              <img src="https://img.youtube.com/vi/vfTbYTnHQdA/maxresdefault.jpg"
-                alt="SugarClock demo video thumbnail" loading="lazy" data-i18n-alt="SugarClock demo video thumbnail">
-              <span class="youtube-play" aria-hidden="true"></span>
+          <figcaption dir="ltr">
+            <span data-caption dir="auto" data-i18n="Blood sugar at a glance">Blood sugar at a glance</span>
+            <button
+              data-previous
+              hidden
+              aria-label="Previous clock screen"
+              data-i18n-aria-label="Previous clock screen"
+            >
+              <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 12h16m-7-7 7 7-7 7"></path>
+              </svg>
             </button>
-          </figure>
-
-          <p class="trust-note"><span data-i18n="Built on about">Built on about</span> <strong><span data-i18n="$40 hardware">$40 hardware</span></strong><span data-i18n=", open source, and designed as a convenience display for your home.">, open source, and designed as a
-            convenience display for your home.</span></p>
-        </div>
+            <button data-play hidden aria-label="Pause clock preview" data-i18n-aria-label="Pause clock preview">
+              <svg class="icon i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"></path></svg>
+              <svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"></path></svg>
+            </button>
+            <button data-next hidden aria-label="Next clock screen" data-i18n-aria-label="Next clock screen">
+              <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 12h16m-7-7 7 7-7 7"></path>
+              </svg>
+            </button>
+          </figcaption>
+        </figure>
+      </div>
+      <div class="panel mint intro">
+        <p class="lead">
+          <span data-i18n="See your blood sugar and trend arrow from across the room.">See your blood sugar and trend arrow from across the room.</span>
+        </p>
+        <p class="requirement">
+          <span data-i18n="First-time setup requires a computer and a USB-C data cable.">First-time setup requires a computer and a USB-C data cable.</span>
+        </p>
+        <a class="btn" href="#process" data-track-event="install_cta_clicked" data-track-location="hero">
+          <span data-i18n="Get started">Get started</span>
+          <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 12h16m-7-7 7 7-7 7"></path>
+          </svg>
+        </a>
+      </div>
+      <div class="panel short-film" id="video">
+        <a
+          class="mini"
+          href="https://www.youtube.com/watch?v=vfTbYTnHQdA"
+          target="_blank"
+          rel="noopener"
+          data-video-id="vfTbYTnHQdA"
+          aria-haspopup="dialog"
+          data-track-event="demo_video_requested"
+          data-track-location="hero"
+        >
+          <span>
+            <img src="images/demo-thumb-480.webp" width="480" height="270" alt="">
+            <svg class="icon i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"></path></svg>
+          </span>
+          <span>
+            <span data-i18n="Play the demo">Play the demo</span>
+            <small><span data-i18n="Watch the YouTube demo">Watch the YouTube demo</span></small>
+          </span>
+        </a>
+      </div>
+      <a class="panel lilac cgm-tile" href="#sources">
+        <span>
+          <svg class="icon i-wifi" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M9 16a5 5 0 0 1 6 0M12 20h.01"></path>
+          </svg>
+          <span data-i18n="Compatibility">Compatibility</span>
+        </span>
+        <strong data-i18n="Check my CGM">Check my CGM</strong>
+        <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"></path></svg>
+      </a>
+    </section>
+    <section class="block wrap sources" id="sources">
+      <div>
+        <div class="tag"><span data-i18n="Compatibility">Compatibility</span></div>
+        <h2><span data-i18n="Supported CGMs &amp; services">Supported CGMs &amp; services</span></h2>
+        <ul class="source-links">
+          <li>
+            <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="compatibility">
+              <span data-i18n="Connection guides">Connection guides</span>
+            </a>
+          </li>
+          <li>
+            <a
+              href="sugarpixel-alternative.html"
+              data-track-event="compare_link_clicked"
+              data-track-location="compatibility"
+            >
+              <span data-i18n="Compare SugarClock and SugarPixel">Compare SugarClock and SugarPixel</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+      <div class="rails">
+        <details>
+          <summary>
+            <span>
+              Dexcom
+              <small>Dexcom Share</small>
+            </span>
+          </summary>
+          <p>
+            <span data-i18n="Enable Share on the Dexcom account that uploads your readings. Use that account to connect your clock.">Enable Share on the Dexcom account that uploads your readings. Use that account to connect your clock.</span>
+          </p>
+          <a
+            href="dexcom-blood-sugar-clock.html"
+            data-track-event="guide_link_clicked"
+            data-track-location="compatibility"
+          >
+            <span data-i18n="Read the Dexcom guide">Read the Dexcom guide</span>
+          </a>
+        </details>
+        <details>
+          <summary>
+            <span>
+              FreeStyle Libre
+              <small>LibreLinkUp</small>
+            </span>
+          </summary>
+          <p>
+            <span data-i18n="Use a LibreLinkUp follower account and choose the person whose readings you want to display.">Use a LibreLinkUp follower account and choose the person whose readings you want to display.</span>
+          </p>
+          <a
+            href="freestyle-libre-display.html"
+            data-track-event="guide_link_clicked"
+            data-track-location="compatibility"
+          >
+            <span data-i18n="Read the FreeStyle Libre guide">Read the FreeStyle Libre guide</span>
+          </a>
+        </details>
+        <details>
+          <summary>
+            <span>
+              Nightscout
+              <small><span data-i18n="Custom JSON adapter">Custom JSON adapter</span></small>
+            </span>
+          </summary>
+          <p>
+            <span data-i18n="An adapter must convert Nightscout entries to SugarClock’s JSON format. A raw entries URL won’t work.">An adapter must convert Nightscout entries to SugarClock’s JSON format. A raw entries URL won’t work.</span>
+          </p>
+          <a href="nightscout-clock.html" data-track-event="guide_link_clicked" data-track-location="compatibility">
+            <span data-i18n="Read the Nightscout guide">Read the Nightscout guide</span>
+          </a>
+        </details>
+      </div>
+      <div class="feedback">
+        <p>
+          <strong data-i18n="Don’t see your CGM?">Don’t see your CGM?</strong>
+          <span data-i18n="Tell us which model you’d like us to support.">Tell us which model you’d like us to support.</span>
+        </p>
+        <ul class="feedback-options">
+          <li>
+            <span data-i18n="Email us:">Email us:</span>
+            <span class="email-option" dir="ltr">
+              <a href="mailto:feedback@sugarclock.com?subject=SugarClock%20CGM%20request">feedback@sugarclock.com</a>
+              <button
+                hidden
+                data-copy-email
+                aria-label="Copy feedback email address"
+                data-i18n-aria-label="Copy feedback email address"
+              >
+                <svg class="icon i-copy" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 8h12v13H8zM4 16V3h12"></path>
+                </svg>
+              </button>
+            </span>
+          </li>
+          <li class="issue-option">
+            <a
+              href="https://github.com/cdemeke/SugarClock/issues/new?title=CGM+support+request&amp;body=Please+add+support+for+%5BCGM+brand+and+model%5D."
+              target="_blank"
+              rel="noopener"
+              data-track-event="support_link_clicked"
+              data-track-location="compatibility"
+            >
+              <span data-i18n="File a GitHub issue">File a GitHub issue</span>
+            </a>
+          </li>
+        </ul>
+        <span role="status"></span>
       </div>
     </section>
-
-    <section id="why" class="section-py">
-      <div class="container">
-        <div class="section-header fade-up">
-          <span class="section-label"><span data-i18n="Why">Why</span></span>
-          <h2><span data-i18n="What makes SugarClock different">What makes SugarClock different</span></h2>
-          <p class="section-desc"><strong><span data-i18n="Most CGM displays are expensive, locked down, or hard to customize.">Most CGM displays are expensive, locked down, or hard to customize.</span></strong>
-            <span data-i18n="SugarClock is different: it is affordable, open, and made for everyday visibility.">SugarClock is different: it is affordable, open, and made for everyday visibility.</span></p>
-        </div>
-
-        <div class="comparison-shell fade-up delay-1">
-          <table class="comparison-table">
-            <thead>
-              <tr>
-                <th><span data-i18n="Traditional Solutions">Traditional Solutions</span></th>
-                <th class="highlight-col">SugarClock</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span data-i18n="$100-$200+ displays">$100-$200+ displays</span> <span class="detail"><span data-i18n="Dedicated devices can be expensive or hard to customize.">Dedicated devices can be expensive or hard to customize.</span></span></td>
-                <td class="highlight-col"><strong><span data-i18n="~$40 hardware">~$40 hardware</span></strong> <span class="detail"><span data-i18n="Built around the Ulanzi TC001 smart clock.">Built around the Ulanzi TC001 smart clock.</span></span> <a href="#buy-clock" class="table-link"><span data-i18n="Where to buy">Where to buy</span></a></td>
-              </tr>
-              <tr>
-                <td><span data-i18n="Closed software">Closed software</span> <span class="detail"><span data-i18n="Limited visibility into how data is fetched or shown.">Limited visibility into how data is fetched or shown.</span></span></td>
-                <td class="highlight-col"><strong><span data-i18n="Open source">Open source</span></strong> <span class="detail"><span data-i18n="MIT licensed firmware and web UI.">MIT licensed firmware and web UI.</span></span></td>
-              </tr>
-              <tr>
-                <td><span data-i18n="Configuration friction">Configuration friction</span> <span class="detail"><span data-i18n="Often requires vendor accounts or hidden settings.">Often requires vendor accounts or hidden settings.</span></span></td>
-                <td class="highlight-col"><strong><span data-i18n="Browser setup">Browser setup</span></strong> <span class="detail"><span data-i18n="Install from the web and configure locally.">Install from the web and configure locally.</span></span></td>
-              </tr>
-              <tr>
-                <td><span data-i18n="Narrow integrations">Narrow integrations</span> <span class="detail"><span data-i18n="Support can be tied to one ecosystem.">Support can be tied to one ecosystem.</span></span></td>
-                <td class="highlight-col"><strong><span data-i18n="Dexcom + Libre + Nightscout">Dexcom + Libre + Nightscout</span></strong> <span class="detail"><span data-i18n="Use Dexcom Share, LibreLinkUp, or any compatible JSON API.">Use Dexcom Share, LibreLinkUp, or any compatible JSON API.</span></span></td>
-              </tr>
-              <tr>
-                <td><span data-i18n="Hard to inspect">Hard to inspect</span> <span class="detail"><span data-i18n="You cannot always see what runs on the device.">You cannot always see what runs on the device.</span></span></td>
-                <td class="highlight-col"><strong><span data-i18n="Hackable">Hackable</span></strong> <span class="detail"><a href="https://github.com/cdemeke/SugarClock"
-                    target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="comparison"><span data-i18n="Read the source">Read the source</span></a> <span data-i18n="and make it yours.">and make it yours.</span></span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+    <section class="wrap block features" id="features">
+      <div id="why">
+        <div class="tag"><span data-i18n="On the clock">On the clock</span></div>
+        <h2><span data-i18n="Make it yours.">Make it yours.</span></h2>
+        <a class="under" href="app.html">
+          <span data-i18n="Explore the iOS companion">Explore the iOS companion</span>
+        </a>
+      </div>
+      <div class="rails">
+        <details>
+          <summary>
+            <span data-i18n="Numbers you can read from across the room">Numbers you can read from across the room</span>
+          </summary>
+          <p>
+            <span data-i18n="Choose mg/dL or mmol/L, set range colors and show a trend arrow. A separate color marks readings that have gone stale.">Choose mg/dL or mmol/L, set range colors and show a trend arrow. A separate color marks readings that have gone stale.</span>
+          </p>
+        </details>
+        <details>
+          <summary>
+            <span data-i18n="Light that changes with the room">Light that changes with the room</span>
+          </summary>
+          <p>
+            <span data-i18n="The clock can adjust to ambient light. Schedule a dimmer night mode for the hours you sleep.">The clock can adjust to ambient light. Schedule a dimmer night mode for the hours you sleep.</span>
+          </p>
+        </details>
+        <details>
+          <summary><span data-i18n="Alerts you can customize">Alerts you can customize</span></summary>
+          <p>
+            <span data-i18n="Set high, low and urgent alerts and snooze with a physical button. Data can be delayed or missing. Keep your CGM’s own alarms on.">Set high, low and urgent alerts and snooze with a physical button. Data can be delayed or missing. Keep your CGM’s own alarms on.</span>
+          </p>
+        </details>
+        <details>
+          <summary><span data-i18n="More than the number">More than the number</span></summary>
+          <p>
+            <span data-i18n="Rotate through weather, time, countdowns and seven Pixel Companions. You choose which screens to include.">Rotate through weather, time, countdowns and seven Pixel Companions. You choose which screens to include.</span>
+          </p>
+        </details>
       </div>
     </section>
-
-    <section id="process" class="section-py">
-      <div class="container">
-        <div class="section-header fade-up">
-          <span class="section-label"><span data-i18n="Process">Process</span></span>
-          <h2><span data-i18n="From clock to CGM display">From clock to CGM display</span></h2>
-          <p class="section-desc"><span data-i18n="Setup takes about 5 minutes and does not require coding.">Setup takes about 5 minutes and does not require coding.</span></p>
+    <section id="process" class="setup">
+      <div class="wrap">
+        <div class="start" id="setup">
+          <div class="tag"><span data-i18n="Installation">Installation</span></div>
+          <h2><span data-i18n="Set up SugarClock.">Set up SugarClock.</span></h2>
+          <p>
+            <span data-i18n="Free, open-source software. No coding or SugarClock subscription required.">Free, open-source software. No coding or SugarClock subscription required.</span>
+          </p>
         </div>
-
-        <div class="process-grid fade-up delay-1">
-          <article class="process-card" id="buy-clock">
-            <i data-feather="shopping-bag"></i>
-            <h3><span data-i18n="Pick up a compatible clock">Pick up a compatible clock</span></h3>
-            <p><span data-i18n="Start with the affordable Ulanzi TC001 smart pixel clock.">Start with the affordable Ulanzi TC001 smart pixel clock.</span></p>
-            <div class="buy-links">
-              <span><span data-i18n="Buy from">Buy from</span></span>
-              <a href="https://www.amazon.com/ULANZI-TC001-Smart-Pixel-Clock/dp/B0CXX91TY5" target="_blank"
-                rel="noopener" data-track-event="purchase_link_clicked" data-track-vendor="amazon"><span data-i18n="Amazon.com">Amazon.com</span></a>
-              <a href="https://www.ulanzi.com/products/ulanzi-pixel-smart-clock-2882" target="_blank"
-                rel="noopener" data-track-event="purchase_link_clicked" data-track-vendor="ulanzi"><span data-i18n="Ulanzi">Ulanzi</span></a>
-            </div>
-          </article>
-
-          <article class="process-card">
-            <i data-feather="hard-drive"></i>
-            <h3><span data-i18n="Plug it into your computer">Plug it into your computer</span></h3>
-            <p><span data-i18n="Use a USB-C data cable so your browser can see the clock.">Use a USB-C data cable so your browser can see the clock.</span></p>
-          </article>
-
-          <article class="process-card">
-            <i data-feather="download-cloud"></i>
-            <h3><span data-i18n="Install SugarClock directly from your browser">Install SugarClock directly from your browser</span></h3>
-            <p><span data-i18n="Click Install and follow the guided prompts. No terminal or coding.">Click Install and follow the guided prompts. No terminal or coding.</span></p>
-            <a href="#install" class="card-link" data-track-event="install_cta_clicked" data-track-location="process"><span data-i18n="Go to install">Go to install</span></a>
-          </article>
-
-          <article class="process-card">
-            <i data-feather="activity"></i>
-            <h3><span data-i18n="Connect your CGM data">Connect your CGM data</span></h3>
-            <p><span data-i18n="Add Dexcom Share, LibreLinkUp, or Nightscout details on the clock&#x27;s local setup page.">Add Dexcom Share, LibreLinkUp, or Nightscout details on the clock's local setup page.</span></p>
-          </article>
-
-          <article class="process-card">
-            <i data-feather="sliders"></i>
-            <h3><span data-i18n="Choose your display settings">Choose your display settings</span></h3>
-            <p><span data-i18n="Set units, brightness, ranges, and the display style that works for your space.">Set units, brightness, ranges, and the display style that works for your space.</span></p>
-          </article>
-
-          <article class="process-card">
-            <i data-feather="home"></i>
-            <h3><span data-i18n="Put it where your family can see it">Put it where your family can see it</span></h3>
-            <p><span data-i18n="Place it on a desk, nightstand, kitchen counter, or caregiver station.">Place it on a desk, nightstand, kitchen counter, or caregiver station.</span></p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section-py"><div class="container"><aside class="guide-links" lang="en" aria-label="Connection guides in English"><h2>Connect your CGM data</h2><p>Step-by-step connection guides (English):</p><ul><li><a href="dexcom-blood-sugar-clock.html">Dexcom Share blood sugar clock</a></li><li><a href="freestyle-libre-display.html">FreeStyle Libre display via LibreLinkUp</a></li><li><a href="nightscout-clock.html">Nightscout via a custom JSON adapter</a></li></ul><p><a href="guides.html">Browse all connection guides →</a></p></aside></div></section>
-
-    <section id="install" class="section-py install-section">
-      <div class="container">
-        <div class="section-header fade-up">
-          <span class="section-label"><span data-i18n="Install">Install</span></span>
-          <h2><span data-i18n="You&#x27;re a few minutes away from a working display.">You're a few minutes away from a working display.</span></h2>
-          <p class="section-desc"><span data-i18n="Use Chrome or Edge on a computer. SugarClock guides you through each step, and the Mac setup app is available when browser installation is not supported.">Use Chrome or Edge on a computer. SugarClock guides you through each step,
-            and the Mac setup app is available when browser installation is not supported.</span></p>
-        </div>
-
-        <aside class="install-panel clean-card" aria-label="Installation reporting notice" data-i18n-aria-label="Installation reporting notice">
-          <h3 id="installation-reporting"><span data-i18n="Built-in installation reporting">Built-in installation reporting</span></h3>
-          <p><span data-i18n="SugarClock automatically sends its random installation ID, firmware version, activity and health, configured data source (Dexcom, Libre, custom or demo), and enabled features such as weather and display pet to the fleet service. The administrator can view individual installations and add nicknames. Your network address may be used to estimate city and country.">SugarClock automatically sends its random installation ID, firmware version, activity and health,
-            configured data source (Dexcom, Libre, custom or demo), and enabled features such as weather and
-            display pet to the fleet service. The administrator can view individual installations and add nicknames.
-            Your network address may be used to estimate city and country.</span></p>
-          <p><span data-i18n="Reporting cannot be switched off. These linked records are pseudonymous, not anonymous. Fleet reports exclude glucose readings, account credentials, Wi-Fi names, and your configured weather location. Automatic updates follow the administrator’s stable rollout; selected test clocks may receive candidates.">Reporting cannot be switched off. These linked records are pseudonymous, not anonymous.
-            Fleet reports exclude glucose readings, account credentials, Wi-Fi names, and your configured weather location.
-            Automatic updates follow the administrator’s stable rollout; selected test clocks may receive candidates.</span></p>
-        </aside>
-
-        <div id="mac-app-card" class="install-panel clean-card install-flash-card hidden-initial fade-up delay-1">
-          <div class="install-flash-inner">
-            <div class="install-flash-header">
-              <div class="feature-icon">
-                <i data-feather="monitor"></i>
+        <ol class="steps" id="hardware">
+          <li id="buy-clock">
+            <svg class="icon i-box" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 7 12 2l9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"></path>
+            </svg>
+            <div>
+              <h3><span data-i18n="Get the clock">Get the clock</span></h3>
+              <p>
+                <span data-i18n="You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.">You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.</span>
+              </p>
+              <div class="retail">
+                <a
+                  href="https://www.ulanzi.com/products/ulanzi-pixel-smart-clock-2882"
+                  target="_blank"
+                  rel="noopener"
+                  data-track-vendor="ulanzi"
+                  data-track-event="purchase_link_clicked"
+                  data-track-location="process"
+                >
+                  <span data-i18n="Ulanzi">Ulanzi</span>
+                </a>
+                <a
+                  href="https://www.amazon.com/ULANZI-TC001-Smart-Pixel-Clock/dp/B0CXX91TY5"
+                  target="_blank"
+                  rel="noopener"
+                  data-track-vendor="amazon"
+                  data-track-event="purchase_link_clicked"
+                  data-track-location="process"
+                >
+                  <img class="amazon-icon" src="images/amazon.png" width="20" height="20" alt="">
+                  <span data-i18n="Amazon.com">Amazon.com</span>
+                </a>
               </div>
-              <div>
-                <h2><span data-i18n="Install with the Mac App">Install with the Mac App</span></h2>
-                <p class="text-muted text-sm"><span data-i18n="Your browser does not support direct USB installation, so the app walks you through the same setup.">Your browser does not support direct USB installation, so the app walks
-                  you through the same setup.</span></p>
-              </div>
             </div>
-
-            <ol class="install-prereq-list">
-              <li><strong><span data-i18n="Download and open">Download and open</span></strong> <span data-i18n="the SugarClock Setup app on your Mac.">the SugarClock Setup app on your Mac.</span></li>
-              <li><strong><span data-i18n="Plug in the clock">Plug in the clock</span></strong> <span data-i18n="with a USB-C data cable.">with a USB-C data cable.</span></li>
-              <li><strong><span data-i18n="Follow the prompts">Follow the prompts</span></strong> <span data-i18n="to install SugarClock and connect Wi-Fi.">to install SugarClock and connect Wi-Fi.</span></li>
-            </ol>
-
-            <div class="install-button-wrap">
-              <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener"
-                class="btn btn-lg" data-track-event="installer_download_clicked" data-track-location="install" data-track-method="mac">
-                <i data-feather="download"></i>
-                <span data-i18n="Download Mac App">Download Mac App</span>
+          </li>
+          <li>
+            <svg class="icon i-usb" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 3h8v5H8zM6 8h12v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4ZM12 17v5"></path>
+            </svg>
+            <div>
+              <h3><span data-i18n="Install in your browser">Install in your browser</span></h3>
+              <p>
+                <span data-i18n="Connect the clock to a computer. In Chrome or Edge, open the installer and select the clock. A few beeps are normal.">Connect the clock to a computer. In Chrome or Edge, open the installer and select the clock. A few beeps are normal.</span>
+              </p>
+              <a href="#install" data-track-event="install_cta_clicked" data-track-location="process">
+                <span data-i18n="Open browser installer">Open browser installer</span>
+              </a>
+            </div>
+          </li>
+          <li>
+            <svg class="icon i-wifi" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M9 16a5 5 0 0 1 6 0M12 20h.01"></path>
+            </svg>
+            <div>
+              <h3><span data-i18n="Connect your CGM">Connect your CGM</span></h3>
+              <p>
+                <span data-i18n="Follow the clock’s prompts to join 2.4 GHz Wi-Fi. Open the local address it shows and choose your data source.">Follow the clock’s prompts to join 2.4 GHz Wi-Fi. Open the local address it shows and choose your data source.</span>
+              </p>
+              <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="process">
+                <span data-i18n="Connection guides">Connection guides</span>
+              </a>
+            </div>
+          </li>
+        </ol>
+        <div class="ready" id="install">
+          <div class="install-intro">
+            <h3><span data-i18n="Ready to install?">Ready to install?</span></h3>
+            <p>
+              <span data-i18n="Use Chrome or Edge on a computer with a USB-C data cable.">Use Chrome or Edge on a computer with a USB-C data cable.</span>
+            </p>
+            <p class="install-help" id="desktop-browser-card" hidden>
+              <span data-i18n="Open this page in Chrome or Edge to connect over USB.">Open this page in Chrome or Edge to connect over USB.</span>
+            </p>
+            <p class="install-help" id="mobile-install-card" hidden>
+              <span data-i18n="On a phone or tablet, send this setup link to your computer and open it there.">On a phone or tablet, send this setup link to your computer and open it there.</span>
+            </p>
+            <noscript>Enable JavaScript to use the browser installer.</noscript>
+          </div>
+          <div class="desk">
+            <div class="actions">
+              <div id="web-flash-card" hidden>
+                <esp-web-install-button id="install-btn" manifest="manifest.json">
+                  <button
+                    id="web-install-activate"
+                    class="btn"
+                    type="button"
+                    slot="activate"
+                    disabled
+                    aria-busy="true"
+                    data-track-event="firmware_install_clicked"
+                    data-track-method="web"
+                  >
+                    <span data-i18n="Install SugarClock">Install SugarClock</span>
+                  </button>
+                </esp-web-install-button>
+              </div>
+              <button class="btn share-setup-link" hidden type="button">
+                <span data-i18n="Share setup link">Share setup link</span>
+              </button>
+              <button class="copy-setup-link" hidden type="button">
+                <span data-i18n="Copy setup link">Copy setup link</span>
+              </button>
+            </div>
+            <p class="copy-status" role="status"></p>
+            <p id="web-install-status" role="status"></p>
+            <div id="web-install-retry-wrap" hidden>
+              <button id="web-install-retry" class="btn" type="button"><span data-i18n="Retry">Retry</span></button>
+              <a href="https://github.com/cdemeke/SugarClock/releases/latest" target="_blank" rel="noopener">
+                <span>GitHub Releases</span>
               </a>
             </div>
           </div>
         </div>
-
-        <div id="web-flash-card" class="install-panel clean-card install-flash-card fade-up delay-1">
-          <div class="install-flash-inner">
-            <div class="install-flash-header">
-              <div class="feature-icon">
-                <i data-feather="zap"></i>
-              </div>
-              <div>
-                <h2><span data-i18n="Install SugarClock">Install SugarClock</span></h2>
-                <p class="text-muted text-sm"><span data-i18n="Browser-based setup for the Ulanzi TC001 smart pixel clock.">Browser-based setup for the Ulanzi TC001 smart pixel clock.</span></p>
-              </div>
-            </div>
-
-            <p class="install-prereq-note"><span data-i18n="These steps assume you already have a">These steps assume you already have a</span> <a href="#buy-clock"><span data-i18n="Ulanzi TC001 smart pixel clock">Ulanzi TC001
-                smart pixel clock</span></a><span data-i18n=". Need one first? Use the buying links above.">. Need one first? Use the buying links above.</span></p>
-
-            <ol class="install-prereq-list">
-              <li><strong><span data-i18n="Plug in the clock">Plug in the clock</span></strong> <span data-i18n="with a USB-C data cable.">with a USB-C data cable.</span></li>
-              <li><strong><span data-i18n="Click Install">Click Install</span></strong> <span data-i18n="and choose the clock when your browser asks.">and choose the clock when your browser asks.</span></li>
-              <li><strong><span data-i18n="Finish setup locally">Finish setup locally</span></strong> <span data-i18n="by following the prompt on the display.">by following the prompt on the display.</span></li>
-            </ol>
-
-            <div class="callout callout-info">
-              <div class="callout-icon"><i data-feather="volume-2"></i></div>
-              <div class="callout-text">
-                <strong><span data-i18n="You may hear beeping during installation.">You may hear beeping during installation.</span></strong> <span data-i18n="That is expected while the clock updates, and it stops when setup is complete.">That is expected while the clock updates,
-                and it stops when setup is complete.</span>
-              </div>
-            </div>
-
-            <div class="install-button-wrap">
-              <esp-web-install-button id="install-btn" manifest="manifest.json">
-                <button class="btn btn-lg" type="button" slot="activate" data-track-event="firmware_install_clicked" data-track-method="web">
-                  <i data-feather="zap"></i>
-                  <span data-i18n="Install SugarClock">Install SugarClock</span>
-                </button>
-              </esp-web-install-button>
-            </div>
-
-            <p class="text-muted text-sm text-center">
-              <span data-i18n="SugarClock is not a medical device. Use your CGM receiver, app, or meter for medical decisions.">SugarClock is not a medical device. Use your CGM receiver, app, or meter for medical decisions.</span>
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="cta-band">
-      <div class="container fade-up">
-        <h2><span data-i18n="Keep your number in sight.">Keep your number in sight.</span></h2>
-        <p><span data-i18n="Give yourself and your family a dedicated display for the number you check all day.">Give yourself and your family a dedicated display for the number you check all day.</span></p>
-        <div class="cta-actions">
-          <a href="#install" class="btn btn-primary" data-track-event="install_cta_clicked" data-track-location="bottom_cta"><span data-i18n="Install SugarClock">Install SugarClock</span></a>
-          <a href="faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="bottom_cta"><span data-i18n="Read FAQ">Read FAQ</span></a>
-        </div>
       </div>
     </section>
   </main>
-
+  <dialog id="demo" aria-labelledby="demo-title">
+    <div class="video-head">
+      <strong id="demo-title" data-i18n="SugarClock demo video">SugarClock demo video</strong>
+      <button data-stop aria-label="Close video" data-i18n-aria-label="Close video">
+        <svg class="icon i-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"></path></svg>
+      </button>
+    </div>
+    <div class="screen"></div>
+    <div class="video-foot">
+      <a href="https://www.youtube.com/watch?v=vfTbYTnHQdA" target="_blank" rel="noopener">
+        <span data-i18n="Open on YouTube">Open on YouTube</span>
+      </a>
+      <a href="#process" data-stop><span data-i18n="How it works">How it works</span></a>
+    </div>
+  </dialog>
   <footer class="site-footer">
     <div class="container">
-      <div class="footer-grid">
-        <div class="footer-brand-col">
-          <a href="./" class="nav-brand">
-            <img src="images/logo.png" alt="" class="nav-logo">
-            <span>SugarClock</span>
-          </a>
-          <p class="mt-3"><span data-i18n="An open-source DIY project for making glucose data more visible and accessible.">An open-source DIY project for making glucose data more visible and accessible.</span></p>
-        </div>
-        <div class="footer-links">
-          <h4><span data-i18n="Links">Links</span></h4>
+      <div class="footer-row">
+        <a href="./" class="nav-brand" aria-label="SugarClock home" data-i18n-aria-label="SugarClock home">
+          <picture>
+            <source srcset="images/logo.webp" type="image/webp">
+            <img src="images/logo.png" alt="" class="nav-logo" width="42" height="42">
+          </picture>
+          <span>SugarClock</span>
+        </a>
+        <nav aria-label="More resources">
           <ul>
-            <li><a href="app.html"><span data-i18n="App">App</span></a></li>
-            <li><a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer"><span data-i18n="FAQ">FAQ</span></a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock/issues" target="_blank" rel="noopener" data-track-event="support_link_clicked" data-track-location="footer"><span data-i18n="Issue Tracker">Issue Tracker</span></a></li>
-            <li><a href="https://github.com/cdemeke/SugarClock" target="_blank" rel="noopener" data-track-event="github_viewed" data-track-location="footer"><span data-i18n="Source Code">Source Code</span></a></li>
+            <li>
+              <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="footer">
+                <span data-i18n="Connection Guides">Connection Guides</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="sugarpixel-alternative.html"
+                data-track-event="compare_link_clicked"
+                data-track-location="footer"
+              >
+                <span data-i18n="Compare Displays">Compare Displays</span>
+              </a>
+            </li>
+            <li>
+              <a href="app.html"><span data-i18n="App">App</span></a>
+            </li>
+            <li>
+              <a href="faq.html" data-track-event="faq_link_clicked" data-track-location="footer">
+                <span data-i18n="FAQ">FAQ</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock/issues"
+                target="_blank"
+                rel="noopener"
+                data-track-event="support_link_clicked"
+                data-track-location="footer"
+              >
+                <span data-i18n="Issue Tracker">Issue Tracker</span>
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://github.com/cdemeke/SugarClock"
+                target="_blank"
+                rel="noopener"
+                data-track-event="github_viewed"
+                data-track-location="footer"
+              >
+                <span data-i18n="Source Code">Source Code</span>
+              </a>
+            </li>
+            <li>
+              <a href="privacy/"><span data-i18n="Privacy">Privacy</span></a>
+            </li>
+            <li>
+              <a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            </li>
           </ul>
-        </div>
-        <div class="footer-links">
-          <h4><span data-i18n="Project">Project</span></h4>
-          <p><a href="https://github.com/cdemeke/SugarClock/blob/main/LICENSE" target="_blank" rel="noopener"><span data-i18n="Released under the MIT License by SugarClock contributors.">Released under the MIT License by SugarClock contributors.</span></a></p>
-        </div>
+        </nav>
       </div>
       <div class="footer-bottom">
-        <p class="disclaimer text-sm"><strong data-i18n="Not a medical device.">Not a medical device.</strong> <span data-i18n="SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.">SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.</span></p>
-        <p><span data-i18n="© 2026 SugarClock Contributors.">&copy; 2026 SugarClock Contributors.</span></p>
+        <p class="disclaimer text-sm">
+          <strong data-i18n="Not a medical device.">Not a medical device.</strong>
+          <span data-i18n="SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.">SugarClock is an unofficial DIY project and is not affiliated with or endorsed by Dexcom, Abbott, Nightscout, or Ulanzi. Readings can be delayed or missing, and the clock may not sound alerts when its data is stale. Do not use SugarClock for treatment decisions or as a replacement for your CGM's own alarms; always confirm with your CGM receiver, app, or blood glucose meter.</span>
+        </p>
+        <p><span data-i18n="© 2026 SugarClock Contributors.">© 2026 SugarClock Contributors.</span></p>
       </div>
     </div>
   </footer>
-
-  <script>
-    feather.replace();
-
-    document.addEventListener("DOMContentLoaded", () => {
-      const observer = new IntersectionObserver((entries, obs) => {
-        entries.forEach(entry => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-            obs.unobserve(entry.target);
-          }
-        });
-      }, { threshold: 0.1 });
-
-      document.querySelectorAll(".fade-up").forEach(el => observer.observe(el));
-
-      // Scroll-spy: highlight the nav link for the section currently in view
-      const spySections = [...document.querySelectorAll("#why, #process")];
-      const navMap = {};
-      spySections.forEach(s => {
-        navMap[s.id] = document.querySelector('.nav-links a[href="#' + s.id + '"]');
-      });
-      const spyState = new Map();
-      const spyObserver = new IntersectionObserver(entries => {
-        entries.forEach(e => spyState.set(e.target.id, e.isIntersecting));
-        let activeId = null;
-        spySections.forEach(s => { if (!activeId && spyState.get(s.id)) activeId = s.id; });
-        Object.entries(navMap).forEach(([id, link]) => {
-          if (link) link.classList.toggle("active", id === activeId);
-        });
-      }, { rootMargin: "-45% 0px -50% 0px", threshold: 0 });
-      spySections.forEach(s => spyObserver.observe(s));
-
-      const facade = document.querySelector(".youtube-facade");
-      if (facade) {
-        facade.addEventListener("click", () => {
-          const iframe = document.createElement("iframe");
-          iframe.className = "youtube-embed";
-          iframe.src = "https://www.youtube-nocookie.com/embed/" + facade.dataset.videoId + "?autoplay=1&rel=0";
-          iframe.title = "SugarClock demo video";
-          iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
-          iframe.allowFullscreen = true;
-          facade.replaceWith(iframe);
-        });
-      }
-
-      if (!("serial" in navigator)) {
-        document.getElementById("web-flash-card").style.display = "none";
-        document.getElementById("mac-app-card").style.display = "block";
-        feather.replace();
-      }
-    });
-  </script>
 </body>
-
 </html>

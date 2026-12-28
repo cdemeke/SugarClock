@@ -79,18 +79,17 @@ strictly higher; selecting an older release does not downgrade firmware.
 controlled public rollouts. Test the exact signed bridge on physical clocks, then
 explicitly promote it to GitHub Latest for legacy auto-updaters. That one-time step
 is broad distribution, not a 10% trial. Latest remains pinned to the bridge while
-future releases use fleet targeting. This PR does not promote or publish a release.
+future releases use fleet targeting.
 
 ## Reporting and location
-
-Before each deployment, stop writes briefly and copy the SQLite database plus its WAL files from the named volume to encrypted storage. After deployment, require the container health check to pass, confirm `/healthz`, sign in through GitHub, verify the expected fleet count, and exercise one canary check-in before reopening enrollment or issuing commands.
-
 
 ### Remote configuration scope (management protocol 1)
 
 The queue accepts the device's validated remote subset: display brightness (1–255), display/time/unit switches, default mode, companion selection/style/colors, notification preferences, system-monitor preferences, low-glucose display lock, and auto-cycle settings. `fleet/sugarfleet/validation.py::CONFIG_FIELDS` defines exact names and bounds; the executable contract test compares every field with the firmware gate. Switches are JSON booleans. Unsupported fields reject the entire request before a command is inserted; valid fields are not silently split out of a mixed patch.
 
 Glucose thresholds, timezone and polling interval are not supported through `config_patch`; configure them locally. The local wire key is `poll_interval`; `poll_interval_sec` is a C++ member name, not a wire alias. Neither is accepted in fleet config patches. Secret/connectivity protection remains in place. Previously queued unsupported commands are not rewritten and may still fail on the device.
+
+The cosmetic allowlist also accepts the Boolean `night_disable_auto_cycle` preference on firmware that supports night-mode cycling pauses; Night Mode scheduling remains local.
 
 The contract regression compares server validation with the real firmware fleet gate and `config_patch` for every supported field's types and boundaries. CI runs it again after firmware dependencies are installed.
 Firmware reports every five minutes with jitter; legacy firmware polls faster.
@@ -108,11 +107,8 @@ Snapshots contain only reviewed booleans/categories: configured Dexcom/FreeStyle
 Libre/custom source, companion selection, weather, timer and other enabled features.
 They contain no glucose values, patient identifiers, credentials, SSIDs, source URLs,
 or weather city settings. This is pseudonymous per-installation reporting, not fully
-anonymous analytics. Reporting has no product opt-out. The
-[project website’s installation section](https://sugarclock.com/#install) explains
-what is reported and how network addresses may be used for approximate location.
-The device admin and Mac installer do not display that notice; users who install
-directly through the app may not see it.
+anonymous analytics. Reporting has no product opt-out. The service can use the
+network address to estimate the installation’s approximate location.
 Enabled-feature snapshots do not measure time spent using those features.
 
 Set `FLEET_IP_GEOLOCATION_ENABLED=1` to enable approximate city/country detection.
@@ -150,3 +146,25 @@ validation, battery and local-activity safeguards intact.
 Back up SQLite before upgrading (use the SQLite backup API, or stop writes and copy
 the database and WAL consistently). After deployment, verify `/healthz`, sign in,
 confirm expected device counts, and exercise a test clock before starting a rollout.
+
+## Local MCP server & scoped API tokens
+
+Agents can inspect fleet status, synchronize signed releases, and manage rollouts through a local `stdio` MCP server (`fleet/mcp_server.py`, pure Python 3 standard library — no extra packages required) instead of driving the web UI visually.
+
+1. **Enable API tokens on the Fleet server:** Set `FLEET_ADMIN_TOKENS_ENABLED=1` in `fleet/.env` and restart the service. Token authentication is disabled by default.
+2. **Mint a scoped token in the dashboard:** Sign into `/admin/tokens` with GitHub OAuth (token management is strictly browser-session-only and never accessible via bearer tokens). Pick a label per machine (for example `macbook-mcp`), select only the scopes you need (`read`, `releases:sync`, `rollouts:candidate`, and optionally `rollouts:stable`), and choose your allowlisted test clock UUID(s) if granting `rollouts:candidate`. Only the SHA-256 hash is stored in SQLite.
+3. **Store the token locally on each computer:**
+   ```bash
+   python3 -m fleet.mcp_server login --profile prod
+   ```
+   On macOS this stores the token in your local Keychain (`sugarclock-fleet-mcp`); on Linux/Windows it writes a `0600` file under `~/.config/sugarclock-fleet/`. Never commit tokens to Git.
+4. **Run the MCP server over `stdio`:**
+   ```bash
+   python3 -m fleet.mcp_server --url https://fleet.sugarclock.com --profile prod
+   ```
+   By default this exposes read, release-sync, and candidate tools only. Pass `--read-only` to expose only inspection tools, or `--enable-stable` to also register fleet-wide stable rollout tools (which still require a `rollouts:stable` token scope on the server).
+5. **Try it against the local synthetic demo:**
+   ```bash
+   python3 -m fleet.demo --demo-token-file /tmp/sugarclock-demo.token
+   python3 -m fleet.mcp_server check --url http://127.0.0.1:8081 --token-file /tmp/sugarclock-demo.token
+   ```

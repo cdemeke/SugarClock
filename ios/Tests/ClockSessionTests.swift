@@ -1475,14 +1475,30 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(server.requests.filter {$0=="POST 192.168.1.81/api/config"}.count,posts)
         model.suspend()
     }
-    func testLegacyWiFiReadbackNeverConfirmsLiveValuesAsSaved() async throws {
+    func testLegacyWiFiAcknowledgedSaveConfirmsMatchingReadback() async throws {
         let server=officeServer()
         let (model,radio,_,id)=fixture(server:server)
         radio.holdConnection=true
         await model.connect(id)
         var draft=model.settingsDraft;draft.setText("120",key:"brightness");model.setDraft(draft)
         await model.updateSettings(pollDelay:1_000_000)
-        try await model.refresh()
+        XCTAssertEqual(model.settings["brightness"] as? Int,120)
+        XCTAssertEqual(model.pendingChangeCount,0)
+        guard case .saved=model.saveReceipt(for:["brightness"])?.phase else {
+            model.suspend();return XCTFail("Acknowledged legacy Wi-Fi save should confirm on matching readback")
+        }
+        XCTAssertEqual(server.requests.filter {$0=="POST 192.168.1.81/api/config"}.count,1)
+        model.suspend()
+    }
+    func testLegacyWiFiUnacknowledgedOrMalformedMarkerRemainsUnconfirmed() async throws {
+        // Explicit malformed durability marker must still stay unconfirmed even after 200 OK.
+        let server=officeServer()
+        server.mutateClock(at:"192.168.1.81") {$0.config["configuration_saved"]="true"}
+        let (model,radio,_,id)=fixture(server:server)
+        radio.holdConnection=true
+        await model.connect(id)
+        var draft=model.settingsDraft;draft.setText("120",key:"brightness");model.setDraft(draft)
+        await model.updateSettings(pollDelay:1_000_000)
         XCTAssertEqual(model.settings["brightness"] as? Int,120)
         XCTAssertEqual(model.pendingChangeCount,1)
         XCTAssertEqual(model.saveReceipt(for:["brightness"])?.phase,.unconfirmed)
@@ -1857,10 +1873,11 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         let before=server.requests.count
         await model.refreshAvailability()
         func status(_ name:String)->String? {model.listStatus(for:model.clocks.first {$0.nickname==name}!)?.text}
-        XCTAssertEqual(status("Office"),"Connected via Wi-Fi")
+        XCTAssertEqual(status("Office"),"Connected")
+        XCTAssertEqual(model.connectionSummary,"Connected via Wi-Fi")
         XCTAssertEqual(model.listStatus(for:model.clocks[0])?.level,.connected)
-        XCTAssertEqual(status("Kitchen"),"Available on Wi-Fi")
-        XCTAssertEqual(status("Bedroom"),"Available on Wi-Fi","The search found it at its new address")
+        XCTAssertEqual(status("Kitchen"),"Connected")
+        XCTAssertEqual(status("Bedroom"),"Connected","The search found it at its new address")
         XCTAssertEqual(model.clocks.first {$0.nickname=="Bedroom"}?.host,"192.168.1.60")
         XCTAssertEqual(status("Garage"),"Not connected")
         XCTAssertEqual(model.listStatus(for:model.clocks.first {$0.nickname=="Garage"}!)?.level,.idle)

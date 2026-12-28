@@ -3,6 +3,7 @@
 
 #include "config_manager.h"
 #include "config_patch.h"
+#include "display.h"
 #include "sensitive_memory.h"
 #include <memory>
 #include <new>
@@ -29,6 +30,8 @@
 #include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <time.h>
+#include <ctype.h>
+#include <stdlib.h>
 #include <atomic>
 
 #ifndef SUGARCLOCK_VERSION
@@ -162,10 +165,10 @@ static void load_identity() {
 }
 
 static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient& plain,
-                          const String& url) {
+                          const String& url, uint32_t timeout_ms = 5000) {
     if (url.startsWith("https://")) {
         secure.setCACert(OTA_TRUSTED_ROOTS_PEM);
-        secure.setHandshakeTimeout(5);
+        secure.setHandshakeTimeout(timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
         return http.begin(secure, url);
     }
 #if SUGARCLOCK_FLEET_ALLOW_INSECURE
@@ -192,14 +195,15 @@ private:
 };
 
 static int post_json_to_base(const char* base_url, const char* path,
-                             const String& payload, String& response) {
+                             const String& payload, String& response,
+                             uint32_t timeout_ms = 5000) {
     String url = String(base_url) + path;
     WiFiClientSecure secure;
     WiFiClient plain;
     HTTPClient http;
-    if (!begin_request(http, secure, plain, url)) return -1;
-    http.setConnectTimeout(5000);
-    http.setTimeout(5000);
+    if (!begin_request(http, secure, plain, url, timeout_ms)) return -1;
+    http.setConnectTimeout(timeout_ms);
+    http.setTimeout(timeout_ms);
     http.setUserAgent(String("SugarClock/") + SUGARCLOCK_VERSION);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", String("Bearer ") + credential);
@@ -213,8 +217,9 @@ static int post_json_to_base(const char* base_url, const char* path,
     return code;
 }
 
-static int post_json(const char* path, const String& payload, String& response) {
-    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response);
+static int post_json(const char* path, const String& payload, String& response,
+                     uint32_t timeout_ms = 5000) {
+    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response, timeout_ms);
 }
 
 static bool post_result(const char* command_id, const char* status,
@@ -245,6 +250,7 @@ static bool save_pending_ota(const char* command_id, const char* version, const 
     pending_manual_install = false;
     pending_is_target = true;
     pending_from_boot = false;
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
     prefs.remove("ota_outcome");
@@ -261,6 +267,7 @@ static void clear_pending_ota() {
     pending_manual_install = false;
     pending_ota_command[0] = '\0';
     pending_ota_version[0] = '\0';
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (prefs.begin(FLEET_NAMESPACE, false)) {
         prefs.remove("ota_cmd");
@@ -292,6 +299,7 @@ static bool report_pending_ota() {
         status = pending_is_target ? "boot_validated" : "succeeded";
         if (strcmp(pending_ota_channel, "stable") == 0 || strcmp(pending_ota_channel, "preview") == 0) {
             copy_text(channel, sizeof(channel), pending_ota_channel);
+            DisplayFlashGuard display_guard;
             Preferences prefs;
             if (prefs.begin(FLEET_NAMESPACE, false)) {
                 prefs.putString("channel", channel);
@@ -342,10 +350,13 @@ static bool register_device(uint32_t& next_seconds) {
     if (deserializeJson(result, response) || !result["status"].is<const char*>()) return false;
     next_seconds = result["next_checkin_seconds"] | 300;
     registered = true;
-    Preferences prefs;
-    if (prefs.begin(FLEET_NAMESPACE, false)) {
-        prefs.putBool("registered", true);
-        prefs.end();
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (prefs.begin(FLEET_NAMESPACE, false)) {
+            prefs.putBool("registered", true);
+            prefs.end();
+        }
     }
     Serial.printf("[FLEET] Registered installation %s\n", installation_id);
     return true;
@@ -368,9 +379,13 @@ static const char* signal_bucket() {
 }
 
 static bool minute_in_window() {
-    if (!maintenance_custom) return time_get_hour() == config_get().auto_update_hour;
+    int hour = time_get_hour();
+    if (hour < 0) return false;
+    if (!maintenance_custom) return hour == config_get().auto_update_hour;
     int day = time_get_weekday();
-    int minute = time_get_hour() * 60 + time_get_minute();
+    int min = time_get_minute();
+    if (day < 0 || min < 0) return false;
+    int minute = hour * 60 + min;
     if (maintenance_start == maintenance_end) return (maintenance_days & (1U << day)) != 0;
     if (maintenance_start < maintenance_end) {
         return (maintenance_days & (1U << day)) &&
@@ -387,6 +402,10 @@ static bool save_maintenance(JsonObjectConst payload) {
     const char* end = payload["end"] | "";
     if (strlen(timezone) == 0 || strlen(timezone) >= sizeof(config_get().timezone) ||
         strlen(start) != 5 || strlen(end) != 5 || start[2] != ':' || end[2] != ':' ||
+        !isdigit((unsigned char)start[0]) || !isdigit((unsigned char)start[1]) ||
+        !isdigit((unsigned char)start[3]) || !isdigit((unsigned char)start[4]) ||
+        !isdigit((unsigned char)end[0]) || !isdigit((unsigned char)end[1]) ||
+        !isdigit((unsigned char)end[3]) || !isdigit((unsigned char)end[4]) ||
         !payload["days"].is<JsonArrayConst>() || !payload["automatic_install"].is<bool>()) return false;
     int start_hour = (start[0] - '0') * 10 + start[1] - '0';
     int start_minute = (start[3] - '0') * 10 + start[4] - '0';
@@ -409,7 +428,10 @@ static bool save_maintenance(JsonObjectConst payload) {
     copy_text(cfg.timezone, sizeof(cfg.timezone), timezone);
     cfg.auto_update_enabled = maintenance_automatic;
     cfg.auto_update_hour = start_hour;
+    setenv("TZ", cfg.timezone, 1);
+    tzset();
     config_save();
+    DisplayFlashGuard display_guard;
     Preferences prefs;
     if (prefs.begin(FLEET_NAMESPACE, false)) {
         prefs.putUChar("window_days", maintenance_days);
@@ -447,6 +469,7 @@ static bool apply_config_patch(JsonObjectConst changes) {
             (strcmp(name, "ambient_seasonal") == 0 && value.is<bool>()) ||
             (strcmp(name, "notify_enabled") == 0 && value.is<bool>()) ||
             (strcmp(name, "glucose_only_when_low") == 0 && value.is<bool>()) ||
+            (strcmp(name, "night_disable_auto_cycle") == 0 && value.is<bool>()) ||
             (strcmp(name, "auto_cycle_enabled") == 0 && value.is<bool>()) ||
             (strcmp(name, "auto_cycle_sec") == 0 && value.is<int>() && value.as<int>() >= 3 && value.as<int>() <= 300);
         if (!valid) return false;
@@ -485,10 +508,13 @@ static bool handle_command(JsonObjectConst command) {
         if (strcmp(value, "stable") != 0 && strcmp(value, "preview") != 0)
             return post_result(id, "failed", "invalid_channel");
         copy_text(channel, sizeof(channel), value);
-        Preferences prefs;
-        if (prefs.begin(FLEET_NAMESPACE, false)) {
-            prefs.putString("channel", channel);
-            prefs.end();
+        {
+            DisplayFlashGuard display_guard;
+            Preferences prefs;
+            if (prefs.begin(FLEET_NAMESPACE, false)) {
+                prefs.putString("channel", channel);
+                prefs.end();
+            }
         }
         return post_result(id, "succeeded");
     }
@@ -561,7 +587,11 @@ bool fleet_authorize_update(const char* manifest_url, const char* version,
     String body, response;
     serializeJson(doc, body);
     String path = String("/device/v1/updates/") + pending_ota_command + "/authorize";
-    if (post_json(path.c_str(), body, response) != 200) return false;
+    int code = post_json(path.c_str(), body, response, 10000);
+    if (code != 200) {
+        Serial.printf("[FLEET] Authorize failed: HTTP %d\n", code);
+        return false;
+    }
     JsonDocument result;
     if (deserializeJson(result, response) || !(result["authorized"] | false) ||
         (result["expires_at"] | 0L) <= time(nullptr)) return false;
@@ -571,10 +601,14 @@ bool fleet_authorize_update(const char* manifest_url, const char* version,
         strcmp(offer["version"] | "", version) ||
         strcmp(offer["channel"] | "", release_channel) ||
         strcmp(offer["sha256"] | "", sha256)) return false;
-    Preferences prefs;
-    if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
-    bool saved = prefs.putBool("ota_started", true);
-    prefs.end();
+    bool saved = false;
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (!prefs.begin(FLEET_NAMESPACE, false)) return false;
+        saved = prefs.putBool("ota_started", true);
+        prefs.end();
+    }
     if (!saved) return false;
     pending_install_authorized = true;
     authorization_expires_at = result["expires_at"] | 0L;
@@ -645,6 +679,7 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     int code = post_json("/device/v1/check-in", payload, response);
     if (code == 401 || code == 404) {
         registered = false;
+        DisplayFlashGuard display_guard;
         Preferences prefs;
         if (prefs.begin(FLEET_NAMESPACE, false)) {
             prefs.putBool("registered", false);
@@ -705,11 +740,12 @@ static void fleet_worker(void*) {
     // explicit request's failure is published separately before pending clears.
     if (local_request_pending) local_request_failed = !ok;
     local_request_pending = false;
-    ble_release_network();worker_running = false;
     if (!ota_is_busy()) {
         http_set_paused(false);
         weather_set_paused(false);
     }
+    ble_release_network();
+    worker_running = false;
     if (restart_requested) {
         delay(500);
         ESP.restart();
@@ -789,11 +825,14 @@ bool fleet_record_update_outcome(bool deferred, const char* error) {
     copy_text(pending_outcome_reason, sizeof(pending_outcome_reason),
               transient ? "transient_update_error" : deferred ? "local_safety" : "update_failed");
     copy_text(pending_outcome, sizeof(pending_outcome), deferred ? "deferred" : "failed");
-    Preferences prefs;
-    if (prefs.begin(FLEET_NAMESPACE, false)) {
-        prefs.putString("ota_outcome", pending_outcome);
-        prefs.putString("ota_reason", pending_outcome_reason);
-        prefs.end();
+    {
+        DisplayFlashGuard display_guard;
+        Preferences prefs;
+        if (prefs.begin(FLEET_NAMESPACE, false)) {
+            prefs.putString("ota_outcome", pending_outcome);
+            prefs.putString("ota_reason", pending_outcome_reason);
+            prefs.end();
+        }
     }
     next_attempt_ms = millis();
     return deferred;

@@ -1,6 +1,8 @@
 #include "config_manager.h"
+#include "alarm_pattern.h"
 #include "config_transaction.h"
 #include "companion.h"
+#include "display.h"
 #include <Preferences.h>
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -84,9 +86,12 @@ static void config_set_defaults() {
 
     // Alerts
     config.alert_enabled = false;
+    config.alert_mode = 0;
     config.alert_low = 70;
     config.alert_high = 250;
     config.alert_snooze_min = 15;
+    config.alarm_hz = ALARM_DEFAULT_HZ;
+    config.alarm_style = 0;
 
     // Theme colors
     config.color_urgent_low  = 0xEA4335;
@@ -156,6 +161,8 @@ static void config_set_defaults() {
     config.auto_update_enabled = true;
     config.auto_update_hour = 3;
 
+    config.device_name[0] = '\0';
+
     config.magic = CONFIG_MAGIC;
 }
 
@@ -215,23 +222,28 @@ static void config_check_littlefs_overlay() {
     if (doc["glucose_enabled"].is<bool>()) config.glucose_enabled = doc["glucose_enabled"];
     if (!config.glucose_enabled) config.alert_enabled=false;
     if (doc["data_source"].is<int>())            config.data_source = doc["data_source"];
-    if (doc["dexcom_username"].is<const char*>()) strncpy(config.dexcom_username, doc["dexcom_username"], sizeof(config.dexcom_username));
-    if (doc["dexcom_password"].is<const char*>()) strncpy(config.dexcom_password, doc["dexcom_password"], sizeof(config.dexcom_password));
+    if (doc["dexcom_username"].is<const char*>()) { strncpy(config.dexcom_username, doc["dexcom_username"], sizeof(config.dexcom_username) - 1); config.dexcom_username[sizeof(config.dexcom_username) - 1] = '\0'; }
+    if (doc["dexcom_password"].is<const char*>()) { strncpy(config.dexcom_password, doc["dexcom_password"], sizeof(config.dexcom_password) - 1); config.dexcom_password[sizeof(config.dexcom_password) - 1] = '\0'; }
     if (doc["dexcom_server"].is<const char*>()) {
         const char* srv = doc["dexcom_server"];
         config.dexcom_us = (strcmp(srv, "US") == 0);
     }
     config_update_libre_credentials(config, doc["libre_email"] | (const char*)nullptr,
                                    doc["libre_password"] | (const char*)nullptr);
-    if (doc["server_url"].is<const char*>())     strncpy(config.server_url, doc["server_url"], sizeof(config.server_url));
-    if (doc["auth_token"].is<const char*>())     strncpy(config.auth_token, doc["auth_token"], sizeof(config.auth_token));
-    if (doc["timezone"].is<const char*>())       strncpy(config.timezone, doc["timezone"], sizeof(config.timezone));
+    if (doc["server_url"].is<const char*>())     { strncpy(config.server_url, doc["server_url"], sizeof(config.server_url) - 1); config.server_url[sizeof(config.server_url) - 1] = '\0'; }
+    if (doc["auth_token"].is<const char*>())     { strncpy(config.auth_token, doc["auth_token"], sizeof(config.auth_token) - 1); config.auth_token[sizeof(config.auth_token) - 1] = '\0'; }
+    if (doc["timezone"].is<const char*>())       { strncpy(config.timezone, doc["timezone"], sizeof(config.timezone) - 1); config.timezone[sizeof(config.timezone) - 1] = '\0'; }
     if (doc["time_display_enabled"].is<bool>()) config.time_display_enabled = doc["time_display_enabled"];
     if (doc["glucose_only_when_low"].is<bool>()) config.glucose_only_when_low = doc["glucose_only_when_low"];
     if (doc["use_mmol"].is<bool>())              config.use_mmol = doc["use_mmol"];
     if (doc["brightness"].is<int>())             config.brightness = doc["brightness"];
+    if (doc["alert_mode"].is<int>()) {
+        int mode = doc["alert_mode"];
+        if (mode >= 0 && mode <= 2) config.alert_mode = mode;
+    }
     if (doc["alert_low"].is<int>())              config.alert_low = doc["alert_low"];
     if (doc["alert_high"].is<int>())             config.alert_high = doc["alert_high"];
+    if (doc["device_name"].is<const char*>())    { strncpy(config.device_name, doc["device_name"], sizeof(config.device_name) - 1); config.device_name[sizeof(config.device_name) - 1] = '\0'; }
     config_save();
     Serial.println("[CONFIG] Applied config.json overlay from LittleFS");
 
@@ -305,9 +317,15 @@ void config_init() {
 
         // Alerts
         config.alert_enabled = config.glucose_enabled && prefs.getBool("alert_en", false);
+        config.alert_mode = prefs.getInt("alert_mode", 0);
+        if (config.alert_mode < 0 || config.alert_mode > 2) config.alert_mode = 0;
         config.alert_low = prefs.getInt("alert_low", 70);
         config.alert_high = prefs.getInt("alert_high", 250);
         config.alert_snooze_min = prefs.getInt("alert_snz", 15);
+        config.alarm_hz = prefs.getInt("alarm_hz", ALARM_DEFAULT_HZ);
+        if (config.alarm_hz < 200 || config.alarm_hz > 8000) config.alarm_hz = ALARM_DEFAULT_HZ;
+        config.alarm_style = prefs.getInt("alarm_style", 0);
+        if (config.alarm_style < 0 || config.alarm_style >= ALARM_STYLE_COUNT) config.alarm_style = 0;
 
         // Theme colors
         config.color_urgent_low  = prefs.getUInt("c_ulow", 0xEA4335);
@@ -391,6 +409,8 @@ void config_init() {
             config.auto_update_hour = 3;
         }
 
+        prefs.getString("dev_name", config.device_name, sizeof(config.device_name));
+
         config.magic = CONFIG_MAGIC;
 
         // Enforce minimum poll interval
@@ -405,7 +425,9 @@ void config_init() {
     const size_t journal_size=prefs.getBytesLength(journal_key);
     static_assert(alignof(AppConfig)==4,"Legacy journal migration requires the ESP32 layout");
     const size_t legacy_size=offsetof(AppConfig,glucose_enabled);
-    if(journal_size==sizeof(AppConfig) || journal_size==offsetof(AppConfig,night_disable_auto_cycle) || journal_size==legacy_size || journal_size==offsetof(AppConfig,ambient_style)) {
+    if(journal_size==sizeof(AppConfig) || journal_size==legacy_size ||
+       journal_size==offsetof(AppConfig,ambient_style) || journal_size==offsetof(AppConfig,alert_mode) ||
+       journal_size==offsetof(AppConfig,device_name) || journal_size==offsetof(AppConfig,night_disable_auto_cycle)) {
         AppConfig recovered=config;
         recovered.glucose_enabled=true;
         if(prefs.getBytes(journal_key, &recovered,journal_size)==journal_size && recovered.magic==CONFIG_MAGIC) {
@@ -426,6 +448,7 @@ void config_init() {
 
 bool config_save() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     auto result=config_transaction(
       [] {return prefs.putBytes("pending_v2",&config,sizeof(config))==sizeof(config);},
       [] {
@@ -490,9 +513,12 @@ bool config_save() {
 
     // Alerts
     ok = (prefs.putBool("alert_en", config.alert_enabled) > 0) && ok;
+    ok = (prefs.putInt("alert_mode", config.alert_mode) > 0) && ok;
     ok = (prefs.putInt("alert_low", config.alert_low) > 0) && ok;
     ok = (prefs.putInt("alert_high", config.alert_high) > 0) && ok;
     ok = (prefs.putInt("alert_snz", config.alert_snooze_min) > 0) && ok;
+    ok = (prefs.putInt("alarm_hz", config.alarm_hz) > 0) && ok;
+    ok = (prefs.putInt("alarm_style", config.alarm_style) > 0) && ok;
 
     // Theme colors
     ok = (prefs.putUInt("c_ulow", config.color_urgent_low) > 0) && ok;
@@ -564,6 +590,8 @@ bool config_save() {
     ok = (prefs.putBool("acyc_noff", config.night_disable_auto_cycle) > 0) && ok;
     ok = (prefs.putBool("ota_auto", config.auto_update_enabled) > 0) && ok;
     ok = (prefs.putInt("ota_hour", config.auto_update_hour) > 0) && ok;
+    ok = (prefs.putString("dev_name", config.device_name) == strlen(config.device_name)) && ok;
+    ok = (prefs.getString("dev_name", "__missing__") == config.device_name) && ok;
 
     // Journal is retained on failure for recovery; do not report a saved value.
     return ok;
@@ -586,10 +614,11 @@ bool config_save() {
 }
 
 bool config_bond_reset_pending() {ConfigGuard guard;return prefs.getBool("ble_reset",false);}
-void config_bond_reset_finished() {ConfigGuard guard;prefs.remove("ble_reset");}
+void config_bond_reset_finished() {ConfigGuard guard;DisplayFlashGuard display_guard;prefs.remove("ble_reset");}
 
 void config_reset() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     Serial.println("[CONFIG] Factory reset");
     prefs.clear();
     prefs.putBool("ble_reset",true); // Consumed by BLE on the post-reset boot.
@@ -670,6 +699,7 @@ size_t config_ca_read(char* out, size_t out_size) {
 
 bool config_ca_write(const char* pem, size_t len) {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!pem || len == 0) return false;
     if (!ca_mount()) return false;
     File f = LittleFS.open(CA_PATH, "w");
@@ -681,6 +711,7 @@ bool config_ca_write(const char* pem, size_t len) {
 
 bool config_ca_delete() {
     ConfigGuard guard;
+    DisplayFlashGuard display_guard;
     if (!ca_mount()) return false;
     if (!LittleFS.exists(CA_PATH)) return true;
     return LittleFS.remove(CA_PATH);

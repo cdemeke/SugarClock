@@ -1,6 +1,7 @@
 #include "ota_policy.h"
 
-const char* ota_safety_failure(const OtaSafetyInputs& i) {
+static const char* ota_safety_failure_with_heap_floor(const OtaSafetyInputs& i,
+                                                      uint32_t min_free_heap) {
     if (!i.wifi_connected) return "wifi_unavailable";
     if (!i.time_available) return "time_unavailable";
     if (i.setup_or_ap_active) return "setup_active";
@@ -10,8 +11,16 @@ const char* ota_safety_failure(const OtaSafetyInputs& i) {
     if (i.urgent_glucose) return "urgent_glucose";
     if (i.timer_running) return "timer_active";
     if (i.stopwatch_running) return "stopwatch_active";
-    if (i.free_heap < 75000U) return "heap_low";
+    if (i.free_heap < min_free_heap) return "heap_low";
     return nullptr;
+}
+
+const char* ota_safety_failure(const OtaSafetyInputs& i) {
+    return ota_safety_failure_with_heap_floor(i, OTA_MIN_FREE_HEAP_BYTES);
+}
+
+const char* ota_active_transfer_safety_failure(const OtaSafetyInputs& i) {
+    return ota_safety_failure_with_heap_floor(i, OTA_ACTIVE_TRANSFER_MIN_FREE_HEAP_BYTES);
 }
 
 bool ota_in_install_window(int current_hour, int configured_hour) {

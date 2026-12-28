@@ -9,7 +9,7 @@ class GlucoseSwitchTests(unittest.TestCase):
         source = (ROOT / 'src/glucose_engine.cpp').read_text()
         blocks = []
         for start, end in [('void engine_rebuild_toggle_order()', '// Get color for glucose'),
-                           ('static bool alert_is_sounding()', '// Snooze alerts'),
+                           ('static bool alert_snooze_active()', '// Snooze alerts'),
                            ('static DisplayState evaluate_state()', 'static void render_state(')]:
             blocks.append(source[source.index(start):source.index(end)])
         with tempfile.TemporaryDirectory() as tmp:
@@ -28,9 +28,11 @@ class GlucoseSwitchTests(unittest.TestCase):
         layout = layout.replace('unsigned long countdown_target', 'uint32_t countdown_target')
         previous = layout[:layout.index('    // Append-only: preserve all previous redo-journal field offsets.')]
         previous = previous.replace('struct AppConfig {', 'struct PreviousAppConfig {') + '\n};'
+        pre_alert = layout[:layout.index('    int alert_mode;')]
+        pre_alert = pre_alert.replace('struct AppConfig {', 'struct PreAlertAppConfig {') + '\n};'
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / 'glucose_journal.inc').write_text(block)
-            (pathlib.Path(tmp) / 'config_journal_layouts.inc').write_text(previous + '\n' + layout)
+            (pathlib.Path(tmp) / 'config_journal_layouts.inc').write_text(pre_alert + '\n' + previous + '\n' + layout)
             exe = str(pathlib.Path(tmp) / 'glucose-journal')
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I'+tmp,
                             'tests/test_glucose_journal.cpp', '-o', exe], cwd=ROOT, check=True)

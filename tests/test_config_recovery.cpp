@@ -4,8 +4,10 @@
 #include <string>
 #include <vector>
 #include "config_manager.h"
+#include "alarm_pattern.h"
 #include "config_transaction.h"
 #include "companion.h"
+#include "display.h"
 
 constexpr unsigned CONFIG_MAGIC=0x474C5543;
 AppConfig config{},committed{};

@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% block title %}API Tokens · SugarClock Fleet{% endblock %}
+{% block content %}
+<div class="heading">
+  <div>
+    <h1><span data-i18n="API Tokens">API Tokens</span></h1>
+    <p><span data-i18n="Create scoped bearer tokens for local MCP clients and automation. Only SHA-256 hashes are stored on the server.">Create scoped bearer tokens for local MCP clients and automation. Only SHA-256 hashes are stored on the server.</span></p>
+  </div>
+</div>
+
+{% if not tokens_enabled %}
+<p class="warning"><span data-i18n="API token authentication is currently disabled. Set FLEET_ADMIN_TOKENS_ENABLED=1 in fleet/.env and restart the service to mint or use tokens.">API token authentication is currently disabled. Set FLEET_ADMIN_TOKENS_ENABLED=1 in fleet/.env and restart the service to mint or use tokens.</span></p>
+{% endif %}
+
+<section id="created-secret-card" class="card" hidden>
+  <h2><span data-i18n="Save your new token now">Save your new token now</span></h2>
+  <p class="warning"><span data-i18n="This token is shown once and cannot be retrieved later. Store it locally with the MCP login command.">This token is shown once and cannot be retrieved later. Store it locally with the MCP login command.</span> <code>python3 -m fleet.mcp_server login --profile prod</code></p>
+  <p class="identifier" id="created-secret-value"></p>
+  <button type="button" id="copy-secret" class="secondary"><span data-i18n="Copy token">Copy token</span></button>
+  <span id="copy-status" class="form-result" role="status"></span>
+</section>
+
+<section class="card">
+  <h2><span data-i18n="Create scoped token">Create scoped token</span></h2>
+  <form id="token-form">
+    <div class="grid">
+      <label><span data-i18n="Label">Label</span>
+        <input id="token-label" type="text" maxlength="64" required placeholder="e.g. macbook-mcp-candidate">
+      </label>
+      <label><span data-i18n="Expires in (days, optional)">Expires in (days, optional)</span>
+        <input id="token-expires" type="number" min="1" max="3650" step="1" placeholder="Leave blank for no expiry" data-i18n-placeholder="Leave blank for no expiry">
+      </label>
+    </div>
+
+    <div class="choice-list" id="token-scopes">
+      <label class="choice"><input type="checkbox" value="read" checked><span>read<small data-i18n="View fleet overview, devices, releases, and rollout status.">View fleet overview, devices, releases, and rollout status.</small></span></label>
+      <label class="choice"><input type="checkbox" value="releases:sync" checked><span>releases:sync<small data-i18n="Synchronize signed manifests from GitHub Releases.">Synchronize signed manifests from GitHub Releases.</small></span></label>
+      <label class="choice"><input type="checkbox" value="rollouts:candidate" id="scope-candidate"><span>rollouts:candidate<small data-i18n="Deploy, retry, pause, or finish candidate rollouts on allowlisted test clocks only.">Deploy, retry, pause, or finish candidate rollouts on allowlisted test clocks only.</small></span></label>
+      <label class="choice"><input type="checkbox" value="rollouts:stable"><span>rollouts:stable<small data-i18n="Start, expand, pause, or retry stable fleet rollouts. Use sparingly.">Start, expand, pause, or retry stable fleet rollouts. Use sparingly.</small></span></label>
+    </div>
+
+    <div id="candidate-device-section" hidden>
+      <label><span data-i18n="Allowed test clocks">Allowed test clocks</span>
+        <input type="search" id="device-search" placeholder="Nickname or installation ID" data-i18n-placeholder="Nickname or installation ID">
+      </label>
+      <div class="choice-list" id="candidate-devices"><span data-i18n="Loading clocks…">Loading clocks…</span></div>
+    </div>
+
+    <button type="submit" id="create-token"{% if not tokens_enabled %} disabled{% endif %}><span data-i18n="Create API token">Create API token</span></button>
+    <span id="token-form-result" class="form-result" role="status"></span>
+  </form>
+</section>
+
+<section class="card">
+  <div class="heading">
+    <div>
+      <h2><span data-i18n="Existing tokens">Existing tokens</span></h2>
+      <p class="hint"><span data-i18n="Revoking a token immediately blocks future API requests using it. Token management requires an interactive GitHub OAuth session.">Revoking a token immediately blocks future API requests using it. Token management requires an interactive GitHub OAuth session.</span></p>
+    </div>
+    <button type="button" id="refresh-tokens" class="secondary"><span data-i18n="Refresh">Refresh</span></button>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th><span data-i18n="Label">Label</span></th>
+          <th><span data-i18n="Scopes">Scopes</span></th>
+          <th><span data-i18n="Allowed test clocks">Allowed test clocks</span></th>
+          <th><span data-i18n="Last used">Last used</span></th>
+          <th><span data-i18n="Expires">Expires</span></th>
+          <th><span data-i18n="Status">Status</span></th>
+          <th><span data-i18n="Action">Action</span></th>
+        </tr>
+      </thead>
+      <tbody id="tokens-tbody">
+        <tr><td colspan="7" class="empty"><span data-i18n="Loading tokens…">Loading tokens…</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script>
+let deviceList = [];
+const candidateCheckbox = document.querySelector('#scope-candidate');
+const candidateSection = document.querySelector('#candidate-device-section');
+const candidateDevicesEl = document.querySelector('#candidate-devices');
+
+function toggleCandidateDevices() {
+  candidateSection.hidden = !candidateCheckbox.checked;
+}
+
+function filterDeviceChoices() {
+  const query = document.querySelector('#device-search').value.trim().toLowerCase();
+  candidateDevicesEl.querySelectorAll('[data-search]').forEach(row => {
+    row.hidden = !row.dataset.search.includes(query);
+  });
+}
+
+function renderDeviceChoices() {
+  const selected = new Set([...candidateDevicesEl.querySelectorAll('input:checked')].map(i => i.value));
+  candidateDevicesEl.replaceChildren();
+  const eligible = deviceList.filter(d => !d.blocked_at && d.connectivity !== 'retired');
+  for (const device of eligible) {
+    const label = fleet.element('label', null, 'choice');
+    label.dataset.search = `${device.friendly_name || ''} ${device.installation_id}`.toLowerCase();
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = device.installation_id;
+    cb.checked = selected.has(device.installation_id);
+    const span = fleet.element('span', device.friendly_name || device.installation_id.slice(0, 8));
+    span.append(fleet.element('small', `${device.installation_id} · v${device.firmware_version} · ${device.connectivity}`));
+    label.append(cb, span);
+    candidateDevicesEl.append(label);
+  }
+  if (!eligible.length) {
+    candidateDevicesEl.append(fleet.element('p', I18n.message('No active clocks registered yet.'), 'hint'));
+  }
+  filterDeviceChoices();
+}
+
+function renderTokens(items) {
+  const tbody = document.querySelector('#tokens-tbody');
+  tbody.replaceChildren();
+  if (!items.length) {
+    const tr = document.createElement('tr');
+    const td = fleet.element('td', I18n.message('No API tokens created yet.'), 'empty');
+    td.colSpan = 7;
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+  const byInstall = new Map(deviceList.map(d => [d.installation_id.toLowerCase(), d]));
+  for (const token of items) {
+    const tr = document.createElement('tr');
+    const labelTd = fleet.element('td', token.label);
+    labelTd.append(fleet.element('small', `${token.id} · ${token.owner}`));
+
+    const scopesTd = fleet.element('td', (token.scopes || []).join(', '), 'mono');
+
+    const clocks = (token.candidate_devices || []).map(id => {
+      const match = byInstall.get(id.toLowerCase());
+      return match && match.friendly_name ? `${match.friendly_name} (${id.slice(0, 8)})` : id.slice(0, 8);
+    });
+    const clocksTd = fleet.element('td', clocks.length ? clocks.join(', ') : '—');
+
+    const lastUsedTd = fleet.element('td', token.last_used_at ? fleet.date(token.last_used_at) : I18n.message('Never'));
+    const expiresTd = fleet.element('td', token.expires_at ? fleet.date(token.expires_at) : I18n.message('Never'));
+
+    const statusTd = document.createElement('td');
+    const statusText = token.revoked_at ? 'Revoked' : token.expired ? 'Expired' : 'Active';
+    const statusClass = token.active ? 'pill online' : 'pill offline';
+    statusTd.append(fleet.element('span', I18n.message(statusText), statusClass));
+
+    const actionTd = document.createElement('td');
+    if (token.active) {
+      const btn = fleet.element('button', I18n.message('Revoke'), 'secondary');
+      btn.type = 'button';
+      const out = fleet.element('span', null, 'form-result');
+      btn.addEventListener('click', () => fleet.action(btn, out, async () => {
+        await fleet.request(`/admin/api/tokens/${encodeURIComponent(token.id)}/revoke`, {});
+        await loadTokens();
+      }));
+      actionTd.append(btn, out);
+    } else {
+      actionTd.textContent = '—';
+    }
+    tr.append(labelTd, scopesTd, clocksTd, lastUsedTd, expiresTd, statusTd, actionTd);
+    tbody.append(tr);
+  }
+}
+
+async function loadTokens() {
+  const data = await fleet.request('/admin/api/tokens', undefined, 'GET');
+  renderTokens(data.tokens || []);
+}
+
+async function loadDevices() {
+  const data = await fleet.request('/admin/api/devices', undefined, 'GET');
+  deviceList = data.devices || [];
+  renderDeviceChoices();
+}
+
+candidateCheckbox.addEventListener('change', toggleCandidateDevices);
+document.querySelector('#device-search').addEventListener('input', filterDeviceChoices);
+document.querySelector('#refresh-tokens').addEventListener('click', () => loadTokens());
+
+document.querySelector('#copy-secret').addEventListener('click', async () => {
+  const value = document.querySelector('#created-secret-value').textContent;
+  const status = document.querySelector('#copy-status');
+  try {
+    await navigator.clipboard.writeText(value);
+    I18n.text(status, I18n.message('Copied to clipboard.'));
+  } catch (_err) {
+    I18n.text(status, I18n.message('Copy manually from the highlighted field above.'));
+  }
+});
+
+document.querySelector('#token-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const output = document.querySelector('#token-form-result');
+  fleet.action(event.submitter, output, async () => {
+    const scopes = [...document.querySelectorAll('#token-scopes input:checked')].map(i => i.value);
+    if (!scopes.length) throw new Error(I18n.t('Select at least one scope.'));
+    const body = {
+      label: document.querySelector('#token-label').value.trim(),
+      scopes,
+    };
+    const expiresRaw = document.querySelector('#token-expires').value.trim();
+    if (expiresRaw) body.expires_in_days = Number(expiresRaw);
+    if (scopes.includes('rollouts:candidate')) {
+      body.candidate_devices = [...candidateDevicesEl.querySelectorAll('input:checked')].map(i => i.value);
+      if (!body.candidate_devices.length) throw new Error(I18n.t('Select at least one test clock.'));
+    }
+    const created = await fleet.request('/admin/api/tokens', body);
+    document.querySelector('#created-secret-value').textContent = created.secret;
+    document.querySelector('#created-secret-card').hidden = false;
+    document.querySelector('#copy-status').textContent = '';
+    document.querySelector('#token-label').value = '';
+    I18n.text(output, I18n.message('Token created.'));
+    await loadTokens();
+  });
+});
+
+toggleCandidateDevices();
+(async () => {
+  try {
+    await loadDevices();
+    await loadTokens();
+  } catch (error) {
+    I18n.text(document.querySelector('#token-form-result'), error.message, false);
+  }
+})();
+</script>{% endblock %}
