@@ -9,11 +9,11 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="stylesheet" href="reports.css?v=rel2" />
-    <script defer src="data.js?v=releases1"></script>
-    <script defer src="maintenance.js?v=window1"></script>
-    <script defer src="reliability.js?v=rel2"></script>
-    <script defer src="reports.js?v=rel1"></script>
+    <link rel="stylesheet" href="/static/reports/reports.css?v=rel2" />
+    <script defer src="/static/reports/data.js?v=releases1"></script>
+    <script defer src="/static/reports/maintenance.js?v=window1"></script>
+    <script defer src="/static/reports/reliability.js?v=rel2"></script>
+    <script defer src="/static/reports/reports.js?v=rel1"></script>
   </head>
   <body>
     <header hidden>
@@ -42,8 +42,9 @@
           <a id="home" href="#overview" aria-current="page">Overview</a>
           <a id="devices" href="#clocks">Clocks</a>
           <a id="firmwareLink" href="#releases">Releases</a>
+          <a href="/admin/tokens">API Tokens</a>
         </nav>
-        <a class="sample" href="/admin/overview">Fleet admin</a>
+        <a class="sample" href="/admin/overview/classic">Classic admin</a>
       </div>
     </header>
     <section id="message" class="card" role="status">

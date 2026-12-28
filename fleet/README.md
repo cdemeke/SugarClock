@@ -21,7 +21,9 @@ requests, and cannot import real releases. It is not a production login mode.
 
 ## Fleet reports and release controls
 
-Open `/static/reports/index.html` on the Fleet origin. The page loads the
+Open `/admin/overview` on the Fleet origin (existing `/static/reports/index.html`
+bookmarks also continue to work, and the previous overview remains available at
+`/admin/overview/classic`). The page loads the
 overview, devices, reliability, rollouts and releases APIs with the current administrator
 session. Sign in and retry if the session has expired. Refresh reads a new
 snapshot. The static files contain no fleet records or credentials.

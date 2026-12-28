@@ -1,6 +1,7 @@
 """Private administrator UI and JSON API."""
 
 import json
+from pathlib import Path
 
 from flask import (
     Blueprint,
@@ -414,6 +415,19 @@ def api_sync_releases():
 @bp.get("/overview")
 @admin_required
 def overview_page():
+    html = (
+        Path(current_app.static_folder) / "reports" / "index.html"
+    ).read_text(encoding="utf-8")
+    return (
+        html,
+        200,
+        {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"},
+    )
+
+
+@bp.get("/overview/classic")
+@admin_required
+def classic_overview_page():
     return render_template("overview.html")
 
 
