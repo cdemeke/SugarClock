@@ -188,6 +188,41 @@ def _read_json(url, token=None, maximum=512 * 1024):
         ) from error
 
 
+def _clean_summary_text(body):
+    if not isinstance(body, str):
+        return None
+    lines = []
+    for raw in body.splitlines():
+        line = re.sub(r"^[#>*\-•\s]+", "", raw).strip()
+        if not line or line.startswith("```") or line.startswith("http"):
+            continue
+        lines.append(line[:220])
+        if len(lines) >= 4:
+            break
+    return "\n".join(lines)[:900] if lines else None
+
+
+def _update_github_metadata(connection, release_id, gh_release):
+    tag = gh_release.get("tag_name")
+    tag = tag.strip()[:64] if isinstance(tag, str) and tag.strip() else None
+    commit = gh_release.get("target_commitish")
+    commit = (
+        commit.strip()[:40]
+        if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", commit.strip())
+        else None
+    )
+    summary = _clean_summary_text(gh_release.get("body"))
+    if tag or commit or summary:
+        connection.execute(
+            "UPDATE releases SET "
+            "github_tag = COALESCE(?, github_tag), "
+            "commit_sha = COALESCE(?, commit_sha), "
+            "summary_text = COALESCE(?, summary_text) "
+            "WHERE id = ?",
+            (tag, commit, summary, release_id),
+        )
+
+
 def synchronize(
     connection, repository, administrator, public_keys_dir, github_token=None
 ):
@@ -209,9 +244,10 @@ def synchronize(
             url = asset.get("browser_download_url", "")
             try:
                 manifest = _read_json(url, github_token, maximum=8192)
-                _release_id, created = import_manifest(
+                release_id, created = import_manifest(
                     connection, manifest, url, administrator, public_keys_dir
                 )
+                _update_github_metadata(connection, release_id, release)
                 imported += int(created)
                 unchanged += int(not created)
             except (ApiError, OSError) as error:
