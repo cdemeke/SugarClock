@@ -25,7 +25,7 @@ class FleetDashboardTests(unittest.TestCase):
         return self.client.get(path, base_url='http://127.0.0.1:8081', **kwargs)
 
     def test_all_pages_render_and_scripts_parse(self):
-        for path in ('/admin/overview', '/admin/devices', '/admin/devices/1', '/admin/releases'):
+        for path in ('/admin/overview', '/admin/overview/classic', '/admin/devices', '/admin/devices/1', '/admin/releases'):
             response = self.get(path)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertNotIn('Pending approval', response.text)
@@ -39,15 +39,36 @@ class FleetDashboardTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node is required for frontend behavior tests')
     def test_overview_rendering_behavior(self):
         root = Path(__file__).resolve().parents[1]
-        result = subprocess.run(['node', '--test', 'tests/test_fleet_overview.cjs'],
+        result = subprocess.run(['node', '--test', 'tests/test_fleet_overview.cjs',
+                                 'tests/test_fleet_reports.cjs'],
                                 cwd=root, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_navigation_identifies_current_page(self):
-        for path, label in (('/admin/overview', 'Overview'), ('/admin/devices', 'Devices'),
+        for path, label in (('/admin/overview', 'Overview'), ('/admin/overview/classic', 'Overview'),
+                            ('/admin/devices', 'Devices'),
                             ('/admin/devices/1', 'Devices'), ('/admin/releases', 'Releases')):
             response = self.get(path)
             self.assertEqual([re.sub(r'<[^>]+>', '', text) for text in re.findall(r'aria-current="page">(.*?)</a>', response.text)], [label])
+
+    def test_overview_serves_redesigned_dashboard(self):
+        response = self.get('/admin/overview')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get('Cache-Control'), 'no-store')
+        self.assertIn('/static/reports/reports.css', response.text)
+        self.assertIn('/static/reports/reports.js', response.text)
+        self.assertIn('href="/admin/overview/classic"', response.text)
+        self.assertIn('id="firmwareLink" href="/admin/releases"', response.text)
+        self.assertIn('id="maintenance"', response.text)
+        self.assertNotIn('id="fwPanel"', response.text)
+        classic = self.get('/admin/overview/classic')
+        self.assertEqual(classic.status_code, 200)
+        self.assertIn('overview.js', classic.text)
+        releases = self.get('/admin/releases')
+        self.assertEqual(releases.status_code, 200)
+        self.assertIn('id="release-dashboard"', releases.text)
+        self.assertIn('releases.js', releases.text)
+        self.assertIn('href="/admin/overview#overview?section=maintenance"', releases.text)
 
     def test_nickname_is_escaped_and_identity_stays_stable(self):
         with self.app.app_context():
@@ -70,7 +91,7 @@ class FleetDashboardTests(unittest.TestCase):
         self.get('/admin/overview')
         denied = self.client.patch('/admin/api/rollouts/1', json={'percentage':100}, base_url='http://127.0.0.1:8081')
         self.assertEqual(denied.status_code, 403)
-        page = self.get('/admin/overview')
+        page = self.get('/admin/releases')
         token = json.loads(re.search(r'window.fleetCsrf = (.*?);', page.text).group(1))
         response = self.client.patch('/admin/api/rollouts/1', json={'percentage':100},
             base_url='http://127.0.0.1:8081', headers={'X-CSRF-Token':token})

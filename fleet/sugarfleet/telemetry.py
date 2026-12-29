@@ -28,7 +28,8 @@ def validate_telemetry(value):
             not isinstance(capabilities, list)
             or len(capabilities) > 8
             or any(
-                not isinstance(x, str) or x not in {"fleet_rollout_v1"}
+                not isinstance(x, str)
+                or x not in {"fleet_rollout_v1", "fleet_managed_window_v1"}
                 for x in capabilities
             )
         ):
@@ -213,7 +214,7 @@ def overview(connection, now=None):
 
 
 def maintenance(connection, now):
-    """Refresh hourly; store one row per UTC day, never every heartbeat."""
+    """Refresh aggregate counts and prune detailed history about once per hour."""
     day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
     if connection.execute(
         "SELECT 1 FROM daily_metrics WHERE day=? AND captured_at>?", (day, now - 3600)
@@ -259,6 +260,7 @@ def cleanup(connection, now):
 
 def prune_history(connection, now):
     """Bound history while preserving live stable fallback and candidate assignments."""
+    connection.execute("DELETE FROM firmware_checkins WHERE observed_at < ?", (now - 30 * 86400,))
     keep = set()
     latest = connection.execute(
         "SELECT id,previous_stable_id FROM rollouts WHERE kind='stable' ORDER BY id DESC LIMIT 1"

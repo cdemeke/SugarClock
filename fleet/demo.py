@@ -53,7 +53,7 @@ def build_demo(database, port, *, enable_tokens=False):
                         'stopwatch_enabled': False, 'auto_cycle_enabled': True, 'countdown_enabled': False}
             connection.execute("INSERT INTO devices(installation_id,credential_hash,hardware,management_protocol,first_seen,last_seen,last_checkin_at,firmware_version,channel,timezone,verification_state,friendly_name,capabilities_json,features_json,features_reported_at,detected_city,detected_country_code) VALUES(?,?,?,1,?,?,?,'0.3.0','stable','UTC','verified',?,?,?,?,?,?)",
                 (identity, hash_device_credential(secrets.token_urlsafe(32), secret), 'ulanzi-tc001-esp32-4mb',
-                 now-60*86400, now-age, now-age, nickname, json.dumps(['fleet_rollout_v1'] if index < 20 else []),
+                 now-60*86400, now-age, now-age, nickname, json.dumps(['fleet_rollout_v1', 'fleet_managed_window_v1'] if index < 20 else []),
                  json.dumps(features) if index < 20 else None, now-age if index < 20 else None,
                  ['Boston','London','Toronto'][index%3], ['US','GB','CA'][index%3]))
         # Synthetic adoption and history make the overview useful for visual review.
