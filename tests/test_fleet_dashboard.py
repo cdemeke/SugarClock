@@ -58,9 +58,17 @@ class FleetDashboardTests(unittest.TestCase):
         self.assertIn('/static/reports/reports.css', response.text)
         self.assertIn('/static/reports/reports.js', response.text)
         self.assertIn('href="/admin/overview/classic"', response.text)
+        self.assertIn('id="firmwareLink" href="/admin/releases"', response.text)
+        self.assertIn('id="maintenance"', response.text)
+        self.assertNotIn('id="fwPanel"', response.text)
         classic = self.get('/admin/overview/classic')
         self.assertEqual(classic.status_code, 200)
         self.assertIn('overview.js', classic.text)
+        releases = self.get('/admin/releases')
+        self.assertEqual(releases.status_code, 200)
+        self.assertIn('id="release-dashboard"', releases.text)
+        self.assertIn('releases.js', releases.text)
+        self.assertIn('href="/admin/overview#overview?section=maintenance"', releases.text)
 
     def test_nickname_is_escaped_and_identity_stays_stable(self):
         with self.app.app_context():

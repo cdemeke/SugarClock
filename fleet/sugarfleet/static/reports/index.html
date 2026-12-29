@@ -9,11 +9,11 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="stylesheet" href="/static/reports/reports.css?v=rel2" />
+    <link rel="stylesheet" href="/static/reports/reports.css?v=rel3" />
     <script defer src="/static/reports/data.js?v=releases1"></script>
     <script defer src="/static/reports/maintenance.js?v=window1"></script>
     <script defer src="/static/reports/reliability.js?v=rel2"></script>
-    <script defer src="/static/reports/reports.js?v=rel1"></script>
+    <script defer src="/static/reports/reports.js?v=rel2"></script>
   </head>
   <body>
     <header hidden>
@@ -41,7 +41,7 @@
         <nav aria-label="Dashboard">
           <a id="home" href="#overview" aria-current="page">Overview</a>
           <a id="devices" href="#clocks">Clocks</a>
-          <a id="firmwareLink" href="#releases">Releases</a>
+          <a id="firmwareLink" href="/admin/releases">Releases</a>
           <a href="/admin/tokens">API Tokens</a>
         </nav>
         <a class="sample" href="/admin/overview/classic">Classic admin</a>
@@ -362,51 +362,7 @@
             </details>
           </div>
         </section>
-        <section class="card">
-          <div class="head">
-            <h2>Enabled features</h2>
-            <select
-              id="featureRange"
-              aria-label="Feature activity window"
-            ></select>
-          </div>
-          <div id="features"></div>
-          <button id="expand" class="link"></button>
-        </section>
-        <section id="retention" class="card"></section>
-        <section id="recent" class="card wide">
-          <div class="between">
-            <h2 id="activityTitle">Recent activity</h2>
-            <small>Times in UTC</small>
-          </div>
-          <p class="sub">Registrations and the latest reported outcome per rollout target</p>
-          <ol id="events" aria-labelledby="activityTitle"></ol>
-          <div id="activityControls" hidden>
-            <button class="link" id="moreEvents" aria-controls="events">
-              See more
-            </button>
-            <button class="link" id="lessEvents" aria-controls="events" hidden>
-              Show less
-            </button>
-            <span class="muted" id="activityCount" role="status"></span>
-          </div>
-        </section>
-      </div>
-      <div id="fwPanel" hidden>
-        <div class="head releaseTools">
-          <label>Deployment <select id="deployment"></select></label>
-          <a href="/admin/releases" class="action" id="manage" aria-haspopup="dialog">Manage deployments</a>
-        </div>
-        <dialog id="management" aria-labelledby="manageTitle">
-          <div class="head">
-            <h2 id="manageTitle">Fleet deployment controls</h2>
-            <a href="/admin/releases">Open full page</a>
-            <button class="action" id="closeManager">Close and refresh</button>
-          </div>
-          <div id="managerBody"></div>
-        </dialog>
-        <section id="roll" class="card"></section>
-        <section class="card" id="maintenance" aria-labelledby="windowTitle">
+        <section class="card wide" id="maintenance" aria-labelledby="windowTitle">
           <div class="head">
             <h2 id="windowTitle" tabindex="-1">Maintenance window</h2>
             <button class="action" id="editWindow" disabled>Edit window</button>
@@ -444,20 +400,35 @@
             </div>
           </dialog>
         </section>
-        <section id="targetPanel" class="card" hidden>
+        <section class="card">
           <div class="head">
-            <h2 id="targetTitle">Clock results</h2>
-            <select aria-label="Filter clock results" id="targetStatus"></select>
+            <h2>Enabled features</h2>
+            <select
+              id="featureRange"
+              aria-label="Feature activity window"
+            ></select>
           </div>
-          <p id="reasons" class="sub"></p>
-          <div id="targetRows" class="scrollTable"></div>
-          <button id="allTargets" class="link" hidden>Show all</button>
+          <div id="features"></div>
+          <button id="expand" class="link"></button>
         </section>
-        <div class="grid">
-          <section class="card" id="adoption"></section>
-          <section class="card" id="quality"></section>
-          <details class="card wide" id="catalog"><summary>Signed releases</summary><div class="scrollTable" id="signedList"></div></details>
-        </div>
+        <section id="retention" class="card"></section>
+        <section id="recent" class="card wide">
+          <div class="between">
+            <h2 id="activityTitle">Recent activity</h2>
+            <small>Times in UTC</small>
+          </div>
+          <p class="sub">Registrations and the latest reported outcome per rollout target</p>
+          <ol id="events" aria-labelledby="activityTitle"></ol>
+          <div id="activityControls" hidden>
+            <button class="link" id="moreEvents" aria-controls="events">
+              See more
+            </button>
+            <button class="link" id="lessEvents" aria-controls="events" hidden>
+              Show less
+            </button>
+            <span class="muted" id="activityCount" role="status"></span>
+          </div>
+        </section>
       </div>
       <section id="registry" class="card" hidden aria-labelledby="title">
         <div class="filters">

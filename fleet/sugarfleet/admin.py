@@ -23,7 +23,7 @@ from .auth import (
     session_only,
 )
 from .db import get_db
-from . import maintenance, reliability, telemetry, rollouts, tokens
+from . import maintenance, release_dashboard, reliability, telemetry, rollouts, tokens
 from .commands import enqueue
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
@@ -412,6 +412,34 @@ def api_sync_releases():
     return result
 
 
+@bp.get("/api/releases/dashboard")
+@admin_required
+@scope_required("read")
+def api_releases_dashboard():
+    return release_dashboard.build_dashboard(get_db())
+
+
+@bp.post("/api/releases/<int:release_id>/reports")
+@admin_required
+@scope_required("releases:report")
+@csrf_required
+def api_submit_release_report(release_id):
+    result = release_dashboard.submit_report(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
+    return result, (200 if result.get("duplicate") else 201)
+
+
+@bp.post("/api/releases/<int:release_id>/approve")
+@admin_required
+@session_only
+@csrf_required
+def api_approve_release(release_id):
+    return release_dashboard.approve_release(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
+
+
 @bp.get("/overview")
 @admin_required
 def overview_page():
@@ -552,6 +580,7 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
 @scope_required("read")
 def api_rollouts():
     connection = get_db()
+    rollouts.evaluate_active_rollouts(connection)
     rows = connection.execute(
         "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
     ).fetchall()
@@ -563,6 +592,7 @@ def api_rollouts():
 @scope_required("read")
 def api_rollout(rollout_id):
     connection = get_db()
+    rollouts.evaluate_rollout(connection, rollout_id)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
@@ -703,6 +733,28 @@ def tokens_page():
         tokens_enabled=bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
         valid_scopes=tokens.VALID_SCOPES,
     )
+
+
+@bp.get("/api/tokens/me")
+@admin_required
+@scope_required("read")
+def api_token_me():
+    if not is_bearer_auth():
+        return {
+            "auth": "session",
+            "actor": current_admin_actor(),
+            "scopes": list(tokens.VALID_SCOPES),
+            "candidate_devices": None,
+        }
+    token = current_admin_token()
+    return {
+        "auth": "bearer",
+        "id": token.id,
+        "label": token.label,
+        "owner": token.owner,
+        "scopes": sorted(token.scopes),
+        "candidate_devices": sorted(token.candidate_devices),
+    }
 
 
 @bp.get("/api/tokens")

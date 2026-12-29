@@ -507,6 +507,61 @@ class FleetMCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(ready_cand["recommended_wait_days"], 0)
         self.assertIn("Stage 2/4", ready_cand["next_action"])
 
+        auto_paused = build_stage_summary(
+            {
+                "id": 10,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": True,
+                "pause_reason": "boot_rollback_detected",
+                "auto_paused_at": start_ts + 1200,
+                "auto_pause_alert": True,
+                "ended_at": None,
+                "created_at": start_ts,
+                "target_count": 10,
+                "cohort_count": 100,
+                "outcomes": {
+                    "boot_validated": 2,
+                    "failed": 0,
+                    "rolled_back": 1,
+                    "auto_retried": 1,
+                    "silent_after_start": 0,
+                },
+            },
+            now_epoch=start_ts + 1800,
+        )
+        self.assertEqual(auto_paused["gate"], "paused")
+        self.assertTrue(auto_paused["alert_required"])
+        self.assertEqual(auto_paused["auto_retried"], 1)
+        self.assertIn("Auto-Paused", auto_paused["gate_label"])
+        self.assertIn("reverted", auto_paused["next_action"])
+
+        silent_blocked = build_stage_summary(
+            {
+                "id": 11,
+                "kind": "stable",
+                "version": "0.5.0",
+                "percentage": 10,
+                "paused": False,
+                "ended_at": None,
+                "created_at": start_ts,
+                "target_count": 20,
+                "cohort_count": 200,
+                "outcomes": {
+                    "boot_validated": 10,
+                    "failed": 0,
+                    "rolled_back": 0,
+                    "auto_retried": 0,
+                    "silent_after_start": 3,
+                },
+            },
+            now_epoch=start_ts + 3600,
+        )
+        self.assertEqual(silent_blocked["gate"], "blocked_by_failure")
+        self.assertTrue(silent_blocked["alert_required"])
+        self.assertIn("silent after install start", silent_blocked["next_action"])
+
     def test_cli_check_reports_live_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             token_path = Path(directory) / "demo.token"

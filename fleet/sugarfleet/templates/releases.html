@@ -1,9 +1,74 @@
 {% extends "base.html" %}
 {% block title %}Releases · SugarClock Fleet{% endblock %}
 {% block content %}
-<div class="heading"><div><h1><span data-i18n="Releases">Releases</span></h1><p><span data-i18n="Test selected clocks, mark stable, then expand when you’re ready.">Test selected clocks, mark stable, then expand when you’re ready.</span></p></div><button id="sync"><span data-i18n="Synchronize GitHub">Synchronize GitHub</span></button></div>
-<p><a href="/admin/overview#releases?section=maintenance" target="_top">Manage fleet maintenance window</a></p>
-<p id="sync-result" role="status"></p>
+<div class="release-dash" id="release-dashboard">
+  <div class="rel-topbar">
+    <h1><span data-i18n="Releases">Releases</span></h1>
+    <div class="rel-topbar-actions">
+      <div class="segmented rel-picker" id="rel-picker" role="group" aria-label="Select release"></div>
+      <a class="button secondary" href="/admin/overview#overview?section=maintenance">Maintenance window</a>
+      <button id="refresh" class="secondary"><span data-i18n="Refresh results">Refresh results</span></button>
+      <button id="sync"><span data-i18n="Synchronize GitHub">Synchronize GitHub</span></button>
+    </div>
+  </div>
+  <p id="sync-result" role="status"></p>
+  <p id="rel-action-msg" class="rel-action-msg" role="status" hidden></p>
+  <p id="rel-alert" class="rel-alert" role="status" hidden></p>
+
+  <section id="rel-dashboard-empty" class="card rel-card" hidden>
+    <p class="empty"><span data-i18n="No signed manifests imported. Synchronize GitHub to load releases.">No signed manifests imported. Synchronize GitHub to load releases.</span></p>
+  </section>
+
+  <div id="rel-dashboard-content">
+    <section class="card rel-card" id="rel-release-card" aria-label="Selected release">
+      <div class="rel-summary" id="rel-summary"></div>
+      <div class="rel-pipeline-scroll">
+        <div class="rel-pipeline">
+          <div id="rel-diagram"></div>
+          <div class="rel-stages" id="rel-stages" role="group" aria-label="Release stages"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card rel-card rel-report" id="rel-report" aria-label="Stage report"></section>
+
+    <section class="card rel-card rel-history">
+      <div class="rel-history-head">
+        <h2>Release history</h2>
+        <div class="rel-history-tools">
+          <input id="rel-search" type="search" aria-label="Search version or change" placeholder="Search version or change…" autocomplete="off">
+          <div class="segmented" id="rel-filters" role="group" aria-label="Filter releases">
+            <button type="button" data-filter="All" aria-pressed="true">All</button>
+            <button type="button" data-filter="Active" aria-pressed="false">Active</button>
+            <button type="button" data-filter="Shipped" aria-pressed="false">Shipped</button>
+            <button type="button" data-filter="Stopped" aria-pressed="false">Stopped</button>
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Release</th><th>Change</th><th>Status</th><th>Result</th><th>Built</th></tr>
+          </thead>
+          <tbody id="rel-history-body"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="rel-history-empty" hidden>No matching releases.</p>
+    </section>
+  </div>
+
+  <dialog class="rel-dialog" id="rel-confirm" aria-labelledby="rel-dialog-title">
+    <form method="dialog">
+      <h2 id="rel-dialog-title"></h2>
+      <p id="rel-dialog-body"></p>
+      <div id="rel-dialog-options"></div>
+      <div class="rel-dialog-actions">
+        <button type="button" class="secondary" id="rel-dialog-cancel">Cancel</button>
+        <button type="submit" id="rel-dialog-submit"></button>
+      </div>
+    </form>
+  </dialog>
+</div>
 <p class="warning"><span data-i18n="Legacy clocks need the bridge firmware before percentage rollouts can control their automatic updates. Publishing a release does not start a fleet rollout.">Legacy clocks need the bridge firmware before percentage rollouts can control their automatic updates. Publishing a release does not start a fleet rollout.</span></p>
 <section class="card"><h2><span data-i18n="Start a deployment">Start a deployment</span></h2>
 <form id="deployment-form">
@@ -12,50 +77,8 @@
   <div id="candidate-options"><label><span data-i18n="Find test clocks">Find test clocks</span><input type="search" id="candidate-search" placeholder="Nickname or installation ID" data-i18n-placeholder="Nickname or installation ID"></label><p class="hint"><span data-i18n="Selections use permanent installation IDs. Only compatible clocks with fleet-controlled updates are eligible.">Selections use permanent installation IDs. Only compatible clocks with fleet-controlled updates are eligible.</span></p><div class="choice-list" id="candidate-clocks"><span data-i18n="Loading clocks…">Loading clocks…</span></div><p id="selected-count" class="hint"><span data-i18n="0 clocks selected">0 clocks selected</span></p></div>
   <button id="start-deployment"><span data-i18n="Send candidate to selected clocks">Send candidate to selected clocks</span></button><span id="deployment-result" class="form-result" role="status"></span>
 </form></section>
-<div class="heading section-heading"><div><h2><span data-i18n="Deployments">Deployments</span></h2><p class="hint"><span data-i18n="Success means the clock has completed boot validation.">Success means the clock has completed boot validation.</span></p></div><button id="refresh" class="secondary"><span data-i18n="Refresh results">Refresh results</span></button></div>
+<div class="heading section-heading"><div><h2><span data-i18n="Deployments">Deployments</span></h2><p class="hint"><span data-i18n="Success means the clock has completed boot validation.">Success means the clock has completed boot validation.</span></p></div></div>
 <div id="rollouts" role="status"><span data-i18n="Loading deployments…">Loading deployments…</span></div>
 <details class="card"><summary><span data-i18n="Available signed releases">Available signed releases</span></summary><div class="table-wrap"><table><thead><tr><th><span data-i18n="Version">Version</span></th><th><span data-i18n="Channel">Channel</span></th><th><span data-i18n="Published">Published</span></th><th><span data-i18n="Manifest">Manifest</span></th></tr></thead><tbody id="releases-tbody">{% for release in releases %}<tr><td>{{ release.version }}</td><td>{{ release.channel }}</td><td>{{ release.published_at }}</td><td><a href="{{ release.manifest_url }}" rel="noreferrer"><span data-i18n="Signed manifest">Signed manifest</span></a></td></tr>{% else %}<tr><td colspan="4" class="empty"><span data-i18n="No signed manifests imported. Synchronize GitHub to load releases.">No signed manifests imported. Synchronize GitHub to load releases.</span></td></tr>{% endfor %}</tbody></table></div></details>
 {% endblock %}
-{% block scripts %}<script>
-let releases=[], devices=[];
-const kind=document.querySelector('#deployment-kind');
-const releaseSelect=document.querySelector('#release-id');
-const candidateList=document.querySelector('#candidate-clocks');
-function updateCount(){I18n.text(document.querySelector('#selected-count'), I18n.message("{0} clocks selected", [candidateList.querySelectorAll('input:checked').length]));}
-function compareVersions(a,b){const left=a.split('.').map(Number),right=b.split('.').map(Number);for(let i=0;i<3;i++){if(left[i]!==right[i])return left[i]-right[i];}return 0;}
-function fillCandidates(){
- const selected=new Set([...candidateList.querySelectorAll('input:checked')].map(input=>input.value));
- const release=releases.find(item=>String(item.id)===releaseSelect.value);
- candidateList.replaceChildren();
- const eligible=devices.filter(device=>device.rollout_capable&&!device.blocked_at&&device.connectivity!=='retired'&&(!release?.hardware||device.hardware===release.hardware)&&(!release||compareVersions(release.version,device.firmware_version)>0)&&(!release?.minimum_ota_version||compareVersions(device.firmware_version,release.minimum_ota_version)>=0));
- for(const device of eligible){
-  const label=fleet.element('label',null,'choice');label.dataset.search=`${device.friendly_name} ${device.installation_id}`.toLowerCase();
-  const checkbox=fleet.element('input');checkbox.type='checkbox';checkbox.value=device.installation_id;checkbox.checked=selected.has(device.installation_id);checkbox.addEventListener('change',updateCount);
-  const text=fleet.element('span',device.friendly_name || device.installation_id.slice(0,8));text.append(fleet.element('small',device.friendly_name ? `${device.installation_id.slice(0,8)} · v${device.firmware_version} · ${device.connectivity}` : `v${device.firmware_version} · ${device.connectivity}`));label.append(checkbox,text);candidateList.append(label);
- }
- if(!eligible.length)candidateList.append(fleet.element('p',I18n.message('No eligible test clocks yet. Connect a clock running fleet-aware firmware.'),'hint'));
- filterCandidates();updateCount();
-}
-function filterCandidates(){const query=document.querySelector('#candidate-search').value.trim().toLowerCase();candidateList.querySelectorAll('[data-search]').forEach(row=>row.hidden=!row.dataset.search.includes(query));}
-function fillReleases(){const previous=releaseSelect.value;releaseSelect.replaceChildren();const available=releases.filter(release=>kind.value==='candidate'||release.channel==='stable');releaseSelect.append(new Option(available.length?'Choose a release':'No matching releases — synchronize GitHub',''));for(const release of available){const option=new Option(`v${release.version} · ${release.channel}${release.metadata_complete===false?' · synchronize required':''}`,release.id);option.disabled=release.metadata_complete===false;releaseSelect.append(option);}if(available.some(release=>String(release.id)===previous))releaseSelect.value=previous;const tbody=document.querySelector('#releases-tbody');if(tbody){tbody.replaceChildren();if(!releases.length){const tr=fleet.element('tr');const td=fleet.element('td',I18n.message('No signed manifests imported. Synchronize GitHub to load releases.'),'empty');td.colSpan=4;tr.append(td);tbody.append(tr);}else{for(const release of releases){const tr=fleet.element('tr');const link=fleet.element('a',I18n.message('Signed manifest'));link.href=release.manifest_url;link.rel='noreferrer';const td=fleet.element('td');td.append(link);tr.append(fleet.element('td',release.version),fleet.element('td',release.channel),fleet.element('td',release.published_at),td);tbody.append(tr);}}}fillCandidates();}
-kind.addEventListener('change',()=>{const stable=kind.value==='stable';document.querySelector('#stable-options').hidden=!stable;document.querySelector('#candidate-options').hidden=stable;I18n.text(document.querySelector('#start-deployment'), stable ? 'Mark stable and start rollout' : 'Send candidate to selected clocks');fillReleases();});
-releaseSelect.addEventListener('change',fillCandidates);
-document.querySelector('#candidate-search').addEventListener('input',filterCandidates);
-document.querySelector('#deployment-form').addEventListener('submit',event=>{event.preventDefault();const result=document.querySelector('#deployment-result');fleet.action(event.submitter,result,async()=>{const body={release_id:Number(releaseSelect.value),kind:kind.value};if(body.kind==='candidate'){body.installation_ids=[...candidateList.querySelectorAll('input:checked')].map(input=>input.value);if(!body.installation_ids.length)throw new Error('Select at least one test clock.');}else body.percentage=Number(document.querySelector('#initial-percentage').value);await fleet.request('/admin/api/rollouts',body);I18n.text(result, 'Deployment created. Clocks receive offers at their next check-in.');await loadRollouts();});});
-function renderRollout(rollout){
- const card=fleet.element('section',null,'card rollout');
- const heading=fleet.element('div',null,'heading');const title=fleet.element('div');title.append(fleet.element('h2',`v${rollout.version||rollout.release_version} · ${fleet.label(rollout.kind)}`),fleet.element('p',I18n.message("Started {0} · {1} targeted / {2} in initial group", [fleet.date(rollout.created_at), rollout.target_count, rollout.cohort_count]),'hint'));heading.append(title,fleet.element('span',rollout.ended_at ? I18n.message('Returned to stable') : rollout.paused ? I18n.message('Paused') : rollout.kind==='stable' ? I18n.message("{0}% rollout", [rollout.percentage]) : I18n.message('Selected clocks'),'pill'));card.append(heading);
- const counts=fleet.element('div',null,'counts');for(const [status,count] of Object.entries(rollout.outcomes||{}))counts.append(fleet.element('span',`${count} ${fleet.label(status)}`));card.append(counts);
- const controls=fleet.element('div',null,'rollout-controls');const output=fleet.element('span',null,'form-result');output.setAttribute('role','status');
- if(rollout.kind==='stable'&&rollout.percentage<100){const label=fleet.element('label');const percent=fleet.element('input');percent.type='number';percent.min=Math.min(100,rollout.percentage+1);percent.max=100;percent.step=1;percent.value=100;label.append(fleet.element('span',I18n.message('Expand to (%)')),percent);const expand=fleet.element('button',I18n.message('Expand rollout'));expand.addEventListener('click',()=>fleet.action(expand,output,async()=>{if(!percent.reportValidity())return;await fleet.request(`/admin/api/rollouts/${rollout.id}`,{percentage:Number(percent.value)},'PATCH');await loadRollouts();}));controls.append(label,expand);}
- if(!rollout.ended_at&&rollout.outcomes?.failed){const retry=fleet.element('button',I18n.message('Retry failed clocks'),'secondary');retry.addEventListener('click',()=>fleet.action(retry,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}/retry`,{});await loadRollouts();}));controls.append(retry);}
- if(!rollout.ended_at){const pause=fleet.element('button',I18n.message(rollout.paused ? 'Resume' : 'Pause'),'secondary');pause.addEventListener('click',()=>fleet.action(pause,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}`,{paused:!rollout.paused},'PATCH');await loadRollouts();}));controls.append(pause);if(rollout.kind==='candidate'){const finish=fleet.element('button',I18n.message('Return test clocks to stable'),'secondary');finish.addEventListener('click',()=>fleet.action(finish,output,async()=>{await fleet.request(`/admin/api/rollouts/${rollout.id}/finish-candidate`,{});await loadRollouts();}));controls.append(finish);}}controls.append(output);card.append(controls);
- if(!rollout.ended_at)card.append(fleet.element('p',I18n.message('Pause stops new installation authorizations. An installation already started may still finish.'),'hint'));
- const detail=fleet.element('details');detail.append(fleet.element('summary',I18n.message('Clock results')));const wrapper=fleet.element('div',null,'table-wrap');const table=fleet.element('table');const head=fleet.element('thead');const header=fleet.element('tr');['Clock','Status','Reason'].forEach(label=>header.append(fleet.element('th',I18n.message(label))));head.append(header);table.append(head);const body=fleet.element('tbody');const deviceByInstall=new Map(devices.map(item=>[item.installation_id,item]));for(const target of rollout.targets||[]){const row=fleet.element('tr');const device=deviceByInstall.get(target.installation_id);const deviceId=target.device_id??device?.id;const cell=fleet.element('td');const link=fleet.element('a',device?.friendly_name || target.installation_id.slice(0,8));if(deviceId)link.href=`/admin/devices/${deviceId}`;cell.append(link);if(device?.friendly_name)cell.append(fleet.element('small',target.installation_id.slice(0,8)));row.append(cell,fleet.element('td',fleet.label(target.status)),fleet.element('td',I18n.message(target.reason ? fleet.label(target.reason) : '—')));body.append(row);}table.append(body);wrapper.append(table);detail.append(wrapper);card.append(detail);return card;
-}
-async function loadRollouts(){const target=document.querySelector('#rollouts');try{const data=await fleet.request('/admin/api/rollouts',undefined,'GET');target.replaceChildren();if(!data.rollouts.length)target.append(fleet.element('p',I18n.message('No deployments yet. Start with a candidate on your own clocks.'),'empty'));data.rollouts.forEach(rollout=>target.append(renderRollout(rollout)));}catch(error){I18n.text(target, error.message, false);}}
-document.querySelector('#refresh').addEventListener('click',loadRollouts);
-document.querySelector('#sync').addEventListener('click',event=>fleet.action(event.currentTarget,document.querySelector('#sync-result'),async()=>{const data=await fleet.request('/admin/api/releases/sync',{});I18n.text(document.querySelector('#sync-result'), I18n.message("Imported {0}; unchanged {1}; errors {2}.", [data.imported, data.unchanged, data.errors.length]));await loadChoices();}));
-async function loadChoices(){const [releaseData,deviceData]=await Promise.all([fleet.request('/admin/api/releases',undefined,'GET'),fleet.request('/admin/api/devices',undefined,'GET')]);releases=releaseData.releases;devices=deviceData.devices;fillReleases();}
-(async()=>{try{await loadChoices();await loadRollouts();}catch(error){I18n.text(document.querySelector('#deployment-result'), error.message, false);}})();
-</script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='releases.js') }}"></script>{% endblock %}

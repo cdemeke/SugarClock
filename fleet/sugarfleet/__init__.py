@@ -6,7 +6,7 @@ import secrets
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import admin, auth, db, device, location_worker, tokens
+from . import admin, auth, db, device, guardrail_worker, location_worker, tokens
 
 
 def create_app(test_config=None):
@@ -67,6 +67,12 @@ def create_app(test_config=None):
         ADMIN_TOKEN_RATE_WINDOW_SECONDS=int(
             os.environ.get("FLEET_ADMIN_TOKEN_RATE_WINDOW_SECONDS", "300")
         ),
+        ROLLOUT_GUARDRAIL_ENABLED=os.environ.get("FLEET_ROLLOUT_GUARDRAIL_ENABLED", "1")
+        == "1",
+        ROLLOUT_GUARDRAIL_INTERVAL_SECONDS=int(
+            os.environ.get("FLEET_ROLLOUT_GUARDRAIL_INTERVAL_SECONDS", "60")
+        ),
+        ROLLOUT_ALERT_WEBHOOK_URL=os.environ.get("FLEET_ROLLOUT_ALERT_WEBHOOK_URL", ""),
     )
     if test_config:
         app.config.update(test_config)
@@ -138,4 +144,5 @@ def create_app(test_config=None):
     with app.app_context():
         db.migrate()
     location_worker.init_app(app)
+    guardrail_worker.init_app(app)
     return app

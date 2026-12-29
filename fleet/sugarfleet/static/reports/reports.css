@@ -189,6 +189,7 @@ select:hover {
   color: var(--blue);
   font-size: 13px;
   font-weight: 530;
+  text-decoration: none;
 }
 .link:hover {
   text-decoration: underline;
@@ -1388,9 +1389,6 @@ a:hover {
   }
 }
 
-#maintenance {
-  margin-top: 16px;
-}
 .windowSummary,
 .windowInputs {
   display: grid;

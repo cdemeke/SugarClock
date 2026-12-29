@@ -11,7 +11,7 @@ from . import LOCAL, BenchError
 from .monitor import new_run, preflight, reserve
 
 
-def launch(device, args):
+def launch(device, args, *, scenario_name="baseline"):
     if sys.platform != "darwin":
         raise BenchError("Supervised monitoring requires macOS")
     if args.resume or not (
@@ -33,7 +33,7 @@ def launch(device, args):
             dest = runtime / src.relative_to(root)
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(src, dest)
-    reserve(device, args, run, observer)
+    reserve(device, args, run, observer, scenario_name=scenario_name)
     child = subprocess.Popen(
         [
             sys.executable,
@@ -59,6 +59,7 @@ def launch(device, args):
         child.pid,
         "Check hil monitor status for the first heartbeat.",
     )
+    return run
 
 
 def supervise(device, run, duration, interval):

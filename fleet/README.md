@@ -49,26 +49,20 @@ forward version change per clock. The transition check-in is excluded. A clock
 with no further reports scores zero after the upgrade. No pre-migration history
 is inferred. Hourly maintenance prunes check-ins older than 30 days.
 
-The Releases tab (`#releases`, also accessible via `#firmware`) tracks individual
-deployments by ID. A stable release only shows test results for an earlier
-candidate with the same version and firmware SHA-256. The tracker shows the
-current stage and projects future targets from the initial cohort. Fleet does
-not record every previous stage transition. Readiness uses the current stage
-start, two days at canary and expanded stages, and three days of monitoring
-at full rollout. No stage advances automatically.
-
-**Manage deployments** opens the existing session-protected `/admin/releases`
-page. Firmware rollout actions use that page's own forms and CSRF protections.
-Closing it refreshes the report.
+The **Releases** navigation link opens `/admin/releases`, which serves the
+visual Release Management Dashboard (5-step pipeline across Build, AI Dev,
+AI Stable, Canary, and Full Rollout, plus scorecard approval and manual
+deployment controls).
 
 ### Maintenance window
 
-Under **Releases → Maintenance window**, use **Edit window** to change the
-daily default across all releases. Times are local to each clock. An end time
-before the start crosses midnight. Equal times are rejected because the
-firmware interprets them as all day. The editor shows how many clocks qualify
-and checks the schedule revision when saving. Reads and writes use an admin
-session. Writes require a CSRF token.
+Under **Overview → Maintenance window** (also linked directly from
+`/admin/releases`), use **Edit window** to change the daily default across
+all releases. Times are local to each clock. An end time before the start
+crosses midnight. Equal times are rejected because the firmware interprets
+them as all day. The editor shows how many clocks qualify and checks the
+schedule revision when saving. Reads and writes use an admin session. Writes
+require a CSRF token.
 
 Until a default is saved, Fleet sends no automatic schedule commands. Once
 configured, Fleet checks the latest report at each authenticated check-in,

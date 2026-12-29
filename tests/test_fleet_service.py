@@ -286,7 +286,9 @@ class FleetServiceTests(unittest.TestCase):
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
                     "0009_maintenance_window.sql",
+                    "0009_smart_rollout_guardrails.sql",
                     "0010_firmware_checkins.sql",
+                    "0010_release_dashboard.sql",
                 ],
             )
 
