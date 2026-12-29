@@ -121,3 +121,19 @@ class ReliabilityTests(unittest.TestCase):
             sorted((r["id"], r["before"], r["after"]) for r in result["pairs"]),
             [(1, 2, 0), (2, 2, 2)],
         )
+
+    def test_upgrade_followed_by_rollback_is_still_reported(self):
+        at = NOW - 2 * DAY
+        points = [
+            (at - DAY, OLD, 100),
+            (at - 5, OLD, DAY + 95),
+            (at, NEW, 4),
+            (at + 1800, NEW, 1804),
+            (at + DAY + 60, OLD, 10),
+        ]
+        self.clock(1, points)
+        result = comparisons(self.db, 30, NOW)
+        self.assertEqual(
+            [(r["id"], r["previous"], r["version"], r["before"], r["after"]) for r in result["pairs"]],
+            [(1, OLD, NEW, 2, 1)],
+        )

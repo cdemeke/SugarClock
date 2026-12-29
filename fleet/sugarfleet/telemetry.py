@@ -28,7 +28,8 @@ def validate_telemetry(value):
             not isinstance(capabilities, list)
             or len(capabilities) > 8
             or any(
-                not isinstance(x, str) or x not in {"fleet_rollout_v1"}
+                not isinstance(x, str)
+                or x not in {"fleet_rollout_v1", "fleet_managed_window_v1"}
                 for x in capabilities
             )
         ):

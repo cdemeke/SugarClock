@@ -27,14 +27,6 @@ const seriesColors = [
   "#ac4646",
   "#747d8e",
 ];
-const outcomes = {
-  boot_validated: "Boot validated",
-  installing: "Installing",
-  deferred: "Deferred",
-  targeted: "Pending",
-  failed: "Failed",
-  rolled_back: "Rolled back",
-};
 const online = (f) => f.state === 0;
 const regions = new Intl.DisplayNames(["en"], { type: "region" });
 const countryName = (c) => (c === "unknown" ? "Unknown" : regions.of(c));
@@ -507,8 +499,7 @@ const filterFields = [
 ];
 const pageSize = 25;
 let pageNo = 1,
-  sourceFilter = "",
-  rolloutFilter = "";
+  sourceFilter = "";
 function setOptions(id, label, entries) {
   $(id).replaceChildren(
     new Option(label, ""),
@@ -543,7 +534,6 @@ function currentFilters() {
   for (const field of filterFields)
     if ($(field).value) params.set(field, $(field).value);
   if (sourceFilter) params.set("source", sourceFilter);
-  if (rolloutFilter) params.set("roll", rolloutFilter);
   if (pageNo > 1) params.set("page", pageNo);
   return params;
 }
@@ -574,7 +564,7 @@ function openRoute() {
     (target === "releases" || target === "firmware") &&
     p.get("section") !== "maintenance"
   ) {
-    window.location.assign("/admin/releases");
+    window.location.replace("/admin/releases");
     return;
   }
   view = Object.hasOwn(pages, target) ? target : "overview";
@@ -595,13 +585,13 @@ function openRoute() {
     sourceFilter = data.inventory.some((f) => f.source === p.get("source"))
       ? p.get("source")
       : "";
-    rolloutFilter = Object.hasOwn(outcomes, p.get("roll")) ? p.get("roll") : "";
     pageNo = Math.max(1, parseInt(p.get("page"), 10) || 1);
   }
   render();
   if (view === "overview" && p.get("section") === "reliability") {
     $("reliabilityTitle").focus();
     $("reliability").scrollIntoView({ block: "center" });
+    history.replaceState(null, "", "#overview");
   }
   if (
     view === "overview" &&
@@ -609,6 +599,7 @@ function openRoute() {
   ) {
     $("windowTitle").focus();
     $("maintenance").scrollIntoView({ block: "center" });
+    history.replaceState(null, "", "#overview");
   }
 }
 window.addEventListener("popstate", openRoute);
@@ -624,18 +615,12 @@ function renderRegistry() {
   const status = $("connection").value,
     country = $("country").value,
     version = $("version").value;
-  const invited = new Set(
-    data.latest?.targets
-      .filter((t) => t.status === rolloutFilter)
-      .map((t) => t.device_id),
-  );
   const rows = inWindow($("windowDays").value)
     .filter((f) => {
       if (status && f.state !== Number(status)) return false;
       if (country && f.cc !== country) return false;
       if (version && f.version !== version) return false;
       if (sourceFilter && f.source !== sourceFilter) return false;
-      if (rolloutFilter && !invited.has(f.id)) return false;
       return (
         !q ||
         [
@@ -659,13 +644,7 @@ function renderRegistry() {
   pageNo = Math.min(pageNo, Math.max(1, pages));
   const start = (pageNo - 1) * pageSize;
   const subset = rows.slice(start, start + pageSize);
-  const description = [
-    sourceFilter,
-    rolloutFilter &&
-      (data.latest
-        ? data.latest.version + " rollout · " + outcomes[rolloutFilter]
-        : "No active rollout"),
-  ].filter(Boolean);
+  const description = [sourceFilter].filter(Boolean);
   $("resultCount").textContent = [
     ...description,
     total
@@ -674,7 +653,6 @@ function renderRegistry() {
   ].join(" · ");
   $("clear").hidden =
     !sourceFilter &&
-    !rolloutFilter &&
     !filterFields.some((field) => $(field).value);
   $("details").innerHTML = total
     ? `<table><thead><tr><th>Clock</th><th>Status</th><th>Location</th><th>Firmware</th><th class="sourceCol">Data source</th><th>Last seen</th></tr></thead>
@@ -704,7 +682,7 @@ for (const field of filterFields) {
 }
 $("clear").onclick = () => {
   for (const field of filterFields) $(field).value = "";
-  sourceFilter = rolloutFilter = "";
+  sourceFilter = "";
   updateList();
   $("query").focus();
 };

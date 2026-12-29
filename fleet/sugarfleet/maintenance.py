@@ -9,6 +9,13 @@ from .validation import validate_maintenance_window
 
 FACTORY = ("03:00", "04:00")
 DAYS = list(range(7))
+MANAGED_WINDOW_CAPABILITY = "fleet_managed_window_v1"
+
+
+def supported(device):
+    if not rollouts.compatible(device) or device["verification_state"] != "verified":
+        return False
+    return MANAGED_WINDOW_CAPABILITY in json.loads(device["capabilities_json"] or "[]")
 
 
 def policy(db):
@@ -51,11 +58,7 @@ def save(db, value, actor):
 
 
 def classify(device, window, managed, rule):
-    if (
-        not window
-        or not rollouts.compatible(device)
-        or device["verification_state"] != "verified"
-    ):
+    if not window or not supported(device):
         return "unsupported"
     if window.get("automatic_install") is not True:
         return "disabled"
@@ -76,6 +79,11 @@ def classify(device, window, managed, rule):
             return "sent"
         if managed["status"] == "failed":
             return "failed"
+        if managed["status"] == "expired" and current == (
+            managed["previous_start"],
+            managed["previous_end"],
+        ):
+            return "waiting"
         return "unconfirmed"
     return "waiting"
 
@@ -142,6 +150,14 @@ def reconcile(db, device, window, now):
             "UPDATE audit_events SET result='expired' WHERE id=?",
             (managed["audit_event_id"],),
         )
+        if (
+            state == "sent"
+            and not conflict
+            and window
+            and (window["start"], window["end"])
+            == (managed["previous_start"], managed["previous_end"])
+        ):
+            state = "waiting"
     if state != "waiting" or conflict:
         return
     payload = dict(

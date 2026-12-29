@@ -68,7 +68,10 @@ reliability. Reports from the same clock in the same second share one record.
 This requires no new firmware fields or change in check-in frequency.
 
 New firmware sends `capabilities: ["fleet_rollout_v1"]` and `features` with
-`schema_version: 1`. Allowed feature values are:
+`schema_version: 1`. Firmware that also clears any persisted Fleet-managed
+maintenance window whenever the owner edits their local installation hour may
+additionally advertise `"fleet_managed_window_v1"` to opt in to fleet-wide
+default maintenance window management. Allowed feature values are:
 
 - `data_source`: `custom`, `dexcom`, `demo`, or `libre`.
 - `companion_character`: integer 0–6 (Pip, Boo, Mochi, Sprout, Pebble, Inky, Maple).

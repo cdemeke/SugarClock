@@ -120,19 +120,23 @@ def comparisons(db, minutes, now=None):
         latest = next(runs, None)
         if not latest:
             continue
-        new, after = latest
-        after = [r[0] for r in after]
+        new, after_rows = latest
+        after = [r[0] for r in after_rows]
+        found = None
+        for old, before_rows in runs:
+            before = [r[0] for r in before_rows]
+            try:
+                is_upgrade = version_tuple(new) > version_tuple(old)
+            except ValueError:
+                is_upgrade = False
+            if is_upgrade:
+                found = (old, new, before, after)
+                break
+            new, after = old, before
+        if not found:
+            continue
+        old, new, before, after = found
         at = after[-1]
-        previous = next(runs, None)
-        if not previous:
-            continue
-        old, before = previous
-        try:
-            if version_tuple(new) <= version_tuple(old):
-                continue
-        except ValueError:
-            continue
-        before = [r[0] for r in before]
         if before[-1] > at - DAY or before[0] < at - DAY:
             insufficient += 1
             continue

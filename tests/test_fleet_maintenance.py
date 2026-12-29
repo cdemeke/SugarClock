@@ -56,13 +56,18 @@ class WindowTests(unittest.TestCase):
             )
             db.commit()
 
-    def check(self, window=DEFAULT, capable=True):
+    def check(self, window=DEFAULT, capable=True, managed_capable=True):
+        capabilities = []
+        if capable:
+            capabilities.append("fleet_rollout_v1")
+            if managed_capable:
+                capabilities.append("fleet_managed_window_v1")
         body = dict(
             installation_id=self.installation,
             firmware_version="0.3.10",
             channel="stable",
             uptime_seconds=300,
-            capabilities=["fleet_rollout_v1"] if capable else [],
+            capabilities=capabilities,
         )
         if window is not None:
             body["maintenance_window"] = window
@@ -155,6 +160,10 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(self.check(window), [])
         self.assertEqual(self.check(capable=False), [])
         self.assertEqual(self.c.get(PATH).json["counts"]["unsupported"], 1)
+        # Firmware without fleet_managed_window_v1 must not receive automatic
+        # set_maintenance_window commands (which would lock out local edits).
+        self.assertEqual(self.check(capable=True, managed_capable=False), [])
+        self.assertEqual(self.c.get(PATH).json["counts"]["unsupported"], 1)
         self.save(revision=1, start="01:00")
         self.assertEqual(self.check(dict(DEFAULT, start="02:00", end="05:00")), [])
 
@@ -190,8 +199,10 @@ class WindowTests(unittest.TestCase):
     def test_recheck_custom_schedule_and_timezone_before_redelivery(self):
         self.save()
         [original] = self.check()
-        self.assertEqual(self.check(dict(DEFAULT, timezone="UTC")), [])
-        self.assertEqual(self.check(dict(DEFAULT, start="09:00")), [])
+        # Timezone change expires the stale command and re-queues with the new timezone.
+        [updated] = self.check(dict(DEFAULT, timezone="UTC"))
+        self.assertNotEqual(updated["id"], original["id"])
+        self.assertEqual(updated["payload"]["timezone"], "UTC")
         with self.app.app_context():
             record = (
                 get_db()
@@ -199,6 +210,44 @@ class WindowTests(unittest.TestCase):
                 .fetchone()
             )
             self.assertEqual(record["status"], "expired")
+        # Switching to a custom schedule expires the pending command without re-queuing.
+        self.assertEqual(self.check(dict(DEFAULT, timezone="UTC", start="09:00")), [])
+        with self.app.app_context():
+            record = (
+                get_db()
+                .execute("SELECT status FROM commands WHERE id=?", (updated["id"],))
+                .fetchone()
+            )
+            self.assertEqual(record["status"], "expired")
+
+    def test_expired_command_retries_once_conflict_or_ttl_clears(self):
+        self.save()
+        [original] = self.check()
+        res = self.c.post(
+            "/admin/api/devices/1/commands",
+            headers=self.admin,
+            json=dict(type="config_patch", payload=dict(changes=dict(brightness=80))),
+        )
+        self.assertEqual(res.status_code, 201)
+        [manual] = self.check()
+        self.assertEqual(manual["type"], "config_patch")
+        with self.app.app_context():
+            status = (
+                get_db()
+                .execute("SELECT status FROM commands WHERE id=?", (original["id"],))
+                .fetchone()["status"]
+            )
+            self.assertEqual(status, "expired")
+        done = self.c.post(
+            "/device/v1/commands/" + manual["id"] + "/result",
+            headers=self.auth,
+            json=dict(installation_id=self.installation, status="succeeded"),
+        )
+        self.assertEqual(done.status_code, 200)
+        self.assertEqual(self.c.get(PATH).json["counts"]["waiting"], 1)
+        [retried] = self.check()
+        self.assertEqual(retried["type"], "set_maintenance_window")
+        self.assertNotEqual(retried["id"], original["id"])
 
     def test_command_failure_is_visible_and_not_replayed_indefinitely(self):
         self.save()

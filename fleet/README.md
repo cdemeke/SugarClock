@@ -24,7 +24,7 @@ requests, and cannot import real releases. It is not a production login mode.
 Open `/admin/overview` on the Fleet origin (existing `/static/reports/index.html`
 bookmarks also continue to work, and the previous overview remains available at
 `/admin/overview/classic`). The page loads the
-overview, devices, reliability, rollouts and releases APIs with the current administrator
+overview, devices, reliability, maintenance-window and rollouts APIs with the current administrator
 session. Sign in and retry if the session has expired. Refresh reads a new
 snapshot. The static files contain no fleet records or credentials.
 
@@ -67,10 +67,11 @@ require a CSRF token.
 Until a default is saved, Fleet sends no automatic schedule commands. Once
 configured, Fleet checks the latest report at each authenticated check-in,
 including first check-ins from new clocks. Only verified, rollout-capable
-clocks with automatic installs enabled and a daily 03:00–04:00 or previously
-managed schedule qualify. A custom schedule identical to the factory setting
-cannot be distinguished in telemetry. Fleet keeps the clock's timezone and
-weekdays, and leaves custom hours, opt-outs and unknown settings alone.
+clocks advertising `fleet_managed_window_v1` with automatic installs enabled
+and a daily 03:00–04:00 or previously managed schedule qualify. A custom
+schedule identical to the factory setting cannot be distinguished in telemetry.
+Fleet keeps the clock's timezone and weekdays, and leaves custom hours,
+opt-outs and unknown settings alone.
 
 Changes use the existing audited `set_maintenance_window` command. A clock
 counts as confirmed only after it reports the new hours. Refresh to see the
