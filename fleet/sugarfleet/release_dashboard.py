@@ -4,6 +4,7 @@ import datetime
 import json
 import math
 import re
+from collections import Counter
 
 from . import rollouts
 from .util import ApiError, SHA256_RE, json_text, now_epoch
@@ -579,20 +580,30 @@ def _observed_wave_buckets(wave_history, rollout_id, current_percentage):
     return buckets, transitions
 
 
-def _eligible_count_for_release(devices, release_row, current):
-    """Exact same eligibility predicate as rollouts.create_in_tx() for stable rollouts."""
+def _active_firmware_counts(connection, current):
+    """Check each clock once per dashboard request, regardless of release count."""
     cutoff = current - 30 * 86400
+    devices = connection.execute(
+        "SELECT retired_at, blocked_at, capabilities_json, hardware, firmware_version "
+        "FROM devices WHERE last_checkin_at >= ? AND last_checkin_at != 0",
+        (cutoff,),
+    )
+    return Counter(
+        (device["hardware"], device["firmware_version"])
+        for device in devices
+        if rollouts.compatible(device)
+    )
+
+
+def _eligible_count_for_release(firmware_counts, release_row):
+    """Apply the stable rollout version bounds to each distinct firmware group."""
     rel_ver = rollouts.version(release_row["version"])
     min_ver = rollouts.version(release_row["minimum_ota_version"])
     return sum(
-        1
-        for d in devices
-        if rollouts.compatible(d)
-        and d["hardware"] == release_row["hardware"]
-        and d["last_checkin_at"]
-        and d["last_checkin_at"] >= cutoff
-        and rollouts.version(d["firmware_version"]) >= min_ver
-        and rel_ver > rollouts.version(d["firmware_version"])
+        count
+        for (hardware, firmware), count in firmware_counts.items()
+        if hardware == release_row["hardware"]
+        and min_ver <= rollouts.version(firmware) < rel_ver
     )
 
 
@@ -727,7 +738,7 @@ def build_dashboard(connection, now=None):
     for row in report_rows:
         reports_by_release.setdefault(row["release_id"], []).append(row)
 
-    all_devices = connection.execute("SELECT * FROM devices").fetchall()
+    firmware_counts = _active_firmware_counts(connection, current) if release_rows else {}
     wave_history = _load_all_wave_history(connection)
 
     # Group preview & stable rows ONLY when version, hardware, and firmware_sha256 match.
@@ -1028,7 +1039,7 @@ def build_dashboard(connection, now=None):
             }
 
         # --- Exact release-specific eligible fleet count (reusing rollouts.create predicate) ---
-        release_eligible_count = _eligible_count_for_release(all_devices, primary, current)
+        release_eligible_count = _eligible_count_for_release(firmware_counts, primary)
 
         # --- Stage 4: Approval (shared eligibility function!) ---
         eligible_for_approval, _elig_code, elig_msg = evaluate_approval_eligibility(primary, latest_reports)
