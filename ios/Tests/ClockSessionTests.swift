@@ -35,6 +35,8 @@ import CoreBluetooth
     var durable:Bool?=true
     var storedSettings:[String:Any]=["brightness":77,"dexcom_password_configured":true]
 
+    var holdScan=false
+    var rejectWiFiTrial=false
     var scanStartFails=false
     var scanResultsFail=false
     var scanNeverFinishes=false
@@ -95,7 +97,10 @@ import CoreBluetooth
             reply["fields"]=page==0 ? [["key":"brightness","type":"int"],["key":"dexcom_password","type":"secret"]]:[["key":"page_\(page)","type":"bool"]]
             if page==0 {reply["fields"]=(reply["fields"] as! [[String:Any]])+extraSchemaFields}
             reply["more"]=page+1<schemaPages
-        case "wifi.scan":if scanStartFails {reply["error"]="scan_failed"}
+        case "wifi.trial":if rejectWiFiTrial {reply["error"]="wrong_password";reply["state"]="failed"}
+        case "wifi.scan":
+            if holdScan {try await pauseUntilReleased()}
+            if scanStartFails {reply["error"]="scan_failed"}
         case "wifi.results":
             if scanResultsFail {reply["error"]="scan_failed"}
             scanResultsReads+=1
@@ -277,6 +282,54 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
             XCTAssertTrue(model.canSend)
             model.suspend()
         }
+    }
+    func testWiFiJoinWaitsForScanAndDoesNotReusePreviousFailure() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        defer {model.suspend()}
+        model.status=["trial":"failed","trial_detail":"Previous password error"]
+        radio.operations=[]
+        radio.holdScan=true
+        let scan=Task {await model.scanWiFi(pollDelay:0)}
+        await settle {radio.waiting != nil}
+        XCTAssertEqual(model.wifiJoinUnavailableReason,"Scanning for networks…")
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+        model.message="Request applied."
+        await model.command("wifi.trial",fields:["patch":["wifi_ssid":"Cafe"]])
+        XCTAssertFalse(model.wifiTrialAcknowledged)
+        XCTAssertTrue(model.message.contains("send the Wi-Fi request"))
+        radio.waiting?.resume();radio.waiting=nil
+        let completed=await scan.value
+        XCTAssertTrue(completed)
+        XCTAssertEqual(radio.operations,["wifi.scan","wifi.results","wifi.results"])
+        XCTAssertNil(model.wifiJoinUnavailableReason)
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"", joining:false))
+        // The clock is available again during the onboarding poll, but Join is still in flight.
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:true))
+        XCTAssertTrue(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+        await model.command("wifi.trial",fields:["patch":["wifi_ssid":"Cafe"]])
+        XCTAssertEqual(radio.operations.suffix(3),["wifi.trial","settings.get","status.get"])
+        XCTAssertTrue(model.wifiTrialAcknowledged)
+        radio.close()
+        XCTAssertFalse(model.canSubmitWiFi(ssid:"Cafe", joining:false))
+    }
+    func testCancelledWiFiTrialDoesNotReusePreviousAcknowledgement() async {
+        let (model,radio,_,id)=fixture()
+        await model.connect(id)
+        defer {model.suspend()}
+        let fields=["patch":["wifi_ssid":"Cafe"]]
+        await model.command("wifi.trial",fields:fields)
+        XCTAssertTrue(model.wifiTrialAcknowledged)
+        radio.operations=[]
+        radio.holdSettings=true
+        let join=Task {await model.command("wifi.trial",fields:fields)}
+        await settle {radio.waiting != nil}
+        join.cancel()
+        await join.value
+        XCTAssertFalse(model.wifiTrialAcknowledged)
+        XCTAssertTrue(model.message.contains("confirm the Wi-Fi request"))
+        XCTAssertEqual(radio.operations.prefix(2),["wifi.trial","settings.get"])
+        XCTAssertEqual(radio.operations.filter {$0=="wifi.trial"}.count,1)
     }
     func testWiFiScanWaitsForCompletedResultsWithoutSavingSettings() async {
         let (model,radio,_,id)=fixture()

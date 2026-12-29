@@ -113,6 +113,80 @@ class LocalNetworkAndCoordinatorTests {
         } catch (_: ClockError.Disconnected) {}
     }
 
+    private suspend fun TestScope.wifiFixture(
+        connect: suspend () -> LocalHttpResponse,
+    ): Pair<ClockCoordinator, StubLocalHTTP> {
+        val http = StubLocalHTTP { req ->
+            val body = when (req.url.substringAfter("192.168.1.82")) {
+                "/api/debug" -> """{"mac":"0c:79:17:21:57:88"}"""
+                "/api/status" -> """{"firmware_version":"0.3.6","wifi_connected":true,"hardware":"ulanzi-tc001"}"""
+                "/api/config" -> """{"wifi_ssid":"Home","brightness":77}"""
+                "/api/wifi/status" -> """{"trial":"failed","detail":"Previous password error"}"""
+                "/api/wifi/scan/refresh" -> """{"started":true}"""
+                "/api/wifi/scan" -> """{"scanning":false,"networks":[{"ssid":"Cafe","enc":0}]}"""
+                "/api/wifi/connect" -> return@StubLocalHTTP connect()
+                else -> "{}"
+            }
+            LocalHttpResponse(200, body.toByteArray())
+        }
+        val network = LocalClockNetwork(http = http, probeHttp = http, hosts = { listOf("192.168.1.82") })
+        val clock = ClockCoordinator(StubConnectionTransport(), network, MemoryPreferencesStore(), scope = backgroundScope)
+        clock.addLocalClock(network.probe("192.168.1.82")!!)
+        return clock to http
+    }
+
+    @Test
+    fun wifiJoinWaitsForScanAndDoesNotReusePreviousFailure() = runTest {
+        val (clock, http) = wifiFixture { LocalHttpResponse(400, """{"error":"wrong_password"}""".toByteArray()) }
+        val fields = mapOf("patch" to mapOf("wifi_ssid" to "Cafe", "wifi_password" to "incorrect"))
+        val scan = launch { assertTrue(clock.scanWiFi()) }
+        testScheduler.runCurrent()
+        val scanning = clock.state.value
+        assertEquals("failed", scanning.status["trial"])
+        assertEquals("Scanning for networks…", scanning.wifiJoinUnavailableReason)
+        assertFalse(scanning.canSubmitWiFi("Cafe", joining = false))
+        val count = http.requests.size
+        assertFalse(clock.command("wifi.trial", fields))
+        assertEquals(count, http.requests.size)
+        scan.join()
+        val ready = clock.state.value
+        assertNull(ready.wifiJoinUnavailableReason)
+        assertFalse(ready.canSubmitWiFi("", joining = false))
+        assertFalse(ready.canSubmitWiFi("Cafe", joining = true))
+        assertTrue(ready.canSubmitWiFi("Cafe", joining = false))
+        assertFalse(clock.command("wifi.trial", fields))
+        assertEquals(1, http.requests.count { it.url.endsWith("/api/wifi/connect") })
+        assertTrue(clock.state.value.message.contains("wrong_password"))
+        clock.suspend()
+        assertFalse(clock.command("wifi.trial", fields))
+    }
+
+    @Test
+    fun cancelledWifiTrialDoesNotReusePreviousAcknowledgement() = runTest {
+        val reply = CompletableDeferred<LocalHttpResponse>()
+        var first = true
+        val (clock, http) = wifiFixture {
+            if (first) {
+                first = false
+                LocalHttpResponse(200, "{}".toByteArray())
+            } else reply.await()
+        }
+        val fields = mapOf("patch" to mapOf("wifi_ssid" to "Cafe", "wifi_password" to null))
+        assertTrue(clock.command("wifi.trial", fields))
+        val join = launch {
+            clock.command("wifi.trial", fields)
+            fail("A cancelled join must not continue to polling or clear credentials")
+        }
+        testScheduler.runCurrent()
+        assertEquals(2, http.requests.count { it.url.endsWith("/api/wifi/connect") })
+        val count = http.requests.size
+        join.cancel()
+        join.join()
+        assertEquals(count, http.requests.size)
+        assertTrue(clock.state.value.canSend)
+        clock.suspend()
+    }
+
     @Test
     fun coordinatorWiFiConnectOfflineDraftAndBatchUpdate() = runTest {
         var clockBrightness = 77

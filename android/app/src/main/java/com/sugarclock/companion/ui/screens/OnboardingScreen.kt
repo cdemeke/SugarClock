@@ -685,9 +685,11 @@ fun OnboardingScreen(
         }
     }
 
+    fun targetSSID() = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
+
     suspend fun joinSelectedWiFi() {
-        val targetSsid = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
-        if (targetSsid.isEmpty()) return
+        val targetSsid = targetSSID()
+        if (!coordinator.state.value.canSubmitWiFi(targetSsid, joiningWiFi)) return
         joiningWiFi = true
         wifiError = ""
         try {
@@ -704,10 +706,9 @@ fun OnboardingScreen(
             if (wifiPassword.isNotEmpty()) patch[pwKey] = wifiPassword
             else if (!savedPw) patch[pwKey] = null
 
-            coordinator.command("wifi.trial", mapOf("patch" to patch))
-            val msg = coordinator.state.value.message
-            if (msg.isNotEmpty() && !msg.startsWith("Request queued") && !msg.startsWith("Request applied")) {
-                wifiError = msg
+            // The transport can disconnect before its state reaches Compose.
+            if (!coordinator.command("wifi.trial", mapOf("patch" to patch))) {
+                wifiError = coordinator.state.value.message
                 return
             }
             var sawInProgress = false
@@ -739,7 +740,7 @@ fun OnboardingScreen(
                     return
                 }
             }
-            wifiError = "Still trying to connect to $targetSsid. Check your password and try again."
+            wifiError = "Couldn't confirm that the clock joined $targetSsid. Check the clock’s Wi-Fi before trying again."
         } finally {
             joiningWiFi = false
         }
@@ -931,11 +932,22 @@ fun OnboardingScreen(
                         )
                     }
                     OnboardingStep.WIFI -> {
+                        val opensSheet = chooseOtherNetwork || !selectedNetworkOpen
+                        if (!opensSheet && wifiError.isNotEmpty()) {
+                            Text(wifiError, fontSize = 13.sp, color = palette.dangerRed, textAlign = TextAlign.Center)
+                        }
+                        if (!joiningWiFi && (!state.scanningWiFi || wifiNetworks.isNotEmpty())) {
+                            state.wifiJoinUnavailableReason?.let {
+                                Text(it, fontSize = 13.sp, color = palette.secondary)
+                            }
+                        }
                         SugarButton(
-                            text = "Continue",
-                            enabled = chooseOtherNetwork || selectedSSID.isNotEmpty(),
+                            text = if (joiningWiFi && !opensSheet) "Joining…" else "Continue",
+                            loading = joiningWiFi && !opensSheet,
+                            enabled = if (opensSheet) !joiningWiFi && (chooseOtherNetwork || selectedSSID.isNotEmpty())
+                                      else state.canSubmitWiFi(selectedSSID, joiningWiFi),
                             onClick = {
-                                if (chooseOtherNetwork || !selectedNetworkOpen) {
+                                if (opensSheet) {
                                     wifiError = ""
                                     showWiFiPasswordSheet = true
                                 } else {
@@ -1300,6 +1312,7 @@ fun OnboardingScreen(
                                     subtitle = if (net.open) "Open network" else null,
                                     selected = !chooseOtherNetwork && selectedSSID == net.ssid,
                                     trailingLock = !net.open,
+                                    enabled = !joiningWiFi,
                                     onClick = {
                                         chooseOtherNetwork = false
                                         selectedSSID = net.ssid
@@ -1314,6 +1327,7 @@ fun OnboardingScreen(
                             SugarOptionCard(
                                 title = "Other network",
                                 selected = chooseOtherNetwork,
+                                enabled = !joiningWiFi,
                                 onClick = {
                                     chooseOtherNetwork = true
                                     wifiError = ""
@@ -1329,7 +1343,7 @@ fun OnboardingScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (!state.scanningWiFi) {
+                        if (state.canSend && !joiningWiFi) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1654,13 +1668,16 @@ fun OnboardingScreen(
                     selectedSSID == (state.settings["wifi_ssid"] as? String) &&
                     state.settings[if (wifiEnterprise) "wifi_eap_password_configured" else "wifi_password_configured"] == true
                 SugarPasswordField(wifiPassword, { wifiPassword = it }, "Password", isSavedOnClock = isSavedPw)
+                if (!joiningWiFi) state.wifiJoinUnavailableReason?.let {
+                    Text(it, fontSize = 13.sp, color = palette.secondary)
+                }
                 if (wifiError.isNotEmpty()) {
                     Text(wifiError, fontSize = 13.sp, color = palette.dangerRed, textAlign = TextAlign.Center)
                 }
                 SugarButton(
                     text = if (joiningWiFi) "Joining…" else "Join network",
                     loading = joiningWiFi,
-                    enabled = !joiningWiFi && (!chooseOtherNetwork || manualSSID.trim().isNotEmpty()),
+                    enabled = state.canSubmitWiFi(targetSSID(), joiningWiFi),
                     onClick = { scope.launch { joinSelectedWiFi() } },
                 )
             }
