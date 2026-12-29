@@ -112,6 +112,7 @@ import com.sugarclock.companion.core.ClockLink
 import com.sugarclock.companion.core.ClockState
 import com.sugarclock.companion.core.ClockTimeZone
 import com.sugarclock.companion.core.LocalClockCandidate
+import com.sugarclock.companion.core.LocalClockChoices
 import com.sugarclock.companion.core.LocalClockIdentity
 import com.sugarclock.companion.core.NearbyNetwork
 import com.sugarclock.companion.core.asIntOrNull
@@ -138,6 +139,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -196,6 +198,7 @@ fun OnboardingScreen(
     var localCandidates by remember { mutableStateOf<List<LocalClockCandidate>>(emptyList()) }
     var selectedLocalId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchingWiFiClocks by remember { mutableStateOf(false) }
+    var localSearch by remember { mutableStateOf<Job?>(null) }
     var manualHost by rememberSaveable { mutableStateOf("") }
     var manualHostError by remember { mutableStateOf("") }
     var checkingManualHost by remember { mutableStateOf(false) }
@@ -343,14 +346,25 @@ fun OnboardingScreen(
 
     suspend fun searchLocalClocks() {
         val net = coordinator.localNetwork ?: return
+        // A newer search takes over, so an older one can't replace its rows or end its spinner.
+        localSearch?.cancel()
+        localSearch = coroutineContext[Job]
         searchingWiFiClocks = true
-        val found = net.discover()
-        coordinator.rememberLocalHosts(found)
-        val unadded = found.filter { c -> coordinator.state.value.clocks.none { it.id == c.identity } }
-        localCandidates = unadded.ifEmpty { found }
-        if (selectedLocalId == null || localCandidates.none { it.identity == selectedLocalId }) {
-            selectedLocalId = localCandidates.firstOrNull()?.identity
+        // Fixed for the whole search: adding a clock partway must not drop its row.
+        val savedIds = coordinator.state.value.clocks.mapTo(HashSet()) { it.id }
+        fun show(choices: LocalClockChoices) {
+            localCandidates = choices.shown
+            selectedLocalId = choices.selectedId
         }
+        val found = try {
+            net.discover { candidate ->
+                coordinator.rememberLocalHosts(listOf(candidate), save = false)
+                show(LocalClockChoices(localCandidates, selectedLocalId).finding(candidate, savedIds))
+            }
+        } finally {
+            coordinator.saveLocalHosts()
+        }
+        show(LocalClockChoices(localCandidates, selectedLocalId).finished(found, savedIds))
         searchingWiFiClocks = false
     }
 
@@ -872,7 +886,7 @@ fun OnboardingScreen(
                         SugarButton(
                             text = if (addingExistingClock) "Adding…" else "Add this clock",
                             loading = addingExistingClock,
-                            enabled = !addingExistingClock && selectedLocalId != null,
+                            enabled = !addingExistingClock && LocalClockChoices(localCandidates, selectedLocalId).canAdd,
                             onClick = { scope.launch { addSelectedLocalClock() } },
                         )
                         SugarButton(
@@ -1213,6 +1227,11 @@ fun OnboardingScreen(
                                     onClick = { selectedLocalId = candidate.identity },
                                 ) {
                                     Icon(Icons.Rounded.Wifi, contentDescription = null, tint = palette.text, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            if (searchingWiFiClocks) {
+                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    OnboardingStatusChip(spinning = true, text = "Still looking for more clocks…")
                                 }
                             }
                         }
