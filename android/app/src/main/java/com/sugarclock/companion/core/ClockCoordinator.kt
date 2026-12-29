@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
@@ -304,7 +305,14 @@ class ClockCoordinator(
     private var schemaIdentity: SchemaIdentity? = null
     private var schemaProgressIdentity: SchemaIdentity? = null
     private var schemaProgress = SchemaProgress()
+    // Object identity distinguishes even consecutive attempts on the same SSID.
+    internal class WiFiTrial(val clockId: String, val ssid: String, val previousDetail: String?)
+    private var wifiTrial: WiFiTrial? = null
     private var client: ClockRequesting? = null
+        set(value) {
+            wifiTrial = null
+            field = value
+        }
     private var updateMonitor: Job? = null
     private var updateWatchId: String? = null
     private var reconnectJob: Job? = null
@@ -1044,25 +1052,28 @@ class ClockCoordinator(
         if (upgradeCheck != null || s.activeLink != ClockLink.Bluetooth) return
         val last = lastUpgradeMs
         if (last != null && nowMs() - last < 60_000L) return
+        val session = client
         upgradeCheck = scope.launch {
             try {
                 val reachable = net.connect(host, expecting = clock.id) != null
                 if (!isActive) return@launch
-                val cur = _state.value
-                if (reachable && cur.selected?.id == clock.id && cur.activeLink == ClockLink.Bluetooth &&
-                    cur.sessionReady && !cur.busy && pendingSave == null &&
-                    settingsUpdateJob == null && updateMonitor == null
-                ) {
-                    lastUpgradeMs = nowMs()
-                    client = null
-                    closeLink()
-                    _state.update { it.copy(sessionReady = false) }
-                    startReconnect()
-                }
+                if (reachable && client === session) upgradeIfIdle(clock.id, host)
             } finally {
                 upgradeCheck = null
             }
         }
+    }
+
+    private fun upgradeIfIdle(clockId: String, host: String) {
+        val cur = _state.value
+        if (cur.selected?.id != clockId || cur.selected.host != host || cur.activeLink != ClockLink.Bluetooth ||
+            !transport.connected || !cur.canSend || pendingSave != null || settingsUpdateJob != null
+        ) return
+        lastUpgradeMs = nowMs()
+        client = null
+        closeLink()
+        _state.update { it.copy(sessionReady = false) }
+        startReconnect()
     }
 
     private suspend fun searchLocalNetwork(
@@ -1552,7 +1563,23 @@ class ClockCoordinator(
         _state.update { it.copy(operationTitle = "Updating clock…") }
         perform {
             val activeClient = client ?: throw ClockError.Disconnected
+            val trial = if (op == "wifi.trial") {
+                coroutineContext.ensureActive()
+                wifiTrial = null
+                val cur = _state.value
+                val ssid = fields["patch"].asStringMapOrNull()?.get("wifi_ssid") as? String
+                val id = cur.selected?.id
+                if (id != null && !ssid.isNullOrEmpty()) {
+                    WiFiTrial(id, ssid, cur.status["trial_detail"] as? String)
+                } else null
+            } else null
             val result = activeClient.request(op, fields)
+            if (op == "wifi.trial") {
+                coroutineContext.ensureActive()
+                if (result["state"] != "queued" && result["state"] != "applied") {
+                    throw ClockError.Rejected("The clock rejected the Wi-Fi request.")
+                }
+            }
             val msg = if (result["state"] == "queued") {
                 "Request queued. The clock is completing the operation."
             } else {
@@ -1568,6 +1595,7 @@ class ClockCoordinator(
                 }
             } else {
                 refresh()
+                if (trial != null && activeClient === client) wifiTrial = trial
             }
         }
     }
@@ -1801,16 +1829,77 @@ class ClockCoordinator(
         return resp["mode"] as? String
     }
 
-    suspend fun tryUpgradeToLocalWiFi() {
-        val net = localNetwork ?: return
-        val clock = _state.value.selected ?: return
-        if (_state.value.activeLink != ClockLink.Bluetooth) return
-        val found = net.discover()
-        rememberLocalHosts(found)
-        if (found.any { it.identity == clock.id }) {
-            lastUpgradeMs = null
-            preferLocalNetwork()
+    internal suspend fun startWiFiTrial(patch: Map<String, Any?>): WiFiTrial? {
+        val previous = wifiTrial
+        val session = client
+        command("wifi.trial", mapOf("patch" to patch))
+        coroutineContext.ensureActive()
+        // perform can decline a busy request. Never hand its caller the previous trial.
+        return wifiTrial?.takeIf { session === client && it !== previous && it.ssid == patch["wifi_ssid"] }
+    }
+
+    internal fun isCurrentTrial(trial: WiFiTrial): Boolean {
+        val cur = _state.value
+        return wifiTrial === trial && cur.sessionReady && linkConnectedInternal() &&
+            cur.selected?.id == trial.clockId && cur.hello["device_id"] == trial.clockId
+    }
+
+    /** A just-queued trial can still report the previous success. Only a changed detail is a hint. */
+    private fun trialHost(net: LocalClockNetwork, trial: WiFiTrial): String? {
+        val cur = _state.value
+        val detail = cur.status["trial_detail"] as? String ?: return null
+        if (detail == trial.previousDetail || cur.settings["wifi_ssid"] != trial.ssid ||
+            !settingsDurable || cur.status["configuration_saved"] == false || cur.status["trial"] != "connected" ||
+            cur.status["wifi"] != "CONNECTED" || cur.status["network_saved"] != true
+        ) return null
+        return net.trialHost(detail)
+    }
+
+    /** True lets setup continue, including when discovery finds nothing and Bluetooth remains usable. */
+    internal suspend fun tryUpgradeToLocalWiFi(trial: WiFiTrial): Boolean {
+        coroutineContext.ensureActive()
+        if (!isCurrentTrial(trial)) return false
+        val net = localNetwork ?: return true
+        if (_state.value.activeLink != ClockLink.Bluetooth) return true
+
+        val hint = trialHost(net, trial)
+        if (hint != null) {
+            // HttpURLConnection can keep blocking after cancellation. Bound the wait,
+            // and leave the worker unable to publish anything on its own.
+            val check = scope.async { net.verifyForHandoff(hint, trial.clockId) }
+            val verified = try {
+                withTimeoutOrNull(400L) { check.await() }
+            } finally {
+                check.cancel()
+            }
+            coroutineContext.ensureActive()
+            if (!isCurrentTrial(trial)) return false
+            if (verified != null && trialHost(net, trial) == hint) {
+                return finishHandoff(trial, verified)
+            }
         }
+
+        // Legacy status, a changed subnet, or a failed hello: retry the whole
+        // discovery list, including the suggested address, with normal timeouts.
+        val found = net.discover()
+        coroutineContext.ensureActive()
+        if (!isCurrentTrial(trial)) return false
+        val match = found.firstOrNull { it.identity == trial.clockId }
+        val verified = match?.takeIf { net.isDiscoveryHost(it.host) }
+            ?.let { net.verifyForHandoff(it.host, trial.clockId) }
+        coroutineContext.ensureActive()
+        if (!isCurrentTrial(trial)) return false
+        return finishHandoff(trial, verified?.takeIf { net.isDiscoveryHost(it.host) })
+    }
+
+    private fun finishHandoff(trial: WiFiTrial, verified: LocalClockCandidate?): Boolean {
+        wifiTrial = null
+        if (_state.value.settings["wifi_ssid"] != trial.ssid) return false
+        if (verified != null) {
+            rememberLocalHosts(listOf(verified))
+            upgradeIfIdle(trial.clockId, verified.host)
+        }
+        return true
     }
 
     fun disconnect() {
