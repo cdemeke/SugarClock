@@ -47,6 +47,9 @@ five minutes, then ten minutes for the third and subsequent failures. These
 delays also apply when a task cannot start. Automatic retries can wait for
 the same bounded grouping window and never start early. A successful check-in
 resets the failure count. The ten-minute cap applies to the retry delay alone.
+HTTPS `/device/v1/check-in` requests allow an eight-second TLS handshake
+timeout so slow handshakes complete without triggering unnecessary backoff;
+other Fleet requests retain their five-second baseline timeout.
 
 Grouping trades fewer interruptions for a potentially longer individual pause.
 Remote commands are normally discovered roughly every five minutes rather than

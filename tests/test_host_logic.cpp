@@ -532,6 +532,12 @@ int main() {
     assert(fleet_retry_delay_ms(99) == 10UL * 60UL * 1000UL);
     assert(!fleet_circuit_is_open(2));
     assert(fleet_circuit_is_open(3));
+    assert(fleet_handshake_timeout_seconds("/device/v1/check-in", 5000) == 8);
+    assert(fleet_handshake_timeout_seconds("/device/v1/check-in", 10000) == 10);
+    assert(fleet_handshake_timeout_seconds("/device/v1/register", 5000) == 5);
+    assert(fleet_handshake_timeout_seconds("/device/v1/commands/1/result", 5000) == 5);
+    assert(fleet_handshake_timeout_seconds(nullptr, 5000) == 5);
+    assert(fleet_handshake_timeout_seconds(nullptr, 500) == 1);
 
     // Reboot, interrupted install, and lost ACK reconciliation. Neither matching
     // version nor merely completing download can produce deployment success.
