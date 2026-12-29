@@ -24,6 +24,9 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_actual_wifi_scan_and_ble_failure_responses(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=(ROOT/'src/wifi_manager.cpp').read_text()
+            trial_state = source[source.index('static WifiTrialParams trial_params'):source.index('// Scan cache')]
+            trial_start = source[source.index('bool wifi_trial_start('):source.index('static void trial_finish_failure(')]
+            (pathlib.Path(tmp)/'wifi_trial.inc').write_text(trial_state + trial_start)
             start=source[source.index('bool wifi_scan_start()'):source.index('// ---------------------------------------------------------------------------\n// Main loop')]
             poll=source[source.index('    // Async scan bookkeeping'):source.index('    // Deferred AP teardown')]
             (pathlib.Path(tmp)/'wifi_scan.inc').write_text(start+'\nvoid poll_scan() {\n'+poll+'}\n'+source[source.index('bool wifi_scan_failed()'):source.index('bool wifi_scan_in_progress()')])

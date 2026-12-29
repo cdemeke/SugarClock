@@ -339,6 +339,10 @@ bool wifi_trial_start(const WifiTrialParams& params) {
 }
 
 static void trial_begin() {
+    // A canceled boot scan can't resume the saved connection. The trial
+    // now handles both joining and falling back to the saved network.
+    boot_connect_pending = false;
+
     // An explicit join takes precedence over a refresh scan. WiFi.begin() would
     // cancel the driver scan anyway, so keep our bookkeeping in sync.
     if (scan_running) {
