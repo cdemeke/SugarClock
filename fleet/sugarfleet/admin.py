@@ -23,7 +23,7 @@ from .auth import (
     session_only,
 )
 from .db import get_db
-from . import telemetry, rollouts, tokens
+from . import release_dashboard, telemetry, rollouts, tokens
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
 from .releases import import_manifest, synchronize
@@ -410,6 +410,34 @@ def api_sync_releases():
             "github_unavailable", "GitHub release synchronization failed", 502
         ) from error
     return result
+
+
+@bp.get("/api/releases/dashboard")
+@admin_required
+@scope_required("read")
+def api_releases_dashboard():
+    return release_dashboard.build_dashboard(get_db())
+
+
+@bp.post("/api/releases/<int:release_id>/reports")
+@admin_required
+@scope_required("releases:report")
+@csrf_required
+def api_submit_release_report(release_id):
+    result = release_dashboard.submit_report(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
+    return result, (200 if result.get("duplicate") else 201)
+
+
+@bp.post("/api/releases/<int:release_id>/approve")
+@admin_required
+@session_only
+@csrf_required
+def api_approve_release(release_id):
+    return release_dashboard.approve_release(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
 
 
 @bp.get("/overview")

@@ -16,7 +16,7 @@ import uuid
 from flask import abort, request, session
 from fleet.sugarfleet import create_app
 from fleet.sugarfleet.db import get_db
-from fleet.sugarfleet import rollouts, tokens
+from fleet.sugarfleet import release_dashboard, rollouts, tokens
 from fleet.sugarfleet.security import hash_device_credential
 
 
@@ -69,13 +69,44 @@ def build_demo(database, port, *, enable_tokens=False):
             connection.execute("INSERT INTO daily_metrics VALUES(?,?,?)",
                 (day, captured, json.dumps({'total': min(24, active + 3), 'active_30d': active,
                     'active_7d': max(2, active - 3), 'online': max(1, active // 2 - offset % 3)})))
-        for version, channel in [('0.4.0','stable'), ('0.5.0','preview'), ('0.5.0','stable')]:
-            connection.execute("INSERT INTO releases(version,channel,manifest_url,firmware_url,firmware_sha256,firmware_size,published_at,imported_at,approved_by,metadata_complete) VALUES(?,?,?,?,?,1000000,?,?,?,1)",
-              (version, channel, f'https://example.invalid/releases/v{version}-{channel}/ota-manifest.json',
-               f'https://example.invalid/releases/v{version}-{channel}/firmware.bin', '0'*64,
-               '2026-09-12T00:00:00Z', now, 'synthetic-demo'))
+        demo_releases = [
+            ('0.4.0', 'stable', '1' * 64, 'a4f91c2', 'Fixes overnight Wi-Fi reconnect and smooths bedtime brightness fade.'),
+            ('0.5.0', 'preview', '2' * 64, 'b8d13fe', 'Refreshes readings immediately after Wi-Fi reconnects.'),
+            ('0.5.0', 'stable', '2' * 64, 'b8d13fe', 'Refreshes readings immediately after Wi-Fi reconnects.'),
+            ('0.3.2', 'stable', '3' * 64, '7d44e11', 'Adds LibreLinkUp regional fallback and reduces low-brightness flicker.'),
+        ]
+        for version, channel, sha, commit_sha, summary in demo_releases:
+            connection.execute(
+                "INSERT INTO releases(version,channel,manifest_url,firmware_url,firmware_sha256,firmware_size,"
+                "published_at,imported_at,approved_by,metadata_complete,commit_sha,summary_text) "
+                "VALUES(?,?,?,?,?,1420000,?,?,?,1,?,?)",
+                (version, channel, f'https://example.invalid/releases/v{version}-{channel}/ota-manifest.json',
+                 f'https://example.invalid/releases/v{version}-{channel}/firmware.bin', sha,
+                 '2026-09-12T00:00:00Z', now, 'synthetic-demo', commit_sha, summary),
+            )
         connection.commit()
-        rollouts.create(connection, {'release_id':1, 'kind':'stable', 'percentage':10}, 'local-demo')
+        rollouts.create(connection, {'release_id': 1, 'kind': 'stable', 'percentage': 10}, 'local-demo')
+        # Add realistic synthetic bench evidence for the visual Releases dashboard.
+        release_dashboard.submit_report(connection, 1, {
+            'stage': 'dev', 'status': 'passed', 'run_id': 'demo-dev-040', 'sequence': 1,
+            'firmware_sha256': '1' * 64, 'started_at': now - 72000, 'finished_at': now - 71140,
+            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 860, 'resets': 0, 'rollbacks': 0, 'binary_matched': True},
+        }, 'local-demo', now=now - 71140)
+        release_dashboard.submit_report(connection, 1, {
+            'stage': 'stable', 'status': 'passed', 'run_id': 'demo-stable-040', 'sequence': 1,
+            'firmware_sha256': '1' * 64, 'started_at': now - 70000, 'finished_at': now - 5200,
+            'summary': {'duration_s': 64800, 'verified_pct': 99.8, 'min_heap_kb': 41, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True, 'distinct_clocks': True},
+        }, 'local-demo', now=now - 5200)
+        release_dashboard.submit_report(connection, 3, {
+            'stage': 'dev', 'status': 'passed', 'run_id': 'demo-dev-050', 'sequence': 1,
+            'firmware_sha256': '2' * 64, 'started_at': now - 36000, 'finished_at': now - 35100,
+            'summary': {'checks_passed': 8, 'checks_total': 8, 'duration_s': 900, 'resets': 0, 'rollbacks': 0, 'binary_matched': True},
+        }, 'local-demo', now=now - 35100)
+        release_dashboard.submit_report(connection, 3, {
+            'stage': 'stable', 'status': 'passed', 'run_id': 'demo-stable-050', 'sequence': 1,
+            'firmware_sha256': '2' * 64, 'started_at': now - 34000, 'finished_at': now - 1200,
+            'summary': {'duration_s': 64800, 'verified_pct': 99.9, 'min_heap_kb': 42, 'resets': 0, 'wifi_drops': 0, 'binary_matched': True, 'distinct_clocks': True},
+        }, 'local-demo', now=now - 1200)
         if enable_tokens:
             desk = connection.execute("SELECT installation_id FROM devices WHERE id=1").fetchone()
             _record, plaintext = tokens.create_token(

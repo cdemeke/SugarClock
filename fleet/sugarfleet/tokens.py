@@ -16,6 +16,7 @@ HASH_DOMAIN = b"sugarclock-admin-token-v1\0"
 VALID_SCOPES = (
     "read",
     "releases:sync",
+    "releases:report",
     "rollouts:candidate",
     "rollouts:stable",
 )
