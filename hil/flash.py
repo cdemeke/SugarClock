@@ -57,7 +57,10 @@ def with_loader(device, operation, *, writing=False, validate=None):
                 rom = esptool.ESP32ROM(port, baud=115200)
                 try:
                     esp = None
-                    for strap_attempt in range(4):
+                    for strap_attempt in range(6):
+                        if strap_attempt > 0:
+                            rom.hard_reset()
+                            time.sleep(0.5)
                         rom.connect(attempts=3)
                         mac = bytes(rom.read_mac()).hex(":").upper()
                         if mac != device.mac:
@@ -65,16 +68,48 @@ def with_loader(device, operation, *, writing=False, validate=None):
                                 f"USB eFuse MAC mismatch ({mac}). Check the physical socket."
                             )
                         print(f"USB eFuse verified {mac}", flush=True)
+                        if hasattr(rom, "flash_spi_attach"):
+                            rom.flash_spi_attach(0)
                         esp = rom.run_stub()
-                        flash_size = esptool.detect_flash_size(esp)
+                        flash_size = None
+                        for settle in range(3):
+                            if settle > 0:
+                                time.sleep(0.2)
+                            if isinstance(getattr(esp, "cache", None), dict):
+                                esp.cache["flash_id"] = None
+                            flash_size = esptool.detect_flash_size(esp)
+                            if flash_size is not None:
+                                break
+                            if settle == 0 and hasattr(esp, "read_spiflash_sfdp"):
+                                # Standard esptool 4.x XMC SPI flash wake sequence when
+                                # SFDP reports an XMC chip in deep power-down after reset.
+                                try:
+                                    if (
+                                        esp.read_spiflash_sfdp(0, 32) == 0x50444653
+                                        and esp.read_spiflash_sfdp(0x10, 8) == 0x20
+                                    ):
+                                        print("Waking XMC SPI flash…", flush=True)
+                                        for cmd in (0xB9, 0x79, 0xFF):
+                                            esp.run_spiflash_command(cmd)
+                                        time.sleep(0.002)
+                                        esp.run_spiflash_command(0xAB)
+                                        time.sleep(0.00002)
+                                except (OSError, esptool.FatalError):
+                                    pass
                         if flash_size == "4MB":
                             if baud != 115200:
                                 esp.change_baud(baud)
                             break
-                        if flash_size is not None or strap_attempt == 3:
+                        if flash_size is not None or strap_attempt == 5:
                             raise BenchError("Unexpected flash capacity, expected 4 MiB")
+                        fid = None
+                        try:
+                            if hasattr(esp, "flash_id"):
+                                fid = hex(esp.flash_id())
+                        except Exception:
+                            pass
                         print(
-                            "Flash unreadable after reset (1.8V strapping glitch), retrying loader…",
+                            f"Flash unreadable after reset (flash_id={fid}), retrying loader…",
                             flush=True,
                         )
                         port.baudrate = 115200
