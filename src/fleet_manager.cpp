@@ -165,10 +165,14 @@ static void load_identity() {
 }
 
 static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient& plain,
-                          const String& url, uint32_t timeout_ms = 5000) {
+                          const String& url, uint32_t timeout_ms = 5000,
+                          unsigned handshake_timeout_sec = 0) {
     if (url.startsWith("https://")) {
         secure.setCACert(OTA_TRUSTED_ROOTS_PEM);
-        secure.setHandshakeTimeout(timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
+        unsigned handshake_sec = handshake_timeout_sec > 0
+            ? handshake_timeout_sec
+            : (timeout_ms >= 1000 ? timeout_ms / 1000U : 1U);
+        secure.setHandshakeTimeout(handshake_sec);
         return http.begin(secure, url);
     }
 #if SUGARCLOCK_FLEET_ALLOW_INSECURE
@@ -201,7 +205,8 @@ static int post_json_to_base(const char* base_url, const char* path,
     WiFiClientSecure secure;
     WiFiClient plain;
     HTTPClient http;
-    if (!begin_request(http, secure, plain, url, timeout_ms)) return -1;
+    unsigned handshake_sec = fleet_handshake_timeout_seconds(path, timeout_ms);
+    if (!begin_request(http, secure, plain, url, timeout_ms, handshake_sec)) return -1;
     http.setConnectTimeout(timeout_ms);
     http.setTimeout(timeout_ms);
     http.setUserAgent(String("SugarClock/") + SUGARCLOCK_VERSION);

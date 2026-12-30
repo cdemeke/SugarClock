@@ -3,10 +3,12 @@
 
 #include <stdint.h>
 
-// A failed management endpoint gets two bounded retries, then the circuit opens
-// for an hour. Core clock traffic is not paused while the circuit is open.
+// A failed management endpoint gets two bounded retries (1m, 5m), then the
+// circuit opens with a ten-minute retry cap. Core clock traffic is not paused
+// while the circuit is open.
 uint32_t fleet_retry_delay_ms(unsigned consecutive_failures);
 bool fleet_circuit_is_open(unsigned consecutive_failures);
+unsigned fleet_handshake_timeout_seconds(const char* path, uint32_t timeout_ms);
 
 // A contact on the target version is never enough to acknowledge an update.
 enum FleetBootOutcome { FLEET_BOOT_WAIT, FLEET_BOOT_VALIDATED,

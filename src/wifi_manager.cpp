@@ -1,9 +1,15 @@
 #include "wifi_manager.h"
 #include "wifi_trial_policy.h"
+#include "wifi_recovery_policy.h"
+#include "ble_manager.h"
+#include "ota_manager.h"
+#include "improv_serial.h"
 #include "config_manager.h"
 #include "captive_portal.h"
 #include "net_check.h"
 #include <WiFi.h>
+#include <esp_bt.h>
+#include <esp_system.h>
 #include <esp_wifi.h>
 #include <Arduino.h>
 #include <atomic>
@@ -58,9 +64,19 @@ static WifiState state = WIFI_ST_IDLE;
 static unsigned long attempt_start_ms = 0;
 static unsigned long retry_wait_start_ms = 0;
 static unsigned long first_failure_ms = 0;
+static unsigned long recovery_reboot_since_ms = 0;
+static uint32_t failed_reconnect_attempts = 0;
+static bool stack_reset_pending = false;
+static bool clean_sta_attempt_active = false;
+static unsigned long stack_reset_started_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
 static bool boot_connect_pending = false;
+
+// Survives ESP.restart() so prolonged genuine router outages back off (15 -> 30 -> 60 min).
+#define WIFI_RECOVERY_RTC_MAGIC 0x53435752UL // "SCWR"
+RTC_NOINIT_ATTR static uint32_t rtc_recovery_magic;
+RTC_NOINIT_ATTR static uint32_t rtc_recovery_reboots;
 
 // Written from the WiFi event task, read from loop()
 static volatile int last_disconnect_reason = 0;
@@ -284,16 +300,44 @@ static void portal_stop() {
     captive_portal_stop();
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_STA);
+    wifi_sync_sleep(ble_is_active());
     portal_up = false;
     portal_shutdown_at_ms = 0;
     strncpy(ap_ip_buf, "0.0.0.0", sizeof(ap_ip_buf));
     Serial.println("[WIFI] Setup AP shut down");
 }
 
+bool wifi_sync_sleep(bool ble_active) {
+    // ESP-IDF requires Wi-Fi modem sleep while the BT controller is enabled.
+    // Refuse to disable modem sleep if BT is still active, and verify
+    // esp_wifi_set_ps() directly so Arduino's cached _sleepEnabled can never mask failures.
+    bool blocked_by_bt = false;
+    if (!ble_active && esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) {
+        ble_active = true;
+        blocked_by_bt = true;
+    }
+    const wifi_ps_type_t target = ble_active ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE;
+    WiFi.setSleep(target);
+    if ((WiFi.getMode() & WIFI_MODE_STA) != 0) {
+        wifi_ps_type_t cur = WIFI_PS_NONE;
+        if (esp_wifi_get_ps(&cur) != ESP_OK || cur != target) {
+            if (esp_wifi_set_ps(target) != ESP_OK) {
+                return false;
+            }
+        }
+    }
+    return !blocked_by_bt;
+}
+
 // ---------------------------------------------------------------------------
 // Init
 
 void wifi_init() {
+    if (esp_reset_reason() != ESP_RST_SW || rtc_recovery_magic != WIFI_RECOVERY_RTC_MAGIC) {
+        rtc_recovery_magic = WIFI_RECOVERY_RTC_MAGIC;
+        rtc_recovery_reboots = 0;
+    }
+
     WiFi.onEvent(on_wifi_event);
     WiFi.persistent(false);
     // The state machine owns retry timing. Arduino auto-reconnect would otherwise
@@ -305,13 +349,19 @@ void wifi_init() {
         state = WIFI_ST_SETUP_AP;
         status_str = "SETUP AP";
         first_failure_ms = millis();
+        recovery_reboot_since_ms = 0;
         portal_start();
         wifi_scan_start();
         return;
     }
 
     WiFi.mode(WIFI_STA);
+    wifi_sync_sleep(ble_is_active());
     first_failure_ms = millis();
+    recovery_reboot_since_ms = first_failure_ms;
+    failed_reconnect_attempts = 0;
+    stack_reset_pending = false;
+    clean_sta_attempt_active = false;
     state = WIFI_ST_IDLE;
     status_str = "SCANNING";
     boot_connect_pending = true;
@@ -339,8 +389,13 @@ bool wifi_trial_start(const WifiTrialParams& params) {
 }
 
 static void trial_begin() {
-    // An explicit join takes precedence over a refresh scan. WiFi.begin() would
-    // cancel the driver scan anyway, so keep our bookkeeping in sync.
+    // An explicit join takes precedence over a refresh scan or recovery reset.
+    stack_reset_pending = false;
+    clean_sta_attempt_active = false;
+    if (WiFi.getMode() == WIFI_MODE_NULL) {
+        WiFi.mode(portal_up ? WIFI_AP_STA : WIFI_STA);
+        wifi_sync_sleep(ble_is_active());
+    }
     if (scan_running) {
         WiFi.scanDelete();
         scan_running = false;
@@ -352,6 +407,7 @@ static void trial_begin() {
     trial_active = true;
     trial_requested = false; }
     trial_start_ms = millis();
+    recovery_reboot_since_ms = trial_start_ms;
     trial_state = WIFI_TRIAL_ASSOCIATING;
     trial_detail[0] = '\0';
     Serial.printf("[WIFI] Trial connect to '%s' (%s)\n", trial_params.ssid,
@@ -362,6 +418,7 @@ static void trial_begin() {
 static void trial_finish_failure(WifiTrialState st, int reason) {
     trial_state = st;
     trial_active = false;
+    recovery_reboot_since_ms = millis();
     switch (st) {
         case WIFI_TRIAL_FAILED_NO_AP:
             snprintf(trial_detail, sizeof(trial_detail),
@@ -406,6 +463,11 @@ static void trial_loop() {
         state = WIFI_ST_CONNECTED;
         status_str = "CONNECTED";
         first_failure_ms = 0;
+        recovery_reboot_since_ms = 0;
+        failed_reconnect_attempts = 0;
+        rtc_recovery_reboots = 0;
+        clean_sta_attempt_active = false;
+        wifi_sync_sleep(ble_is_active());
         snprintf(trial_detail, sizeof(trial_detail), "Connected. IP %s", ip_buf);
         Serial.printf("[WIFI] Trial succeeded, IP %s\n", ip_buf);
 
@@ -453,6 +515,7 @@ bool wifi_scan_start() {
         WiFi.mode(WIFI_AP_STA);
     } else if (WiFi.getMode() == WIFI_MODE_NULL) {
         WiFi.mode(WIFI_STA);
+        wifi_sync_sleep(ble_is_active());
     }
     // Use a 350ms max active dwell per channel so 2.4 GHz APs are found reliably
     // even while BLE and the setup SoftAP share the radio.
@@ -574,6 +637,7 @@ void wifi_loop() {
         return;
     }
     if (trial_active) {
+        recovery_reboot_since_ms = millis();
         trial_loop();
         return;
     }
@@ -581,6 +645,31 @@ void wifi_loop() {
     // On boot, let the one-shot cache scan finish before beginning the saved
     // association. This is the only automatic scan in normal operation.
     if (boot_connect_pending) return;
+
+    // A user-triggered scan re-enabled STA mode, so cancel any pending reset step.
+    if (scan_running && stack_reset_pending) {
+        stack_reset_pending = false;
+        clean_sta_attempt_active = false;
+    }
+
+    // Non-blocking second half of a clean Wi-Fi driver reset.
+    if (stack_reset_pending) {
+        if ((millis() - stack_reset_started_ms) < WIFI_STACK_RESET_WAIT_MS) {
+            return;
+        }
+        stack_reset_pending = false;
+        if (!config_has_wifi()) {
+            clean_sta_attempt_active = false;
+        } else {
+            WiFi.mode(WIFI_STA);
+            wifi_sync_sleep(ble_is_active());
+            WifiTrialParams p;
+            params_from_config(p);
+            Serial.printf("[WIFI] Clean stack reset complete; retrying '%s'...\n", p.ssid);
+            start_attempt(p);
+            return;
+        }
+    }
 
     // --- Normal connection management ---
 
@@ -591,6 +680,11 @@ void wifi_loop() {
             state = WIFI_ST_CONNECTED;
             status_str = "CONNECTED";
             first_failure_ms = 0;
+            recovery_reboot_since_ms = 0;
+            failed_reconnect_attempts = 0;
+            rtc_recovery_reboots = 0;
+            clean_sta_attempt_active = false;
+            wifi_sync_sleep(ble_is_active());
             if (portal_up && portal_shutdown_at_ms == 0) {
                 portal_shutdown_at_ms = millis() + WIFI_AP_SHUTDOWN_GRACE_MS;
             }
@@ -600,10 +694,14 @@ void wifi_loop() {
 
     if (state == WIFI_ST_CONNECTED) {
         Serial.println("[WIFI] Connection lost, will retry");
+        unsigned long now = millis();
         state = WIFI_ST_RETRY_WAIT;
         status_str = "RECONNECTING";
-        retry_wait_start_ms = millis();
-        first_failure_ms = millis();
+        retry_wait_start_ms = now;
+        first_failure_ms = now;
+        recovery_reboot_since_ms = now;
+        failed_reconnect_attempts = 0;
+        clean_sta_attempt_active = false;
         if (trial_state == WIFI_TRIAL_CONNECTED) trial_state = WIFI_TRIAL_IDLE;
     }
 
@@ -615,11 +713,43 @@ void wifi_loop() {
         return;
     }
 
-    if (first_failure_ms == 0) first_failure_ms = millis();
+    unsigned long now = millis();
+    if (first_failure_ms == 0) first_failure_ms = now;
+    if (recovery_reboot_since_ms == 0) recovery_reboot_since_ms = now;
+
+    WifiRecoveryInputs rec = {};
+    rec.has_saved_wifi = true;
+    rec.trial_active = trial_active;
+    rec.scan_running = scan_running;
+    rec.ble_active = ble_is_active();
+    rec.ble_connected = ble_is_connected();
+    rec.ble_pairing_open = ble_is_pairing_open();
+    rec.ota_busy = ota_is_busy();
+    rec.improv_active = improv_is_active();
+    rec.ap_station_count = portal_up ? (int)WiFi.softAPgetStationNum() : 0;
+    rec.failed_attempts = failed_reconnect_attempts;
+    rec.prior_recovery_reboots = rtc_recovery_reboots;
+    if (wifi_recovery_reboot_blocked(rec)) {
+        recovery_reboot_since_ms = now;
+    }
+    rec.outage_elapsed_ms = (uint32_t)(now - recovery_reboot_since_ms);
+    rec.retry_due = (state != WIFI_ST_CONNECTING) && ((now - retry_wait_start_ms) > WIFI_RETRY_INTERVAL_MS);
+
+    if (wifi_recovery_decide(rec) == WifiRecoveryAction::Reboot) {
+        rtc_recovery_magic = WIFI_RECOVERY_RTC_MAGIC;
+        if (rtc_recovery_reboots < 10) ++rtc_recovery_reboots;
+        Serial.printf("[WIFI] Saved Wi-Fi unreachable for %lus (recovery #%lu) with no active setup session; rebooting to recover radio\n",
+                      (unsigned long)(rec.outage_elapsed_ms / 1000UL),
+                      (unsigned long)rtc_recovery_reboots);
+        Serial.flush();
+        ESP.restart();
+        return;
+    }
 
     // Unconditional fallback: after two minutes of failure the portal comes up
-    // and stays up until something actually connects.
-    if (!portal_up && (millis() - first_failure_ms > WIFI_SETUP_AP_AFTER_MS)) {
+    // and stays up until something actually connects (briefly paused only
+    // during an automated clean STA stack reset attempt).
+    if (!portal_up && !clean_sta_attempt_active && (now - first_failure_ms > WIFI_SETUP_AP_AFTER_MS)) {
         Serial.println("[WIFI] No connection for 120s — bringing up setup portal");
         portal_start();
     }
@@ -627,37 +757,57 @@ void wifi_loop() {
     // Stop an ordinary in-flight retry when a phone joins the AP. Merely
     // suppressing the next retry is not enough: the current association can
     // still retune the shared radio and kick the phone off mid-form.
-    if (portal_up && WiFi.softAPgetStationNum() > 0 && state == WIFI_ST_CONNECTING) {
+    if (portal_up && rec.ap_station_count > 0 && state == WIFI_ST_CONNECTING) {
         WiFi.disconnect(false);
         state = WIFI_ST_RETRY_WAIT;
-        retry_wait_start_ms = millis();
+        retry_wait_start_ms = now;
         status_str = "SETUP AP";
         return;
     }
 
     if (state == WIFI_ST_CONNECTING) {
-        if (millis() - attempt_start_ms > WIFI_CONNECT_TIMEOUT_MS) {
-            Serial.printf("[WIFI] Connection timeout (last reason %d)\n", last_disconnect_reason);
+        if (now - attempt_start_ms > WIFI_CONNECT_TIMEOUT_MS) {
+            ++failed_reconnect_attempts;
+            clean_sta_attempt_active = false;
+            Serial.printf("[WIFI] Connection timeout (attempt %lu, last reason %d)\n",
+                          (unsigned long)failed_reconnect_attempts, last_disconnect_reason);
             state = WIFI_ST_RETRY_WAIT;
             status_str = portal_up ? "SETUP AP" : "TIMEOUT";
-            retry_wait_start_ms = millis();
+            retry_wait_start_ms = now;
         }
         return;
     }
 
     // Retry pause: re-associating retunes the shared radio and kicks every phone
     // off the setup AP, so hold off while someone is on the portal.
-    if (portal_up && WiFi.softAPgetStationNum() > 0) {
+    if (portal_up && rec.ap_station_count > 0) {
         status_str = "SETUP AP";
         return;
     }
 
-    if (state != WIFI_ST_CONNECTING &&
-        (millis() - retry_wait_start_ms > WIFI_RETRY_INTERVAL_MS)) {
-        WifiTrialParams p;
-        params_from_config(p);
-        Serial.printf("[WIFI] Retrying connection to '%s'...\n", p.ssid);
-        start_attempt(p);
+    switch (wifi_recovery_decide(rec)) {
+        case WifiRecoveryAction::StackReset:
+            Serial.printf("[WIFI] %lu consecutive failed reconnects — performing clean Wi-Fi stack reset\n",
+                          (unsigned long)failed_reconnect_attempts);
+            if (portal_up) portal_stop();
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+            state = WIFI_ST_RETRY_WAIT;
+            status_str = "RECONNECTING";
+            stack_reset_pending = true;
+            clean_sta_attempt_active = true;
+            stack_reset_started_ms = now;
+            break;
+        case WifiRecoveryAction::NormalRetry: {
+            WifiTrialParams p;
+            params_from_config(p);
+            Serial.printf("[WIFI] Retrying connection to '%s'...\n", p.ssid);
+            start_attempt(p);
+            break;
+        }
+        case WifiRecoveryAction::Reboot:
+        case WifiRecoveryAction::None:
+            break;
     }
 }
 

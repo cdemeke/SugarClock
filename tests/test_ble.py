@@ -36,6 +36,16 @@ class BLEHostTests(unittest.TestCase):
                             '-Iinclude','-I'+tmp,'tests/test_ble_session.cpp','-o',exe],cwd=ROOT,check=True)
             subprocess.run([exe],cwd=ROOT,check=True)
 
+    def test_actual_ble_lifecycle_and_on_demand_standby(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=(ROOT/'src/ble_manager.cpp').read_text()
+            loop_body=source[source.index('void ble_loop() {'):source.index(' // Copy bounded work while locked,')]+'\n}\n'
+            (pathlib.Path(tmp)/'ble_loop_lifecycle.inc').write_text(loop_body)
+            exe=str(pathlib.Path(tmp)/'ble-lifecycle')
+            subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',
+                            '-Iinclude','-I'+tmp,'tests/test_ble_lifecycle.cpp','-o',exe],cwd=ROOT,check=True)
+            subprocess.run([exe],cwd=ROOT,check=True)
+
     def test_protocol_and_configuration(self):
         library=ROOT/'.pio/libdeps/esp32dev/ArduinoJson/src'
         if not library.exists():
