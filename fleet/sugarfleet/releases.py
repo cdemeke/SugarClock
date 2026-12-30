@@ -164,6 +164,9 @@ def import_manifest(connection, manifest, manifest_url, administrator, public_ke
     return cursor.lastrowid, True
 
 
+MAX_RELEASES_LIST_BYTES = 2 * 1024 * 1024
+
+
 def _read_json(url, token=None, maximum=512 * 1024):
     headers = {
         "Accept": "application/vnd.github+json",
@@ -240,7 +243,9 @@ def synchronize(
     connection, repository, administrator, public_keys_dir, github_token=None
 ):
     releases = _read_json(
-        f"https://api.github.com/repos/{repository}/releases?per_page=50", github_token
+        f"https://api.github.com/repos/{repository}/releases?per_page=50",
+        github_token,
+        maximum=MAX_RELEASES_LIST_BYTES,
     )
     if not isinstance(releases, list):
         raise ApiError(
