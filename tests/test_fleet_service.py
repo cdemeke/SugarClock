@@ -744,6 +744,46 @@ class FleetServiceTests(unittest.TestCase):
         )
         self.assertEqual(conflict.status_code, 409)
 
+    def test_synchronize_accepts_releases_list_over_512kib_and_caps_at_2mib(self):
+        import io
+        from unittest.mock import patch
+        from fleet.sugarfleet import releases as fleet_releases
+        from fleet.sugarfleet.util import ApiError
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, payload: bytes):
+                super().__init__(payload)
+                self.length = len(payload)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        # >512 KiB JSON list (like 30+ GitHub releases) should now succeed.
+        large_payload = json.dumps(
+            [{"tag_name": f"v0.3.{i}", "body": "x" * 20000, "assets": []} for i in range(30)]
+        ).encode("utf-8")
+        self.assertGreater(len(large_payload), 512 * 1024)
+        self.assertLess(len(large_payload), fleet_releases.MAX_RELEASES_LIST_BYTES)
+
+        with patch("urllib.request.urlopen", return_value=FakeResponse(large_payload)):
+            result = fleet_releases.synchronize(
+                None, "cdemeke/SugarClock", "local:test", self.app.config["OTA_PUBLIC_KEYS_DIR"]
+            )
+        self.assertEqual(result, {"imported": 0, "unchanged": 0, "errors": []})
+
+        # Payloads exceeding 2 MiB must still be rejected with 502.
+        oversized = b"[" + b" " * (fleet_releases.MAX_RELEASES_LIST_BYTES + 10) + b"]"
+        with patch("urllib.request.urlopen", return_value=FakeResponse(oversized)):
+            with self.assertRaises(ApiError) as ctx:
+                fleet_releases.synchronize(
+                    None, "cdemeke/SugarClock", "local:test", self.app.config["OTA_PUBLIC_KEYS_DIR"]
+                )
+        self.assertEqual(ctx.exception.code, "github_response_too_large")
+        self.assertEqual(ctx.exception.status, 502)
+
 
 if __name__ == "__main__":
     unittest.main()
