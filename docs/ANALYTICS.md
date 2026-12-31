@@ -97,9 +97,9 @@ Events buffered before the SDK loads keep their original time.
 
 ### Click tracking
 
-Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method`. The demo event reads the same `data-video-id` used for playback. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
+Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method` and `data-track-target`. The demo event reads the same `data-video-id` used for playback. Only the app download event reads `data-track-platform`. Other attributes and DOM text are not collected. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
 
-Use `app_download_clicked` only on direct store links. Links to the app guide and the iOS review notice do not count. Both `data-track-platform` and `data-track-location` must match the values above or the click is ignored. The event omits the destination URL, link text and other tracking attributes. It measures store visits requested, with no confirmation of a download or install.
+Use `app_download_clicked` only on direct store links. Open them with `target="_blank" rel="noopener"` so the original page can finish sending queued clicks while the SDK loads. Links to the app guide and the iOS review notice do not count. Both `data-track-platform` and `data-track-location` must match the values above or the click is ignored. The event omits the destination URL, link text and other tracking attributes. It measures store visits requested, with no confirmation of a download or install.
 
 ## Suggested PostHog insights
 

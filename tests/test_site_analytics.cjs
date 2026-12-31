@@ -491,6 +491,8 @@ test('Google Play links emit one bounded download click each, including localize
       const isStore = attrs.href === play;
       assert.equal(attrs['data-track-event'] === 'app_download_clicked', isStore, page + ': ' + tag);
       if (!isStore) continue;
+      assert.equal(attrs.target, '_blank', page);
+      assert.ok(attrs.rel?.split(/\s+/).includes('noopener'), page);
       const link = { getAttribute: key => attrs[key] };
       b.listeners.click({ target: { closest: selector => selector === '[data-track-event]' ? link : null } });
     }

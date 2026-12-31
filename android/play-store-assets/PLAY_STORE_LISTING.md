@@ -69,7 +69,7 @@ Mit SugarClock richtest du deine LED-Uhr ein und passt die Anzeige an. Du brauch
 
 UHR VERBINDEN
 • Firmware 0.2.x unterstützt nur WLAN. Verbinde dein Smartphone mit demselben WLAN wie die Uhr. Wähle in der App die bereits eingerichtete Uhr aus oder gib ihre IP-Adresse ein.
-• Ab Version 0.3.x kannst du die Uhr auch per Bluetooth einrichten. Gib zum Koppeln den sechsstelligen Code auf der Uhr ein.
+• Ab Version 0.3.x kannst du die Uhr auch per Bluetooth einrichten. Gib zum Koppeln den auf der Uhr angezeigten sechsstelligen Code ein.
 
 ANZEIGE ANPASSEN
 Gib jeder Uhr einen Namen und lege Helligkeit, Uhrzeit und Warnschwellen fest. Wähle eines von sieben animierten Pixeltieren. Prüfe deine Änderungen, bevor du sie an die Uhr sendest.

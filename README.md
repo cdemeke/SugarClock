@@ -132,7 +132,7 @@ Get [SugarClock for Android on Google Play](https://play.google.com/store/apps/d
 
 | Firmware | How to connect |
 | --- | --- |
-| 0.2.x (including the browser installer’s 0.2.15) | Set up Wi-Fi in the browser, then join the same network on your phone. Tap **My clock is already set up** and select the clock or use **Enter IP**. A middle-button hold snoozes alerts. Bluetooth is unavailable. |
+| 0.2.x (including the browser installer’s 0.2.15) | Set up Wi-Fi in the browser, then join the same network on your phone. Tap **My clock is already set up** and select your clock. If no clocks are found, tap **Enter IP** and enter the address shown on the clock. A middle-button hold snoozes alerts. Bluetooth is unavailable. |
 | 0.3.x | Wi-Fi still works. For Bluetooth, tap **Set up my clock**. If **PAIR** isn’t showing, hold only the middle button for three seconds and release. Choose the clock and enter its six-digit code. |
 
 See the [app setup guide](https://sugarclock.com/app.html#how-it-works) or use the clock’s local web settings without the app.
