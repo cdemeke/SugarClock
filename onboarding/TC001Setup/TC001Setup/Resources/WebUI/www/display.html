@@ -170,21 +170,47 @@
             else I18n.text(age, readingAge(d), false);
         }
 
+        // One lost packet can hold a working clock's reply for about 3 seconds.
+        const STATUS_TIMEOUT_MS=4500;
+        // Keep the last reading through one failed poll, then say it is unavailable.
+        const READING_GRACE_MS=15000;
+        let statusPending=false,statusAgain=false,statusAsked=null,statusAge=0;
+        // Either clock can lose time (sleep, or a corrected wall clock), so trust the longer one.
+        function sinceStatus(asked=statusAsked){return Math.max(performance.now()-asked.mono,Date.now()-asked.wall);}
+        function readingExpired(){return !latestReading||sinceStatus()>READING_GRACE_MS;}
+        function showUnavailable(){latestReading=null;renderReading();I18n.text(document.getElementById('glucose-value'), 'ERR');}
+        // The clock reports the age once per poll; add the time since we asked for it.
+        function advanceAge(){if(statusAge>=0)latestReading.data_age_sec=statusAge+Math.floor(sinceStatus()/1000);}
+        function tickReading(){
+            if(document.hidden||!latestReading)return;
+            if(readingExpired()){showUnavailable();return;}
+            advanceAge();renderReading();
+        }
+
+        // After a change, a request already on its way may be out of date: ask once more when it ends.
+        function refreshAfterChange(){if(statusPending)statusAgain=true;else refresh();}
         async function refresh(){
+            if(statusPending)return;
+            statusPending=true;
+            const asked={mono:performance.now(),wall:Date.now()};
+            const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),STATUS_TIMEOUT_MS);
             try{
-                const sr=await fetch('/api/status');
+                const sr=await fetch('/api/status',{signal:controller.signal});
                 if(!sr.ok)throw new Error('Status unavailable');
                 const d=await sr.json();
-                latestReading=d;
+                // A sleeping device can deliver a reply long after it was sent. Ask again instead of showing it.
+                if(sinceStatus(asked)>READING_GRACE_MS){statusAgain=true;return;}
+                latestReading=d;statusAsked=asked;statusAge=d.data_age_sec;
                 updateDisplayLock(d.glucose_display_locked);
                 // Status carries its own units preference so readings and labels stay atomic.
                 if(typeof d.use_mmol==='boolean')readingUnits=d.use_mmol;
-                renderReading();
+                advanceAge();renderReading();
                 const we=document.getElementById('wifi-status');I18n.text(we, d.wifi_connected ? 'Connected' : 'Disconnected');we.style.color=d.wifi_connected?'var(--green)':'var(--red)';
                 I18n.text(document.getElementById('wifi-rssi'), I18n.message("{0} dBm", [d.wifi_rssi]));
                 I18n.text(document.getElementById('failure-count'), d.failure_count ?? 0, false);
                 I18n.text(document.getElementById('uptime'), Number.isFinite(d.uptime_sec) ? fmtUp(d.uptime_sec) : '--', false);
-            }catch(e){latestReading=null;renderReading();I18n.text(document.getElementById('glucose-value'), 'ERR');}
+            }catch(e){if(readingExpired())showUnavailable();}
+            finally{clearTimeout(timeout);statusPending=false;if(statusAgain){statusAgain=false;refresh();}}
         }
 
         async function loadCapabilities(){
@@ -220,13 +246,19 @@
                 if(!response.ok)throw new Error(result.error||'Unable to change display');
                 if(result.mode)I18n.text(document.getElementById('display-state'), friendlyMode(result.mode));
                 I18n.text(status, result.message || 'Clock display changed');
-                setTimeout(()=>{refresh();liveDisplay.refresh();},200);
+                setTimeout(()=>{refreshAfterChange();liveDisplay.refresh();},200);
             }catch(e){I18n.text(status, e.message || 'Unable to change display');}
             finally{buttons.forEach(button=>button.disabled=glucoseDisplayLocked);}
         }
 
         refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);loadCapabilities();
-        document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+        setInterval(tickReading,1000);
+        document.addEventListener('visibilitychange',()=>{
+            if(document.hidden)return;
+            // Back after a while: neither show the old reading nor report a fault before asking.
+            if(latestReading&&readingExpired()){latestReading=null;renderReading();I18n.text(document.getElementById('data-age'), 'Waiting for reading…');}
+            tickReading();refreshAfterChange();
+        });
         document.addEventListener('languagechange',()=>{if(latestReading)renderReading();});
 
         function toggleTheme(){
