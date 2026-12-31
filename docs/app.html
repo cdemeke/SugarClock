@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SugarClock App — iOS Companion for Your Blood Sugar Clock</title>
-  <meta name="description" content="Meet the SugarClock iOS companion. Pair nearby over Bluetooth, personalize your clock, review changes and choose a Pixel Pet. Currently in testing; compatible hardware required.">
+  <title>SugarClock App — Android Companion for Your Blood Sugar Clock</title>
+  <meta name="description" content="Get SugarClock on Google Play for Android 8+. Set up a Ulanzi TC001 running SugarClock firmware over Wi-Fi or Bluetooth. iOS is in review.">
   <link rel="canonical" href="https://sugarclock.com/app.html">
   <link rel="preload" href="fonts/barlow-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -19,7 +19,7 @@
   <meta property="og:site_name" content="SugarClock">
   <meta property="og:url" content="https://sugarclock.com/app.html">
   <meta property="og:title" content="SugarClock App — Your clock, your way">
-  <meta property="og:description" content="Pair nearby. Make a few changes. Give your clock a little personality. The iOS companion is in testing.">
+  <meta property="og:description" content="Get SugarClock for Android on Google Play. Customize your Ulanzi TC001 over Wi-Fi or Bluetooth with compatible SugarClock firmware. iOS is in review.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://sugarclock.com/images/app/social-1200x630.png">
   <meta property="og:image:alt" content="SugarClock app settings and Pixel Pets, shown with sample data">
@@ -28,9 +28,10 @@
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
-      "name": "SugarClock iOS Companion",
+      "name": "SugarClock",
       "applicationCategory": "UtilitiesApplication",
-      "operatingSystem": "iOS 17+, iPadOS 17+",
+      "operatingSystem": "Android 8.0+",
+      "downloadUrl": "https://play.google.com/store/apps/details?id=com.sugarclock.companion",
       "url": "https://sugarclock.com/app.html",
       "image": "https://sugarclock.com/images/app/social-1200x630.png",
       "isAccessibleForFree": true,
@@ -39,7 +40,7 @@
         "price": "0",
         "priceCurrency": "USD"
       },
-      "description": "Bluetooth companion app for configuring SugarClock displays, brightness, alerts, and Pixel Pets from iPhone or iPad.",
+      "description": "Configure a Ulanzi TC001 running SugarClock firmware over local Wi-Fi (0.2.x and 0.3.x) or Bluetooth (0.3.x).",
       "isPartOf": { "@id": "https://sugarclock.com/#website" }
     }
   </script>
@@ -77,11 +78,14 @@
   </nav>
   <main id="main">
     <section class="app-hero container">
-      <span class="app-sticker">The iOS companion · In testing</span>
+      <span class="app-sticker">Available on Android · iOS in review</span>
       <h1>Your clock.<br><span>A little more you.</span></h1>
-      <p class="app-intro">The same SugarClock you love.<br>Now with a little help from your phone.</p>
-      <p class="section-desc">Pair nearby, make a few changes, and give your clock its own personality.<br> Keep your attention on your day without looking up an IP address.</p>
-      <div class="hero-actions"><a href="#how-it-works" class="btn">See how it works</a><a href="#compatibility" class="btn btn-secondary">Check your clock</a></div>
+      <p class="app-intro">Set up your clock, tune the brightness and pick a Pixel Pet.</p>
+      <p class="section-desc">Requires Android 8+ and a Ulanzi TC001 running SugarClock firmware. Connect over Wi-Fi on 0.2.x or 0.3.x. Bluetooth setup requires 0.3.x.</p>
+      <div class="hero-actions">
+        <a class="btn" href="https://play.google.com/store/apps/details?id=com.sugarclock.companion" data-track-event="app_download_clicked" data-track-platform="android" data-track-location="app_hero">Get it on Google Play</a>
+        <a href="#how-it-works" class="btn btn-secondary">Connect your clock</a>
+      </div>
       <figure class="app-showcase">
         <div class="app-scene">
           <span class="app-scene-label" aria-hidden="true">A familiar clock. A new way to make it yours.</span>
@@ -89,7 +93,7 @@
           <div class="app-phone app-phone-two"><picture><source srcset="images/app/04-pets-dark.webp" type="image/webp"><img src="images/app/04-pets-dark.png" alt="All seven Pixel Pets in the app's dark appearance" width="1320" height="2868"></picture></div>
           <div class="app-phone app-phone-three"><picture><source srcset="images/app/03-pending.webp" type="image/webp"><img src="images/app/03-pending.png" alt="Review pending edits and remove individual changes before updating" width="1320" height="2868"></picture></div>
         </div>
-        <figcaption>Actual app screens with sample data. iPhone + iPad. Requires compatible SugarClock hardware.</figcaption>
+        <figcaption>iOS preview with sample data. Android screens may look different.</figcaption>
       </figure>
       <ul class="app-perks"><li>No SugarClock account</li><li>No subscription</li><li>Your clock runs independently</li></ul>
     </section>
@@ -98,23 +102,40 @@
       <div class="section-header"><span class="section-label">A little less setup. A little more you.</span><h2>Big personality. Small adjustments.</h2><p class="section-desc">The app handles the settings. Your clock gets on with its day.</p></div>
       <div class="app-feature-grid">
         <article class="process-card"><span class="app-number">01</span><h3>A name for every clock.</h3><p>Bedside, kitchen or desk: save and name your clocks, then pick the one you want in My Clocks.</p></article>
-        <article class="process-card"><span class="app-number">02</span><h3>Change things at your pace.</h3><p>After loading a clock once, keep editing its saved settings while disconnected. Review the changes, then tap Update clock.</p></article>
+        <article class="process-card"><span class="app-number">02</span><h3>Change things at your pace.</h3><p>After loading a clock once, keep editing its saved settings while disconnected. Review the changes, then send them when you reconnect.</p></article>
         <article class="process-card"><span class="app-number">03</span><h3>A pet with personality.</h3><p>Choose Pip, Boo, Mochi, Sprout, Pebble, Inky or Maple. All seven are available on compatible firmware.</p></article>
       </div>
     </div></section>
 
     <section class="section-py" id="how-it-works"><div class="container">
-      <div class="section-header"><span class="section-label">How it works</span><h2>From nearby to just right.</h2><p class="section-desc">Use the app for setup and everyday changes. Your clock keeps fetching readings over its own Wi-Fi.</p></div>
+      <div class="section-header">
+        <span class="section-label">How it works</span>
+        <h2>Which firmware is on your clock?</h2>
+        <p class="section-desc">On a connected clock, press the middle button twice to see its IP address. Open that address in a browser on the same Wi-Fi and check <strong>Device</strong> for the version. If you used the <a href="#compatibility">public USB installer</a>, start with Wi-Fi.</p>
+      </div>
       <div class="app-walkthrough">
-        <article class="app-step"><span class="app-step-index">1</span><div><h3>Get your clock ready.</h3><p>Start with a Ulanzi TC001 running Bluetooth-capable SugarClock firmware. Existing clocks may need a supported OTA or USB upgrade before the app can discover them.</p><a class="btn-text" href="#compatibility">Check compatibility</a></div></article>
-        <article class="app-step"><span class="app-step-index">2</span><div><h3>Pair with a code on the clock.</h3><p>Hold only the middle button for three seconds, then release. Choose the clock in Add clock and enter its fresh six-digit code when iOS asks.</p></div></article>
-        <article class="app-step"><span class="app-step-index">3</span><div><h3>A few tweaks. A little personality.</h3><p>Configure Wi-Fi and your supported glucose source. Tune brightness, time, display preferences and clock alerts, then choose your Pixel Pet. Existing saved credentials can stay unchanged.</p></div></article>
-        <article class="app-step"><span class="app-step-index">4</span><div><h3>Review it. Update it. Enjoy it.</h3><p>Make changes across screens, remove any you don't want, and tap Update clock. Keep the app open while it connects and confirms the save. The clock continues on its own when you're done.</p></div></article>
+        <article class="app-step">
+          <span class="app-step-index">A</span>
+          <div>
+            <h3>0.2.x · Wi-Fi only</h3>
+            <p>On 0.2.x, holding the middle button snoozes alerts. There is no Bluetooth pairing.</p>
+            <p>For a new install, join <strong>SugarClock-Setup</strong> and open <strong>http://192.168.4.1</strong> in your browser. Connect the clock to your 2.4 GHz Wi-Fi.</p>
+            <p>Join the same trusted network on your phone. In the app, tap <strong>My clock is already set up</strong>. Select your clock and tap <strong>Add this clock</strong>, or use <strong>Enter IP</strong> with the address shown on the clock. This also works on 0.3.x.</p>
+          </div>
+        </article>
+        <article class="app-step">
+          <span class="app-step-index">B</span>
+          <div>
+            <h3>0.3.x · Bluetooth setup</h3>
+            <p>Tap <strong>Set up my clock</strong> and allow Bluetooth access. If your 0.3.x clock isn’t showing <strong>PAIR</strong>, hold only the middle button for three seconds, then release.</p>
+            <p>Tap <strong>I see PAIR</strong>, choose your clock and tap <strong>Pair</strong>. Enter the six-digit code shown on the clock. For a new clock, follow the prompts to join 2.4 GHz Wi-Fi.</p>
+          </div>
+        </article>
       </div>
     </div></section>
 
     <section class="section-py"><div class="container">
-      <div class="section-header"><span class="section-label">Take a closer look</span><h2>Everything in its place.</h2></div>
+      <div class="section-header"><span class="section-label">A closer look on iOS</span><h2>Everything in its place.</h2></div>
       <div class="app-gallery">
         <figure><div class="app-screen"><picture><source srcset="images/app/01-clocks.webp" type="image/webp"><img src="images/app/01-clocks.png" alt="My Clocks with Bedside Clock and Kitchen Clock" width="1320" height="2868" loading="lazy"></picture></div><figcaption><strong>Your clocks, together.</strong>Find the right one by name.</figcaption></figure>
         <figure><div class="app-screen"><picture><source srcset="images/app/03-pending.webp" type="image/webp"><img src="images/app/03-pending.png" alt="Pending pet, brightness and time edits with individual X buttons" width="1320" height="2868" loading="lazy"></picture></div><figcaption><strong>Your changes, your call.</strong>Review each edit before updating.</figcaption></figure>
@@ -123,24 +144,24 @@
     </div></section>
 
     <section class="section-py" id="compatibility"><div class="container">
-      <div class="app-compatibility"><div><span class="app-sticker">Before you start</span><h2>A companion for your SugarClock.</h2><p>The app is currently in testing. There is no public App Store download yet. iOS/iPadOS 17 or later and a compatible clock are required; hardware is sold separately.</p></div><ul>
-        <li><strong>A new clock?</strong> It needs Bluetooth-capable firmware first. The existing <a href="./#install" data-track-event="install_cta_clicked" data-track-location="app_compatibility">installation page</a> explains USB setup, but don't assume every public installer release includes Bluetooth.</li>
-        <li><strong>Already configured?</strong> Use the compatible OTA or preservation USB migration path. The app reads existing settings after pairing; you don't need to start over.</li>
-        <li><strong>Choosing a data source?</strong> The current app configures Dexcom Share and custom URL / compatible Nightscout sources. Libre-specific controls currently remain in the clock's web settings.</li>
-        <li><strong>Updates?</strong> The app can request signed updates through the clock's Wi-Fi. It does not transfer firmware over Bluetooth.</li>
+      <div class="app-compatibility"><div><span class="app-sticker">Before you start</span><h2>A companion for your SugarClock.</h2><p>The Android app is free. You’ll need Android 8 or later and a Ulanzi TC001, sold separately. The iOS app is in review.</p></div><ul>
+        <li><strong>Factory clock?</strong> Use the <a href="./#install" data-track-event="install_cta_clicked" data-track-location="app_compatibility">USB installer</a> on a computer first. The public installer provides 0.2.x, so choose Wi-Fi setup above.</li>
+        <li><strong>Already connected?</strong> You can keep your settings and use Wi-Fi without a Bluetooth upgrade.</li>
+        <li><strong>Choosing a data source?</strong> See the <a href="guides.html" data-track-event="guide_link_clicked" data-track-location="app_compatibility">connection guides</a> for Dexcom Share, FreeStyle Libre via LibreLinkUp and Nightscout adapters.</li>
+        <li><strong>Ready to save?</strong> Review your changes and tap <strong>Send to clock</strong>. Keep the app open until it confirms the save.</li>
       </ul></div>
     </div></section>
 
     <section class="section-py" id="questions"><div class="container">
       <div class="section-header"><span class="section-label">Good to know</span><h2>A few small details.</h2></div>
       <div class="app-questions">
-        <details><summary>Does my phone need to stay connected?</summary><p>No. The app uses foreground Bluetooth sessions for configuration. Your clock uses its own Wi-Fi to fetch readings, and its display and configured alerts keep running when the app is closed. Provider and network availability still matter.</p></details>
-        <details><summary>What if Bluetooth disconnects while I'm editing?</summary><p>After a clock has loaded once, cached settings remain editable. Review the pending edits and tap Update clock when ready. The app can wait for a foreground connection and confirms the saved result. Brief interruptions can happen during the clock's network work; an unconfirmed update still needs verification.</p></details>
+        <details><summary>Does my phone need to stay connected?</summary><p>No. The app connects over local Wi-Fi or Bluetooth for configuration. Your clock uses its own Wi-Fi to fetch readings, and its display and configured alerts keep running when the app is closed. Provider and network availability still matter.</p></details>
+        <details><summary>What if I disconnect while editing?</summary><p>After a clock has loaded once, you can keep editing its saved settings. Reconnect, review the pending edits and tap <strong>Send to clock</strong>. If the app doesn’t confirm the save, check the settings on the clock.</p></details>
         <details><summary>Can I keep using the web settings?</summary><p>Yes. The app is an additional way to manage your clock. Use the browser installer for setup and recovery. The clock’s local web page provides additional settings.</p></details>
-        <details id="privacy"><summary>Where do my settings and data go?</summary><p>The app stores clock names and identifiers locally. Settings snapshots and pending edits use device-only Keychain storage, including new secrets you explicitly choose to replace until confirmation or discard. Your clock connects directly to your selected provider. See the <a href="privacy/">privacy policy</a> for details.</p><p>The app does not measure glucose or replace your primary glucose device.</p></details>
+        <details id="privacy"><summary>Where do my settings and data go?</summary><p>The app stores clock names and identifiers locally. Saved settings and pending changes are encrypted on your device using Android Keystore or the iOS Keychain. Your clock connects directly to your selected provider. See the <a href="privacy/">privacy policy</a> for details.</p><p>The app does not measure glucose or replace your primary glucose device.</p></details>
       </div>
     </div></section>
-    <section class="cta-band"><div class="container"><h2>A little help for your everyday clock.</h2><p>See the clock in action or get help setting up your display.</p><div class="cta-actions"><a href="./#video" class="btn">Watch the video</a><a href="faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="app_bottom">Get setup help</a></div><p class="app-safety">Use your CGM receiver, app or meter and your care team's guidance for medical decisions.</p></div></section>
+    <section class="cta-band"><div class="container"><h2>A little help for your everyday clock.</h2><p>Download the Android app or get help setting up your display.</p><div class="cta-actions"><a class="btn" href="https://play.google.com/store/apps/details?id=com.sugarclock.companion" data-track-event="app_download_clicked" data-track-platform="android" data-track-location="app_bottom">Get it on Google Play</a><a href="faq.html" class="btn btn-secondary" data-track-event="faq_link_clicked" data-track-location="app_bottom">Get setup help</a></div><p class="app-safety">Use your CGM receiver, app or meter and your care team's guidance for medical decisions.</p></div></section>
   </main>
     <footer class="site-footer">
     <div class="container">

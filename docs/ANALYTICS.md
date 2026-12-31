@@ -42,6 +42,7 @@ Every event includes `page`, `entry_source`, `web_serial_supported`, and `secure
 | `section_viewed` | First intersection of 15% of features/why/process/install per page load; `section` (plus bounded `install_route` on `install`) |
 | `install_cta_clicked` | Setup link by `location`. Filter by page to exclude iOS beta links. The homepage hero opens the instructions |
 | `firmware_install_clicked` | Browser install button click; `method=web` |
+| `app_download_clicked` | Outbound Google Play click with `platform=android` and `location` of `home_features`, `app_hero`, `app_bottom`, `guide_intro` or `comparison`. Use `page` to distinguish guides and locales. |
 | `setup_link_copied` | Legacy click count with `location`. The mobile sharing update retires this event. Use `setup_handoff` for copy outcomes. |
 | `setup_handoff` | Result of copying or sharing the setup link; `method`, `outcome`, `route` |
 | `page_engaged` | Page was visible for `engaged_seconds` = 10, 30 or 60 in total; at most once each per page load |
@@ -96,7 +97,9 @@ Events buffered before the SDK loads keep their original time.
 
 ### Click tracking
 
-Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method`. The demo event reads the same `data-video-id` used for playback. Other attributes and DOM text are not collected. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
+Add `data-track-event` to clickable markup and optional `data-track-location`, `data-track-vendor`, `data-track-method`. The demo event reads the same `data-video-id` used for playback. Keep names and properties static. FAQ IDs should remain stable when question wording changes.
+
+Use `app_download_clicked` only on direct store links. Links to the app guide and the iOS review notice do not count. Both `data-track-platform` and `data-track-location` must match the values above or the click is ignored. The event omits the destination URL, link text and other tracking attributes. It measures store visits requested, with no confirmation of a download or install.
 
 ## Suggested PostHog insights
 

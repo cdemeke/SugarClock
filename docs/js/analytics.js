@@ -311,6 +311,7 @@
     scheduleTick();
   }
 
+  var downloadLocations = ["home_features", "app_hero", "app_bottom", "guide_intro", "comparison"];
   document.addEventListener("click", function (event) {
     var target = event.target;
     if (!target || !target.closest) return;
@@ -323,17 +324,26 @@
     }
     var el = target.closest("[data-track-event]");
     if (!el) return;
+    var eventName = el.getAttribute("data-track-event");
+    if (eventName === "app_download_clicked") {
+      var platform = el.getAttribute("data-track-platform");
+      var placement = el.getAttribute("data-track-location");
+      if (platform === "android" && downloadLocations.indexOf(placement) !== -1) {
+        track(eventName, { platform: platform, location: placement });
+      }
+      return;
+    }
     var props = {};
     // Only static, declared properties; never capture DOM text or input values.
     ["location", "vendor", "method", "target"].forEach(function (key) {
       var value = el.getAttribute("data-track-" + key);
       if (value) props[key.replace(/-/g, "_")] = value;
     });
-    if (el.getAttribute("data-track-event") === "demo_video_requested") {
+    if (eventName === "demo_video_requested") {
       var videoId = el.getAttribute("data-video-id");
       if (videoId) props.video_id = videoId;
     }
-    track(el.getAttribute("data-track-event"), props);
+    track(eventName, props);
   }, true);
 
   function wirePage() {

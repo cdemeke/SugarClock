@@ -140,9 +140,8 @@ The preservation flow validates the actual partition table, keeps a private full
 backup, and rebuilds the existing filesystem before any write. It stops if preservation
 fails. Do not use a fresh empty filesystem image for this migration.
 
-After installing Bluetooth-capable firmware, pair using the [iOS companion](ios/README.md).
-A configured clock requires holding only the middle button for three seconds, then
-releasing. Existing configuration is read from the clock without re-entering secrets.
+After upgrading, check the version on the clock’s **Device** page and follow
+the [mobile app instructions](#mobile-app-setup) for that firmware.
 
 
 ---
@@ -189,6 +188,17 @@ On first boot with no WiFi configured, the clock starts an open network named
 If saved WiFi cannot connect, the same setup network starts automatically after about two
 minutes. The clock continues retrying the saved network whenever no phone is using the setup
 page.
+
+### Mobile app setup
+
+The optional [SugarClock app on Google Play](https://play.google.com/store/apps/details?id=com.sugarclock.companion) requires Android 8+ and a Ulanzi TC001 running SugarClock firmware. The iOS app is in review. You can also continue using the web UI.
+
+On a connected clock, press the middle button twice to display its IP address. Open that address in a browser on the same network and check **Device** for the firmware version.
+
+- **0.2.x (Wi-Fi only).** The [browser installer](https://sugarclock.com/#install) currently installs 0.2.15. Complete [first-time Wi-Fi setup](#first-time-wifi-setup) above, then join the same trusted network on your phone. Tap **My clock is already set up**, select the clock and tap **Add this clock**, or tap **Enter IP** and enter its address. Holding the middle button snoozes alerts. This firmware cannot pair over Bluetooth.
+- **0.3.x (Wi-Fi or Bluetooth).** For an existing Wi-Fi connection, follow the same in-app steps above. For Bluetooth, tap **Set up my clock** and allow Bluetooth access. If **PAIR** isn’t showing, hold only the middle button for three seconds and release. Tap **I see PAIR**, select the clock, tap **Pair** and enter the six-digit code from the display. Follow the prompts to connect a new clock to 2.4 GHz Wi-Fi.
+
+See the [app guide](https://sugarclock.com/app.html) for settings and troubleshooting.
 
 ### School and WPA2-Enterprise WiFi
 
@@ -297,14 +307,14 @@ Supported trend values: `RisingFast` (↑↑), `Rising` (↑), `FortyFiveUp` (�
 | Button | Short Press (<1s) | Double Press | Long Press (>1s) |
 |--------|-------------------|--------------|------------------|
 | Left | Toggle display mode | — | Reset display overrides |
-| Middle | Cycle brightness (10→40→100→200) | Show the clock's browser address | Release after 1s but before 3s: snooze; 3s or longer: Bluetooth pairing |
+| Middle | Cycle brightness (10→40→100→200) | Show the clock's browser address | 0.2.x — snooze only. 0.3.x — release between 1s and 3s to snooze. Hold for at least 3s and release to pair over Bluetooth |
 | Right | Previous display / context action | — | Reset display / context action |
 
 ---
 
-The middle-button hold actions happen on release. Hold only the middle button for three seconds, then release to open a two-minute Bluetooth pairing window. Select the clock in the SugarClock app and enter the passkey shown on the clock. The outer-button combination is a TC001 power shortcut and must not be used for pairing. No button hold clears saved Bluetooth bonds.
+**Bluetooth on 0.3.x only.** The two-minute pairing window opens when you release the middle button after a three-second hold. The outer-button combination is a TC001 power shortcut and must not be used for pairing. No button hold clears saved Bluetooth bonds.
 
-To recover a stale pairing, first forget SugarClock in iOS Bluetooth Settings, then open the pairing window and pair again. The clock remembers up to four phones. Pairing a new phone while all four slots are occupied replaces the phone that has gone longest without authenticating; other saved phones remain bonded. This pairing flow preserves Wi-Fi, glucose, alert and display settings. See [BLE migration and recovery](docs/BLE_MIGRATION.md) for firmware requirements and recovery paths.
+To recover a stale pairing on 0.3.x, first forget SugarClock in your phone’s Bluetooth settings, then open the pairing window and pair again. The clock remembers up to four phones. Pairing a new phone while all four slots are occupied replaces the phone that has gone longest without authenticating; other saved phones remain bonded. This pairing flow preserves Wi-Fi, glucose, alert and display settings. See [BLE migration and recovery](docs/BLE_MIGRATION.md) for firmware requirements and recovery paths.
 
 ## Display States
 
