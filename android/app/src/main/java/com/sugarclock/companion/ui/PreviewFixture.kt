@@ -121,6 +121,7 @@ object PreviewFixture {
                     "state" to "idle",
                     "progress" to 0,
                     "pending_verification" to false,
+                    "confirmation_supported" to true,
                 ),
             )
         )
@@ -162,6 +163,8 @@ object PreviewFixture {
                 ),
                 settingsDraft = draft,
                 sessionReady = screen != "pending",
+                busy = screen == "join-scanning",
+                scanningWiFi = screen == "join-scanning",
                 activeLink = if (screen != "pending") ClockLink.LocalNetwork("192.168.1.82") else null,
                 connectionState = if (screen != "pending") "Connected" else "Not connected",
                 lastSettingsRefreshMs = System.currentTimeMillis() - 60_000L,
@@ -173,6 +176,7 @@ object PreviewFixture {
             "welcome" -> AppRoute.Onboarding(OnboardingEntry.WELCOME, embeddedWelcome = true, previewStep = OnboardingStep.WELCOME)
             "plug" -> AppRoute.Onboarding(OnboardingEntry.PLUG_IN, previewStep = OnboardingStep.PLUG_IN)
             "plug-help" -> AppRoute.Onboarding(OnboardingEntry.PLUG_IN, previewStep = OnboardingStep.PLUG_IN, previewPlugHelp = true)
+            "join-scanning", "join-ready" -> AppRoute.Onboarding(OnboardingEntry.WELCOME, previewStep = OnboardingStep.WIFI)
             "room" -> AppRoute.Onboarding(OnboardingEntry.WELCOME, previewStep = OnboardingStep.ROOM)
             "source" -> AppRoute.Onboarding(OnboardingEntry.WELCOME, previewStep = OnboardingStep.SOURCE)
             "done" -> AppRoute.Onboarding(OnboardingEntry.WELCOME, previewStep = OnboardingStep.DONE)

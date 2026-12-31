@@ -111,11 +111,11 @@ import com.sugarclock.companion.core.ClockCoordinator
 import com.sugarclock.companion.core.ClockLink
 import com.sugarclock.companion.core.ClockState
 import com.sugarclock.companion.core.ClockTimeZone
+import com.sugarclock.companion.core.CompanionSpec
 import com.sugarclock.companion.core.LocalClockCandidate
 import com.sugarclock.companion.core.LocalClockIdentity
 import com.sugarclock.companion.core.NearbyNetwork
 import com.sugarclock.companion.core.asIntOrNull
-import com.sugarclock.companion.ui.components.HardwareButtonsDiagram
 import com.sugarclock.companion.ui.components.HeroStyle
 import com.sugarclock.companion.ui.components.HeroTone
 import com.sugarclock.companion.ui.components.LedAnimation
@@ -354,8 +354,13 @@ fun OnboardingScreen(
         searchingWiFiClocks = false
     }
 
-    fun startBluetoothDiscoveryAndGo(target: OnboardingStep) {
-        go(target)
+    fun findWiFiClocks() {
+        go(OnboardingStep.FOUND_WIFI)
+        scope.launch { searchLocalClocks() }
+    }
+
+    fun startBluetoothDiscovery() {
+        go(OnboardingStep.FOUND_BLUETOOTH)
         if (coordinator.transport.needsPermissions) {
             permissionLauncher.launch(AndroidBluetoothTransport.requiredPermissions())
         }
@@ -381,7 +386,7 @@ fun OnboardingScreen(
             when (screen) {
                 OnboardingStep.FOUND_WIFI -> if (localCandidates.isEmpty()) searchLocalClocks()
                 OnboardingStep.WIFI -> if (wifiNetworks.isEmpty()) loadWiFiNetworks()
-                OnboardingStep.PLUG_IN, OnboardingStep.FOUND_BLUETOOTH -> {
+                OnboardingStep.FOUND_BLUETOOTH -> {
                     if (!coordinator.transport.needsPermissions && coordinator.transport.isPoweredOn) {
                         coordinator.transport.scan()
                     }
@@ -393,13 +398,7 @@ fun OnboardingScreen(
         initializedEntry = true
         when (entry) {
             OnboardingEntry.WELCOME -> screen = OnboardingStep.WELCOME
-            OnboardingEntry.PLUG_IN -> {
-                screen = OnboardingStep.PLUG_IN
-                if (coordinator.transport.needsPermissions) {
-                    permissionLauncher.launch(AndroidBluetoothTransport.requiredPermissions())
-                }
-                if (coordinator.prepareToAddClock()) coordinator.transport.scan()
-            }
+            OnboardingEntry.PLUG_IN -> screen = OnboardingStep.PLUG_IN
             OnboardingEntry.ALREADY_SET_UP -> {
                 screen = OnboardingStep.FOUND_WIFI
                 searchLocalClocks()
@@ -441,9 +440,12 @@ fun OnboardingScreen(
                 existingClockAdded = true
                 go(OnboardingStep.DONE)
             } else {
-                if (cur.supportsIdentify) coordinator.identifyClock()
-                flashToken += 1
-                go(OnboardingStep.SAY_HI)
+                if (cur.supportsIdentify && coordinator.identifyClock()) {
+                    flashToken += 1
+                    go(OnboardingStep.SAY_HI)
+                } else {
+                    go(OnboardingStep.ROOM)
+                }
             }
         } else {
             pairError = cur.message
@@ -502,7 +504,7 @@ fun OnboardingScreen(
         else -> HeroTone.GREEN
     }
     val heroStyle = when (screen) {
-        OnboardingStep.WELCOME, OnboardingStep.PLUG_IN, OnboardingStep.FOUND_BLUETOOTH,
+        OnboardingStep.WELCOME, OnboardingStep.FOUND_BLUETOOTH,
         OnboardingStep.FOUND_WIFI, OnboardingStep.FAILED_PAIR, OnboardingStep.SAY_HI -> HeroStyle.TALL
         OnboardingStep.ENTER_CODE, OnboardingStep.DONE -> HeroStyle.MEDIUM_TALL
         else -> HeroStyle.COMPACT
@@ -685,9 +687,11 @@ fun OnboardingScreen(
         }
     }
 
+    fun targetSSID() = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
+
     suspend fun joinSelectedWiFi() {
-        val targetSsid = if (chooseOtherNetwork) manualSSID.trim() else selectedSSID
-        if (targetSsid.isEmpty()) return
+        val targetSsid = targetSSID()
+        if (!coordinator.state.value.canSubmitWiFi(targetSsid, joiningWiFi)) return
         joiningWiFi = true
         wifiError = ""
         try {
@@ -704,10 +708,9 @@ fun OnboardingScreen(
             if (wifiPassword.isNotEmpty()) patch[pwKey] = wifiPassword
             else if (!savedPw) patch[pwKey] = null
 
-            coordinator.command("wifi.trial", mapOf("patch" to patch))
-            val msg = coordinator.state.value.message
-            if (msg.isNotEmpty() && !msg.startsWith("Request queued") && !msg.startsWith("Request applied")) {
-                wifiError = msg
+            // The transport can disconnect before its state reaches Compose.
+            if (!coordinator.command("wifi.trial", mapOf("patch" to patch))) {
+                wifiError = coordinator.state.value.message
                 return
             }
             var sawInProgress = false
@@ -739,7 +742,7 @@ fun OnboardingScreen(
                     return
                 }
             }
-            wifiError = "Still trying to connect to $targetSsid. Check your password and try again."
+            wifiError = "Couldn't confirm that the clock joined $targetSsid. Check the clock’s Wi-Fi before trying again."
         } finally {
             joiningWiFi = false
         }
@@ -819,30 +822,22 @@ fun OnboardingScreen(
             actions = {
                 when (screen) {
                     OnboardingStep.WELCOME -> {
-                        SugarButton("Set up my clock", onClick = { startBluetoothDiscoveryAndGo(OnboardingStep.PLUG_IN) })
+                        SugarButton("Set up a new clock", onClick = { go(OnboardingStep.PLUG_IN) })
                         SugarButton(
-                            text = "My clock is already set up",
+                            text = "My clock is on Wi-Fi",
                             variant = SugarButtonVariant.TERTIARY,
-                            onClick = {
-                                go(OnboardingStep.FOUND_WIFI)
-                                scope.launch { searchLocalClocks() }
-                            },
+                            onClick = { findWiFiClocks() },
                         )
                     }
                     OnboardingStep.PLUG_IN -> {
+                        SugarButton("Find on Wi-Fi", onClick = { findWiFiClocks() })
                         SugarButton(
-                            text = "I see PAIR",
-                            onClick = {
-                                go(OnboardingStep.FOUND_BLUETOOTH)
-                                if (coordinator.transport.needsPermissions) {
-                                    permissionLauncher.launch(AndroidBluetoothTransport.requiredPermissions())
-                                } else if (bleDevices.isEmpty()) {
-                                    coordinator.transport.scan()
-                                }
-                            },
+                            text = "I see PAIR · Use Bluetooth",
+                            variant = SugarButtonVariant.SECONDARY,
+                            onClick = { startBluetoothDiscovery() },
                         )
                         SugarButton(
-                            text = "It isn't showing PAIR",
+                            text = "Setup help",
                             variant = SugarButtonVariant.TERTIARY,
                             onClick = { showPlugHelp = true },
                         )
@@ -863,7 +858,7 @@ fun OnboardingScreen(
                             text = "This isn't my clock",
                             variant = SugarButtonVariant.TERTIARY,
                             onClick = {
-                                coordinator.transport.scan()
+                                coordinator.transport.stopScan()
                                 go(OnboardingStep.PLUG_IN)
                             },
                         )
@@ -878,7 +873,7 @@ fun OnboardingScreen(
                         SugarButton(
                             text = "Set up a new clock instead",
                             variant = SugarButtonVariant.TERTIARY,
-                            onClick = { startBluetoothDiscoveryAndGo(OnboardingStep.PLUG_IN) },
+                            onClick = { go(OnboardingStep.PLUG_IN) },
                         )
                     }
                     OnboardingStep.ENTER_CODE -> {
@@ -901,41 +896,56 @@ fun OnboardingScreen(
                             },
                         )
                         SugarButton(
-                            text = "Show PAIR by hand",
+                            text = "Setup help",
                             variant = SugarButtonVariant.TERTIARY,
                             onClick = { showPlugHelp = true },
                         )
                     }
                     OnboardingStep.SAY_HI -> {
                         SugarButton("Yes, it did", onClick = { go(OnboardingStep.ROOM) })
-                        SugarButton(
-                            text = "Flash it again",
-                            variant = SugarButtonVariant.TERTIARY,
-                            onClick = {
-                                flashToken += 1
-                                scope.launch { coordinator.identifyClock() }
-                            },
-                        )
+                        if (state.supportsIdentify) {
+                            SugarButton(
+                                text = "Flash it again",
+                                variant = SugarButtonVariant.TERTIARY,
+                                enabled = state.canSend,
+                                onClick = {
+                                    flashToken += 1
+                                    scope.launch { coordinator.identifyClock() }
+                                },
+                            )
+                        }
                     }
                     OnboardingStep.ROOM -> {
                         SugarButton(
                             text = "Name it $computedClockName",
                             onClick = {
                                 coordinator.renameSelected(computedClockName)
-                                go(OnboardingStep.WIFI)
+                                val alreadyOnWiFi = state.activeLink is ClockLink.LocalNetwork && state.isWiFiConfigured
+                                go(if (alreadyOnWiFi) OnboardingStep.SOURCE else OnboardingStep.WIFI)
                                 scope.launch {
                                     coordinator.syncSelectedDeviceName()
-                                    loadWiFiNetworks()
+                                    if (!alreadyOnWiFi) loadWiFiNetworks()
                                 }
                             },
                         )
                     }
                     OnboardingStep.WIFI -> {
+                        val opensSheet = chooseOtherNetwork || !selectedNetworkOpen
+                        if (!opensSheet && wifiError.isNotEmpty()) {
+                            Text(wifiError, fontSize = 13.sp, color = palette.dangerRed, textAlign = TextAlign.Center)
+                        }
+                        if (!joiningWiFi && (!state.scanningWiFi || wifiNetworks.isNotEmpty())) {
+                            state.wifiJoinUnavailableReason?.let {
+                                Text(it, fontSize = 13.sp, color = palette.secondary)
+                            }
+                        }
                         SugarButton(
-                            text = "Continue",
-                            enabled = chooseOtherNetwork || selectedSSID.isNotEmpty(),
+                            text = if (joiningWiFi && !opensSheet) "Joining…" else "Continue",
+                            loading = joiningWiFi && !opensSheet,
+                            enabled = if (opensSheet) !joiningWiFi && (chooseOtherNetwork || selectedSSID.isNotEmpty())
+                                      else state.canSubmitWiFi(selectedSSID, joiningWiFi),
                             onClick = {
-                                if (chooseOtherNetwork || !selectedNetworkOpen) {
+                                if (opensSheet) {
                                     wifiError = ""
                                     showWiFiPasswordSheet = true
                                 } else {
@@ -1100,9 +1110,15 @@ fun OnboardingScreen(
                 OnboardingStep.PLUG_IN -> {
                     OnboardingHeading(
                         title = "Plug in your clock",
-                        subtitlePrefix = "Wait until its screen shows ",
-                        subtitleBold = "PAIR",
-                        subtitleTrailing = ".",
+                        subtitle = "Already on Wi-Fi? Join the same network on your phone, then tap Find on Wi-Fi.",
+                    )
+                    Text(
+                        "New 0.2.x clock? Holding the middle button snoozes alerts. Join SugarClock-Setup and open http://192.168.4.1 in your browser. Choose your 2.4 GHz Wi-Fi, then reconnect your phone to it.",
+                        color = palette.secondary,
+                    )
+                    Text(
+                        "0.3.x Bluetooth clock? Choose Bluetooth when PAIR appears. If it doesn’t appear, open Setup help.",
+                        color = palette.secondary,
                     )
                 }
                 OnboardingStep.FOUND_BLUETOOTH -> {
@@ -1194,7 +1210,7 @@ fun OnboardingScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 SugarButton(
-                                    text = "Enter IP",
+                                    text = "Enter address",
                                     variant = SugarButtonVariant.SECONDARY,
                                     onClick = { showManualIPSheet = true },
                                     modifier = Modifier.weight(1f),
@@ -1300,6 +1316,7 @@ fun OnboardingScreen(
                                     subtitle = if (net.open) "Open network" else null,
                                     selected = !chooseOtherNetwork && selectedSSID == net.ssid,
                                     trailingLock = !net.open,
+                                    enabled = !joiningWiFi,
                                     onClick = {
                                         chooseOtherNetwork = false
                                         selectedSSID = net.ssid
@@ -1314,6 +1331,7 @@ fun OnboardingScreen(
                             SugarOptionCard(
                                 title = "Other network",
                                 selected = chooseOtherNetwork,
+                                enabled = !joiningWiFi,
                                 onClick = {
                                     chooseOtherNetwork = true
                                     wifiError = ""
@@ -1329,7 +1347,7 @@ fun OnboardingScreen(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (!state.scanningWiFi) {
+                        if (state.canSend && !joiningWiFi) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1350,7 +1368,7 @@ fun OnboardingScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SugarOptionCard("Dexcom", selectedSource == 1, { selectedSource = 1; sourceError = "" }, subtitle = "Through Dexcom Share") { SourceBrandMark(1, 28.dp) }
                         SugarOptionCard("FreeStyle Libre", selectedSource == 3, { selectedSource = 3; sourceError = "" }, subtitle = "Through LibreLinkUp") { SourceBrandMark(3, 28.dp) }
-                        SugarOptionCard("Nightscout", selectedSource == 0, { selectedSource = 0; sourceError = "" }, subtitle = "Your own Nightscout site") { SourceBrandMark(0, 28.dp) }
+                        SugarOptionCard("Nightscout", selectedSource == 0, { selectedSource = 0; sourceError = "" }, subtitle = "Requires a compatible JSON adapter") { SourceBrandMark(0, 28.dp) }
                         SugarOptionCard("I'm just exploring", selectedSource == 2, { selectedSource = 2; sourceError = "" }, subtitle = "Show sample readings") {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
                         }
@@ -1363,9 +1381,10 @@ fun OnboardingScreen(
                     val (title, sub) = when (selectedSource) {
                         1 -> "Sign in to Dexcom" to "Use your Dexcom Share login."
                         3 -> "Sign in to LibreLinkUp" to "Use the login from the LibreLinkUp app."
-                        else -> "Connect Nightscout" to "Paste your site address."
+                        else -> "Connect Nightscout" to "Paste your JSON adapter URL."
                     }
                     OnboardingHeading(title = title, subtitle = sub, compact = true)
+                    ReadingSourceGuidance(selectedSource, state)
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         when (selectedSource) {
                             1 -> {
@@ -1393,7 +1412,7 @@ fun OnboardingScreen(
                                 SugarPasswordField(librePass, { librePass = it; markSourceCredentialsEdited() }, "Password", isSavedOnClock = state.settings["libre_password_configured"] == true)
                             }
                             else -> {
-                                SugarTextField(nightscoutURL, { nightscoutURL = it; markSourceCredentialsEdited() }, "https://your-site.herokuapp.com/api/v1/entries.json", keyboardType = KeyboardType.Uri)
+                                SugarTextField(nightscoutURL, { nightscoutURL = it; markSourceCredentialsEdited() }, NIGHTSCOUT_ADAPTER_URL, keyboardType = KeyboardType.Uri)
                                 SugarPasswordField(nightscoutToken, { nightscoutToken = it; markSourceCredentialsEdited() }, "API token (if you use one)", isSavedOnClock = state.settings["auth_token_configured"] == true)
                             }
                         }
@@ -1490,7 +1509,7 @@ fun OnboardingScreen(
                         ) { Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.text, modifier = Modifier.size(20.dp)) }
                     }
 
-                    if (selectedAlarm != "none") {
+                    if (selectedAlarm != "none" && state.supportsAlarmTest) {
                         SugarButton(
                             text = if (playingAlarmSound) "Stop alarm sound" else "Play alarm sound",
                             variant = SugarButtonVariant.SECONDARY,
@@ -1593,18 +1612,18 @@ fun OnboardingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text("Show PAIR by hand", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = palette.text)
-                Text("Use the buttons on top of the clock.", fontSize = 15.sp, color = palette.secondary)
-                HardwareButtonsDiagram()
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NumberedStepRow(1, "Hold the middle button for 3 seconds")
-                    NumberedStepRow(2, "Let go when PAIR appears")
+                val topic = remember { CompanionSpec.helpTopics().first { it.id == "pair" } }
+                Text(topic.title, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = palette.text)
+                Text(topic.subtitle, fontSize = 15.sp, color = palette.secondary)
+                topic.steps.forEachIndexed { index, instruction ->
+                    NumberedStepRow(index + 1, instruction)
                 }
                 SugarButton("Got it", onClick = { showPlugHelp = false })
             }
@@ -1654,13 +1673,16 @@ fun OnboardingScreen(
                     selectedSSID == (state.settings["wifi_ssid"] as? String) &&
                     state.settings[if (wifiEnterprise) "wifi_eap_password_configured" else "wifi_password_configured"] == true
                 SugarPasswordField(wifiPassword, { wifiPassword = it }, "Password", isSavedOnClock = isSavedPw)
+                if (!joiningWiFi) state.wifiJoinUnavailableReason?.let {
+                    Text(it, fontSize = 13.sp, color = palette.secondary)
+                }
                 if (wifiError.isNotEmpty()) {
                     Text(wifiError, fontSize = 13.sp, color = palette.dangerRed, textAlign = TextAlign.Center)
                 }
                 SugarButton(
                     text = if (joiningWiFi) "Joining…" else "Join network",
                     loading = joiningWiFi,
-                    enabled = !joiningWiFi && (!chooseOtherNetwork || manualSSID.trim().isNotEmpty()),
+                    enabled = state.canSubmitWiFi(targetSSID(), joiningWiFi),
                     onClick = { scope.launch { joinSelectedWiFi() } },
                 )
             }
@@ -1684,7 +1706,8 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Enter clock IP address", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = palette.text)
+                Text("Enter clock address", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = palette.text)
+                Text("Use a private IP or .local name. The clock connects over HTTP on your Wi-Fi.", color = palette.secondary)
                 SugarTextField(manualHost, { manualHost = it }, "192.168.1.50", keyboardType = KeyboardType.Uri)
                 if (manualHostError.isNotEmpty()) {
                     Text(manualHostError, fontSize = 13.sp, color = palette.dangerRed)
@@ -1698,7 +1721,7 @@ fun OnboardingScreen(
                             val net = coordinator.localNetwork ?: return@launch
                             val host = LocalClockIdentity.normalizedHost(manualHost)
                             if (host == null) {
-                                manualHostError = "Enter an address like 192.168.1.50."
+                                manualHostError = "Enter a private IP address like 192.168.1.50 or a name like clock.local."
                                 return@launch
                             }
                             checkingManualHost = true
@@ -1739,7 +1762,7 @@ private fun OnboardingHeroArt(
             Box(
                 modifier = Modifier.size(276.dp).border(1.5.dp, Color.White.copy(alpha = 0.14f), CircleShape),
             )
-            PixelMatrixPreview("PAIR", animation = LedAnimation.BLINK, modifier = Modifier.width(274.dp), elevatedShadow = true)
+            PixelMatrixPreview("SETUP", animation = LedAnimation.BLINK, modifier = Modifier.width(274.dp), elevatedShadow = true)
         }
         OnboardingStep.FOUND_BLUETOOTH -> {
             RadarRings()

@@ -162,6 +162,9 @@ data class ClockState(
     val capabilities: List<String> get() = hello["capabilities"].asStringListOrNull() ?: emptyList()
     val supportsIdentify: Boolean get() = "identify" in capabilities
     val supportsAlarmTest: Boolean get() = "alarm.test" in capabilities
+    val supportsUpdateRequests: Boolean
+        get() = "ota.signed_wifi" in capabilities &&
+            (activeLink !is ClockLink.LocalNetwork || status["ota"].asStringMapOrNull()?.get("confirmation_supported") == true)
     val syncingSettings: Boolean get() = !updatingClock && (reconnecting || checkingConnection || refreshingSettings)
 
     val connectionStatus: ConnectionStatus
@@ -216,6 +219,17 @@ data class ClockState(
 
     val canSend: Boolean
         get() = readyForOperation && settingsUpdatePhase == SettingsUpdatePhase.IDLE
+
+    val wifiJoinUnavailableReason: String?
+        get() = when {
+            scanningWiFi -> "Scanning for networks…"
+            !sessionReady -> "Reconnect to the clock to join Wi-Fi."
+            !canSend -> "Waiting for the clock…"
+            else -> null
+        }
+
+    fun canSubmitWiFi(ssid: String, joining: Boolean): Boolean =
+        !joining && ssid.isNotEmpty() && wifiJoinUnavailableReason == null
 
     val canChooseAnotherClock: Boolean
         get() = !updateMonitorActive && !updatingClock &&
@@ -832,7 +846,7 @@ class ClockCoordinator(
                             val errMsg = if (LocalClockIdentity.isLocalOnly(id)) {
                                 "Couldn’t reach this clock on Wi-Fi. Check that your phone is on the same network as the clock, then try again."
                             } else {
-                                "Move closer, hold the clock’s middle button for 3 seconds, then release and tap it to try again. If it was already added, open it from My Clocks."
+                                "Move closer and follow Setup help for 0.3.x Bluetooth clocks. If it was already added, open it from My Clocks."
                             }
                             _state.update {
                                 it.copy(connectionState = "Couldn’t finish adding clock", message = errMsg)
@@ -1548,11 +1562,23 @@ class ClockCoordinator(
         }
     }
 
-    suspend fun command(op: String, fields: Map<String, Any?> = emptyMap()) {
+    /** Only return true after a positive reply and the command's follow-up work. */
+    suspend fun command(op: String, fields: Map<String, Any?> = emptyMap()): Boolean {
+        if (op.startsWith("ota.") && !_state.value.supportsUpdateRequests) return false
+        var attempted = false
+        var acknowledged = false
         _state.update { it.copy(operationTitle = "Updating clock…") }
         perform {
+            if (op == "wifi.trial") coroutineContext.ensureActive()
+            attempted = true
             val activeClient = client ?: throw ClockError.Disconnected
             val result = activeClient.request(op, fields)
+            if (op == "wifi.trial") {
+                coroutineContext.ensureActive()
+                if (result["state"] != "queued" && result["state"] != "applied") {
+                    throw ClockError.Rejected("The clock rejected the Wi-Fi request.")
+                }
+            }
             val msg = if (result["state"] == "queued") {
                 "Request queued. The clock is completing the operation."
             } else {
@@ -1569,7 +1595,17 @@ class ClockCoordinator(
             } else {
                 refresh()
             }
+            acknowledged = true
         }
+        if (op == "wifi.trial") {
+            coroutineContext.ensureActive()
+            if (!attempted) {
+                _state.update { it.copy(message = "Couldn’t send the Wi-Fi request. Try again when the clock is ready.") }
+            } else if (!acknowledged && _state.value.message.isEmpty()) {
+                _state.update { it.copy(message = "Couldn't confirm the Wi-Fi request. Check the clock before trying again.") }
+            }
+        }
+        return acknowledged
     }
 
     private fun monitorUpdate(clock: SavedClock, expected: String?) {
@@ -1770,20 +1806,20 @@ class ClockCoordinator(
 
     suspend fun identifyClock(): Boolean {
         val activeClient = client ?: return false
-        if (!_state.value.canSend) return false
+        if (!_state.value.canSend || !_state.value.supportsIdentify) return false
         return runCatching { activeClient.request("identify"); true }.getOrDefault(false)
     }
 
     suspend fun testAlarmSound(style: Int, hz: Int): Boolean {
         val activeClient = client ?: return false
-        if (!_state.value.canSend) return false
+        if (!_state.value.canSend || !_state.value.supportsAlarmTest) return false
         return runCatching { activeClient.request("alarm.test", mapOf("style" to style, "hz" to hz)); true }
             .getOrDefault(false)
     }
 
     suspend fun stopAlarmSound() {
         val activeClient = client ?: return
-        if (!_state.value.canSend) return
+        if (!_state.value.canSend || !_state.value.supportsAlarmTest) return
         runCatching { activeClient.request("alarm.stop") }
     }
 

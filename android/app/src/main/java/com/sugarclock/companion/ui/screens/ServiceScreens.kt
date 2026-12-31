@@ -123,6 +123,23 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+internal const val NIGHTSCOUT_ADAPTER_URL = "https://adapter.example.com/glucose"
+
+@Composable
+internal fun ReadingSourceGuidance(source: Int, state: ClockState) {
+    val message = when (source) {
+        3 -> {
+            val page = state.activeLink?.host?.let { " (http://$it)" }.orEmpty()
+            "If several people share readings with you, save your LibreLinkUp login first. " +
+                "On the same Wi-Fi, open the clock’s local web page$page. " +
+                "Under FreeStyle Libre, tap Test Connection → Person to display → Save. Check the selected name."
+        }
+        0 -> "Nightscout requires a compatible JSON adapter. The raw Nightscout entries feed won’t work."
+        else -> return
+    }
+    Text(message, fontSize = 14.sp, color = SugarTheme.colors.secondary)
+}
+
 @Composable
 private fun ServiceHeadRow(
     title: String,
@@ -283,6 +300,8 @@ fun BloodSugarScreen(
                 }
             }
 
+            if (source == 3) ReadingSourceGuidance(source, state)
+
             SugarGroup {
                 SugarListRow(
                     icon = Icons.Rounded.Notifications,
@@ -441,6 +460,7 @@ private fun ReadingSourceSheet(
                     }
                 }
             }
+            ReadingSourceGuidance(selectedSource, state)
             when (selectedSource) {
                 1 -> SugarTextField(value = dexcomUser, onValueChange = { dexcomUser = it }, placeholder = "Dexcom username")
                 3 -> SugarTextField(
@@ -452,7 +472,7 @@ private fun ReadingSourceSheet(
                 0 -> SugarTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    placeholder = "https://your-site.herokuapp.com/api/v1/entries.json",
+                    placeholder = NIGHTSCOUT_ADAPTER_URL,
                     keyboardType = KeyboardType.Uri,
                 )
             }
