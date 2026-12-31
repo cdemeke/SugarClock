@@ -39,6 +39,18 @@ private class MockClockTransport(override var packetLimit: Int = 20) : ClockTran
 }
 
 class WireAndFixtureTests {
+    @Test
+    fun setupHelpExplainsWifiAndSnoozeBeforeBluetoothPairing() {
+        val topic = CompanionSpec.helpTopics().single { it.id == "pair" }
+        assertTrue(topic.subtitle.contains("0.2.x") && topic.subtitle.contains("snooze"))
+        assertFalse(topic.showHardwareButtons)
+        val pairing = topic.steps.indexOfFirst { it.contains("hold the middle button", ignoreCase = true) }
+        assertTrue(pairing >= 2)
+        assertTrue(topic.steps.take(pairing).any { it.contains("same network") })
+        assertTrue(topic.steps.take(pairing).any { it.contains("SugarClock-Setup") && it.contains("192.168.4.1") })
+        assertTrue(topic.steps[pairing].contains("0.3.x"))
+    }
+
     private fun repoRoot(): File {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
         repeat(4) {

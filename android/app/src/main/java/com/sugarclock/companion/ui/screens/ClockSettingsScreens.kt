@@ -243,7 +243,12 @@ fun ClockDetailsScreen(
             SugarListRow(
                 icon = Icons.Rounded.ArrowCircleDown,
                 title = "Updates",
-                value = if (otaAvailable) "Available" else "Up to date",
+                value = when {
+                    state.hello.isEmpty() -> "—"
+                    !state.supportsUpdateRequests -> "Web page"
+                    otaAvailable -> "Available"
+                    else -> "Up to date"
+                },
                 valueColor = palette.accent,
                 showChevron = true,
                 onClick = onOpenFirmware,
@@ -343,6 +348,7 @@ fun WiFiScreen(
     }
 
     fun join() {
+        if (!coordinator.state.value.canSubmitWiFi(ssid, testing)) return
         val patch = LinkedHashMap<String, Any?>()
         patch["wifi_ssid"] = ssid
         patch["wifi_security"] = security
@@ -360,10 +366,14 @@ fun WiFiScreen(
         action.applyTo(patch, if (security == 1) "wifi_eap_password" else "wifi_password")
         testing = true
         scope.launch {
-            coordinator.command("wifi.trial", mapOf("patch" to patch))
-            password = ""
-            secretAction = 0
-            testing = false
+            try {
+                if (coordinator.command("wifi.trial", mapOf("patch" to patch))) {
+                    password = ""
+                    secretAction = 0
+                }
+            } finally {
+                testing = false
+            }
         }
     }
 
@@ -384,7 +394,7 @@ fun WiFiScreen(
                 SugarButton(
                     text = if (testing) "Testing…" else "Test and save",
                     loading = testing,
-                    enabled = state.canSend && ssid.isNotEmpty() && !testing,
+                    enabled = state.canSubmitWiFi(ssid, testing),
                     onClick = { join() },
                 )
             }
@@ -425,7 +435,7 @@ fun WiFiScreen(
                 SugarButton(
                     text = if (testing) "Testing…" else "Test and save",
                     loading = testing,
-                    enabled = state.canSend && ssid.isNotEmpty() && !testing,
+                    enabled = state.canSubmitWiFi(ssid, testing),
                     onClick = { join() },
                 )
             }
@@ -504,6 +514,9 @@ fun WiFiScreen(
             }
         }
 
+        if (!testing) state.wifiJoinUnavailableReason?.let {
+            Text(it, fontSize = 13.sp, color = palette.secondary)
+        }
         OperationFeedbackBanner(coordinator = coordinator, state = state)
     }
 
@@ -721,7 +734,7 @@ fun FirmwareScreen(
 
     val ota = state.status["ota"].asStringMapOrNull() ?: emptyMap()
     val currentVersion = (ota["current_version"] as? String)?.takeIf { it.isNotEmpty() }
-        ?: (state.hello["firmware"] as? String) ?: "0.3.6"
+        ?: (state.hello["firmware"] as? String) ?: "—"
     val availableVersion = (ota["available_version"] as? String)?.takeIf { it.isNotEmpty() && it != currentVersion }
     val autoUpdate = state.draftBool("auto_update_enabled", true)
     val updateHour = state.draftInt("auto_update_hour", 3)
@@ -738,8 +751,16 @@ fun FirmwareScreen(
         onBack = onBack,
         heroArt = { PixelMatrixPreview(text = currentVersion, tone = LedTone.ON, modifier = Modifier.width(244.dp)) },
         bottomDock = { ClockSettingsDockBar(coordinator = coordinator, state = state) },
-        actions = {
-            if (availableVersion != null) {
+        actions = actions@{
+            if (state.hello.isEmpty()) return@actions
+            if (!state.supportsUpdateRequests) {
+                Text(
+                    "Open the clock’s local web page to check for updates or install one.",
+                    color = palette.secondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (availableVersion != null) {
                 SugarButton(
                     text = "Install update",
                     enabled = state.canSend,
@@ -769,19 +790,30 @@ fun FirmwareScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = if (availableVersion == null) "You’re up to date" else "Update available",
+                text = when {
+                    state.hello.isEmpty() -> "Connect to check for updates"
+                    !state.supportsUpdateRequests -> "Clock firmware"
+                    availableVersion == null -> "You’re up to date"
+                    else -> "Update available"
+                },
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = palette.text,
                 textAlign = TextAlign.Center,
             )
+            if (state.hello.isEmpty()) return@Column
             Text(
-                text = if (availableVersion == null) "Version $currentVersion" else "Version $availableVersion ready to install",
+                text = if (state.supportsUpdateRequests && availableVersion != null) {
+                    "Version $availableVersion ready to install"
+                } else {
+                    "Version $currentVersion"
+                },
                 fontSize = 16.sp,
                 color = palette.secondary,
             )
         }
 
+        if (state.hello.isEmpty()) return@SugarHeroShell
         val progress = ota["progress"].asIntOrNull() ?: 0
         if (progress > 0) {
             LinearProgressIndicator(
