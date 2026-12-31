@@ -152,11 +152,19 @@ class LocalNetworkAndCoordinatorTests {
             assertEquals(count, http.requests.size)
         }
 
-        version = "0.3.13"
-        val modern = readState()
-        assertTrue(modern.supportsIdentify)
-        assertTrue(modern.supportsAlarmTest)
-        assertTrue(modern.supportsUpdateRequests)
+        version = ""
+        try {
+            readState()
+            fail("An empty firmware version must not establish a session")
+        } catch (_: ClockError.Malformed) {}
+
+        for (firmware in listOf("0.3.0", "0.3.13-rc1", "V0.3.13", "  v0.3.13  ", "1.0.0", "0.3.13")) {
+            version = firmware
+            val modern = readState()
+            assertTrue(firmware, modern.supportsIdentify)
+            assertTrue(firmware, modern.supportsAlarmTest)
+            assertTrue(firmware, modern.supportsUpdateRequests)
+        }
         operations.forEach { client.request(it) }
         assertEquals(operations.size, http.requests.count { it.method == "POST" })
 

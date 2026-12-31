@@ -165,9 +165,9 @@ object LocalClockIdentity {
         if (port != null && port !in 1..65535) return null
         val name = when {
             host.startsWith('[') -> {
-                // Only hex digits and colons reach the numeric IPv6 parser. No DNS or zone IDs.
+                // Keep brackets so a malformed literal cannot fall back to a DNS lookup.
                 if (':' !in host) return null
-                val address = runCatching { InetAddress.getByName(host.removeSurrounding("[", "]")) }.getOrNull()
+                val address = runCatching { InetAddress.getByName(host) }.getOrNull()
                 if (address !is Inet6Address || !isLanAddress(address)) return null
                 host
             }
@@ -193,11 +193,16 @@ object LocalClockIdentity {
         url: URL,
         resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
     ): URL {
-        if (url.protocol != "http" || normalizedHost(url.authority) != url.authority) {
+        val authority = url.authority ?: throw ClockError.Disconnected
+        if (url.protocol != "http" || normalizedHost(authority) != authority) {
             throw ClockError.Disconnected
         }
         if (!url.host.endsWith(".local")) return url
-        val address = resolve(url.host).firstOrNull(::isLanAddress) ?: throw ClockError.Disconnected
+        val addresses = resolve(url.host)
+        // Prefer IPv4 and never embed an IPv6 interface zone in the HTTP URL.
+        val address = addresses.firstOrNull { it is Inet4Address && isLanAddress(it) }
+            ?: addresses.firstOrNull { it is Inet6Address && it.scopeId == 0 && isLanAddress(it) }
+            ?: throw ClockError.Disconnected
         return URL("http", address.hostAddress, url.port, url.file)
     }
 }
@@ -294,10 +299,10 @@ object LocalClockSchema {
 
 // The Wi-Fi API has no capability handshake. Only advertise the commands
 // added in 0.3.0 when the clock reports a recognized version at least that new.
-private val firmwareVersion = Regex("""v?([0-9]+)\.([0-9]+)\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?""")
+private val firmwareVersion = Regex("""[vV]?([0-9]+)\.([0-9]+)\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?""")
 
 private fun localCapabilities(firmware: String): List<String> {
-    val version = firmwareVersion.matchEntire(firmware)?.groupValues
+    val version = firmwareVersion.matchEntire(firmware.trim())?.groupValues
     val major = version?.get(1)?.toIntOrNull()
     val minor = version?.get(2)?.toIntOrNull()
     val all = CompanionSpec.ProtocolConstants.localCapabilities

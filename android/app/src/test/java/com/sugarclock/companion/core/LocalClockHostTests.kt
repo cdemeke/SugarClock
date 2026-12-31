@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URL
 
@@ -41,7 +42,7 @@ class LocalClockHostTests {
             "192.169.0.1", "169.255.1.2", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
             "127.0.0.1", "localhost", "::1", "[::]", "ff02::1", "fec0::1", "fe7f::1", "fbff::1",
             "2606:4700:4700::1111", "http://[2001:db8::1]/", "::ffff:8.8.8.8", "::ffff:0808:0808",
-            "[fd00:::1]", "[fe80::1%wlan0]", "[fd00::1", "fd00::1]", "[10.0.0.1]", "[abcd]",
+            "[fe80::1%wlan0]", "[fd00::1", "fd00::1]", "[10.0.0.1]", "[abcd]",
             "10.0.0.256", "10.1", "10.0.0.01", "010.0.0.1", "0x0a000001", "167772161", "10.0.0.1.",
             "clock", "local", "clock.lan", "example.org", "https://example.org/", "clock.local.example.org",
             ".local", "clock..local", "-clock.local", "clock-.local", "bad_name.local", "clöck.local",
@@ -52,6 +53,45 @@ class LocalClockHostTests {
             "clock.local\\@example.org", "clock%2elocal", "bad host.local", "clock\r\n.local",
         )
         cases.forEach { assertNull(it, LocalClockIdentity.normalizedHost(it)) }
+    }
+
+    @Test
+    fun malformedIpv6LiteralsAreRejectedBeforeNameResolution() {
+        for (host in listOf("[fd00:::1]", "[1:2]", "[fd00:1]", "[fd00::1::2]", "[fd00::12345]")) {
+            assertNull(host, LocalClockIdentity.normalizedHost(host))
+            assertNull(host, LocalClockIdentity.normalizedHost("http://$host:8080/"))
+            assertThrows(ClockError.Disconnected::class.java) {
+                LocalClockIdentity.localUrl(URL("http", host, 8080, "/")) { error("Unexpected DNS") }
+            }
+        }
+    }
+
+    @Test
+    fun rejectsMissingAuthorityBeforeResolution() {
+        assertThrows(ClockError.Disconnected::class.java) {
+            LocalClockIdentity.localUrl(URL("http:/api/status")) { error("Unexpected DNS") }
+        }
+    }
+
+    @Test
+    fun mdnsPrefersLanIpv4AndRejectsScopedIpv6() {
+        val url = URL("http://clock.local/api/status")
+        val scoped = Inet6Address.getByAddress(null, InetAddress.getByName("fe80::1").address, 3)
+        val ipv4 = InetAddress.getByName("192.168.1.20")
+        val ula = InetAddress.getByName("fd12:3456::7")
+        val pinned = LocalClockIdentity.localUrl(url) { arrayOf(scoped, ula, ipv4) }
+        assertEquals("http://192.168.1.20/api/status", pinned.toString())
+        assertThrows(ClockError.Disconnected::class.java) {
+            LocalClockIdentity.localUrl(url) { arrayOf(scoped) }
+        }
+    }
+
+    @Test
+    fun mdnsFallsBackToUnscopedIpv6Ula() {
+        val url = URL("http://clock.local:8080/api/status")
+        val ula = InetAddress.getByName("fd12:3456::7")
+        val pinned = LocalClockIdentity.localUrl(url) { arrayOf(ula) }
+        assertEquals("http://[${ula.hostAddress}]:8080/api/status", pinned.toString())
     }
 
     @Test

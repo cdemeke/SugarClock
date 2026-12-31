@@ -249,7 +249,9 @@ fun OnboardingScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         coordinator.transport.refreshRadioState()
-        if (coordinator.transport.isPoweredOn) coordinator.transport.scan()
+        if (screen == OnboardingStep.FOUND_BLUETOOTH && coordinator.transport.isPoweredOn) {
+            coordinator.transport.scan()
+        }
     }
 
     fun showToast(msg: String) {
@@ -361,13 +363,16 @@ fun OnboardingScreen(
 
     fun startBluetoothDiscovery() {
         go(OnboardingStep.FOUND_BLUETOOTH)
-        if (coordinator.transport.needsPermissions) {
-            permissionLauncher.launch(AndroidBluetoothTransport.requiredPermissions())
-        }
         scope.launch {
-            if (coordinator.prepareToAddClock()) {
-                coordinator.transport.refreshRadioState()
-                coordinator.transport.scan()
+            // A health check can delay switching clocks, but discovery can still run.
+            coordinator.prepareToAddClock()
+            if (screen != OnboardingStep.FOUND_BLUETOOTH) return@launch
+            val bluetooth = coordinator.transport
+            bluetooth.refreshRadioState()
+            if (bluetooth.needsPermissions) {
+                permissionLauncher.launch(AndroidBluetoothTransport.requiredPermissions())
+            } else {
+                bluetooth.scan()
             }
         }
     }

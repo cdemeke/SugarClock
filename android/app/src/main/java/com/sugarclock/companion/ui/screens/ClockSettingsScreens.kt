@@ -243,7 +243,12 @@ fun ClockDetailsScreen(
             SugarListRow(
                 icon = Icons.Rounded.ArrowCircleDown,
                 title = "Updates",
-                value = if (!state.supportsUpdateRequests) "Web page" else if (otaAvailable) "Available" else "Up to date",
+                value = when {
+                    state.hello.isEmpty() -> "—"
+                    !state.supportsUpdateRequests -> "Web page"
+                    otaAvailable -> "Available"
+                    else -> "Up to date"
+                },
                 valueColor = palette.accent,
                 showChevron = true,
                 onClick = onOpenFirmware,
@@ -746,7 +751,8 @@ fun FirmwareScreen(
         onBack = onBack,
         heroArt = { PixelMatrixPreview(text = currentVersion, tone = LedTone.ON, modifier = Modifier.width(244.dp)) },
         bottomDock = { ClockSettingsDockBar(coordinator = coordinator, state = state) },
-        actions = {
+        actions = actions@{
+            if (state.hello.isEmpty()) return@actions
             if (!state.supportsUpdateRequests) {
                 Text(
                     "Open the clock’s local web page to check for updates or install one.",
@@ -785,6 +791,7 @@ fun FirmwareScreen(
         ) {
             Text(
                 text = when {
+                    state.hello.isEmpty() -> "Connect to check for updates"
                     !state.supportsUpdateRequests -> "Clock firmware"
                     availableVersion == null -> "You’re up to date"
                     else -> "Update available"
@@ -794,13 +801,19 @@ fun FirmwareScreen(
                 color = palette.text,
                 textAlign = TextAlign.Center,
             )
+            if (state.hello.isEmpty()) return@Column
             Text(
-                text = if (!state.supportsUpdateRequests || availableVersion == null) "Version $currentVersion" else "Version $availableVersion ready to install",
+                text = if (state.supportsUpdateRequests && availableVersion != null) {
+                    "Version $availableVersion ready to install"
+                } else {
+                    "Version $currentVersion"
+                },
                 fontSize = 16.sp,
                 color = palette.secondary,
             )
         }
 
+        if (state.hello.isEmpty()) return@SugarHeroShell
         val progress = ota["progress"].asIntOrNull() ?: 0
         if (progress > 0) {
             LinearProgressIndicator(
