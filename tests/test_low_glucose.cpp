@@ -44,9 +44,12 @@ const char* wifi_trial_ssid() { return "test"; }
 NetCheckResult netcheck_dns() { return network; }
 NetCheckResult netcheck_data() { return data_network; }
 const char* netcheck_summary() { return "offline"; }
+#ifndef TEST_NOTIFICATION_SCROLL
 bool notify_has_active() { return notification; }
 bool notify_is_urgent() { return true; }
 const char* notify_get_text() { return "message"; }
+void notify_push(const char*, int, bool) {}
+#endif
 bool time_is_available() { return true; }
 int time_get_hour() { return 12; }
 int time_get_minute() { return 0; }
@@ -63,7 +66,6 @@ bool buzzer_alarm_output_on() { return false; }
 bool buzzer_test_active() { return false; }
 void buzzer_test_stop() {}
 uint16_t buzzer_sweep_hz() { return 0; }
-void notify_push(const char*, int, bool) {}
 void ambient_fish_init() {}
 void ambient_fish_render() {}
 void ambient_fish_interact() { ++button_actions; }
@@ -91,7 +93,9 @@ void display_clear() {}
 void display_show() {}
 void display_scroll_reset() {}
 bool display_scroll_text(const char*, int, uint16_t, unsigned int) { return false; }
+#ifndef TEST_NOTIFICATION_SCROLL
 void display_draw_text(const char*, int, int, uint16_t) {}
+#endif
 void display_draw_pixel(int, int, uint16_t) {}
 void display_draw_time(int, int, bool, bool, uint16_t) {}
 void display_draw_trend(int, int, int, uint16_t color) { trend_color = color; }

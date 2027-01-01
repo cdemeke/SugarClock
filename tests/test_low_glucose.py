@@ -9,17 +9,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LowGlucoseTests(unittest.TestCase):
-    def test_display_priority_navigation_recovery_and_freshness(self):
+    def run_engine_test(self, source):
         with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / 'low-glucose'
+            exe = Path(tmp) / 'engine'
             subprocess.run([
                 os.environ.get('CXX', 'c++'), '-std=c++11', '-Wall', '-Wextra',
                 '-Werror', '-Wno-error=unused-variable',
                 '-I', str(ROOT / 'tests/engine_stubs'), '-I', str(ROOT / 'include'),
-                str(ROOT / 'tests/test_low_glucose.cpp'),
+                str(ROOT / 'tests' / source),
                 str(ROOT / 'src/weather_render.cpp'), '-o', str(exe),
             ], check=True)
             subprocess.run([str(exe)], check=True)
+
+    def test_display_priority_navigation_recovery_and_freshness(self):
+        self.run_engine_test('test_low_glucose.cpp')
+
+    def test_notification_scroll(self):
+        self.run_engine_test('test_notification_scroll.cpp')
 
     def test_navigation_api_reports_locked_commands(self):
         # Compile the actual HTTP handlers with the real engine and capture the

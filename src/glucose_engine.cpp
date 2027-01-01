@@ -522,6 +522,12 @@ static DisplayState evaluate_state() {
 }
 
 static void render_state(DisplayState state) {
+    // Queue slots can move or be reused. Follow the text actually displayed,
+    // restarting after another screen even if the same notification returns.
+    static char scrolling_notification[NOTIFY_TEXT_CAPACITY] = "";
+    static uint32_t scroll_started_ms = 0;
+    if (state != STATE_NOTIFY_DISPLAY) scrolling_notification[0] = '\0';
+
     AppConfig& cfg = config_get();
     display_set_brightness(effective_brightness());
     display_set_transition_level(transition_level);
@@ -807,13 +813,23 @@ static void render_state(DisplayState state) {
             uint16_t color = urgent ? display_color(255, 0, 0) : display_color(255, 255, 255);
 
             int len = strlen(text);
-            if (len <= 5) {
-                int x = (MATRIX_WIDTH - len * 6) / 2;
+            if (len <= 5 || transition_level == 0) {
+                // A slow frame after the black transition must not skip the start.
+                scrolling_notification[0] = '\0';
+                int x = len <= 5 ? (MATRIX_WIDTH - len * 6) / 2 : 0;
                 display_draw_text(text, x, 0, color);
             } else {
-                // Scrolling
-                int total_w = len * 6;
-                int offset = (millis() / 100) % (total_w + MATRIX_WIDTH);
+                const uint32_t now = millis();
+                if (strcmp(text, scrolling_notification) != 0) {
+                    strncpy(scrolling_notification, text, sizeof(scrolling_notification) - 1);
+                    scroll_started_ms = now;
+                }
+                // Hold the opening through the fade, then keep the original
+                // 100 ms per pixel and full off-screen gap on subsequent laps.
+                constexpr uint32_t lead_ms = 400;
+                const uint32_t elapsed = now - scroll_started_ms;
+                const uint32_t steps = elapsed > lead_ms ? (elapsed - lead_ms) / 100 : 0;
+                const int offset = (MATRIX_WIDTH + steps) % (len * 6 + MATRIX_WIDTH);
                 display_draw_text(text, MATRIX_WIDTH - offset, 0, color);
             }
 
