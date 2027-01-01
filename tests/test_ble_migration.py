@@ -1,4 +1,5 @@
 import pathlib
+import platform
 import struct
 import sys
 import unittest
@@ -22,8 +23,10 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):migration.partitions(self.image(0x390000,0x80000))
     def test_filesystem_migration_preserves_certificate_and_quarantines_overlay(self):
         import tempfile, subprocess, json, os
-        tool=pathlib.Path(os.environ.get('SUGARCLOCK_MKLITTLEFS',
-            str(pathlib.Path.home()/'.platformio/packages/tool-mklittlefs/mklittlefs')))
+        default = pathlib.Path.home() / '.platformio/packages/tool-mklittlefs/mklittlefs'
+        if sys.platform == 'darwin' and platform.machine() == 'arm64':
+            default = ROOT / 'onboarding/TC001Setup/TC001Setup/Resources/Tools/mklittlefs'
+        tool = pathlib.Path(os.environ.get('SUGARCLOCK_MKLITTLEFS', default))
         if not tool.exists():self.skipTest('Install PlatformIO mklittlefs first')
         with tempfile.TemporaryDirectory() as temp:
             temp=pathlib.Path(temp);tree=temp/'tree';tree.mkdir()

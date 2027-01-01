@@ -214,6 +214,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
     func testUpdateMonitorOwnsReconnectAcrossRadioResumeAndExplicitSelection() async {
         let (model,radio,_,id)=fixture()
         await model.connect(id)
+        model.updatePollInterval=500_000_000
         await model.command("ota.check")
         XCTAssertTrue(model.updatingClock)
         radio.isPoweredOn=false;radio.close()
@@ -226,8 +227,7 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertEqual(radio.attempts,1)
         XCTAssertEqual(model.selected?.peripheral,id)
         XCTAssertFalse(model.reconnecting)
-        try? await Task.sleep(nanoseconds:2_100_000_000)
-        await settle {!model.updatingClock}
+        await settle(limit:2000) {!model.updatingClock}
         XCTAssertEqual(radio.attempts,2)
         XCTAssertTrue(model.sessionReady)
         XCTAssertTrue(model.canSend)
@@ -305,8 +305,8 @@ private final class FailingLocalSettingsStore:LocalSettingsStore {
         XCTAssertTrue(model.canSend)
         model.suspend()
     }
-    private func settle(_ condition:()->Bool) async {
-        for _ in 0..<200 {
+    private func settle(limit:Int=200, _ condition:()->Bool) async {
+        for _ in 0..<limit {
             if condition() {return}
             try? await Task.sleep(nanoseconds:1_000_000)
         }
