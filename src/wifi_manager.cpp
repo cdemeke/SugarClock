@@ -45,12 +45,12 @@
 // 4-way handshake and is materially slower than PSK; 15s produced false failures.
 #define WIFI_CONNECT_TIMEOUT_MS   25000
 #define WIFI_RETRY_INTERVAL_MS    30000
-// How long the STA may keep failing before the setup portal comes up. The STA
-// keeps retrying underneath — the portal is additive, never a replacement.
-#define WIFI_SETUP_AP_AFTER_MS    120000
 // Grace period between a successful trial and tearing the AP down, so the
 // phone still on the AP has a chance to poll /api/wifi/status once more.
 #define WIFI_AP_SHUTDOWN_GRACE_MS 10000
+// Close a manually opened setup portal after 10 idle minutes with no phone
+// attached so the open network does not stay exposed indefinitely.
+#define WIFI_MANUAL_PORTAL_IDLE_MS (10UL * 60UL * 1000UL)
 
 #define SETUP_AP_SSID "SugarClock-Setup"
 
@@ -71,6 +71,7 @@ static bool clean_sta_attempt_active = false;
 static unsigned long stack_reset_started_ms = 0;
 static bool portal_up = false;
 static unsigned long portal_shutdown_at_ms = 0;
+static unsigned long manual_portal_opened_ms = 0;
 static bool boot_connect_pending = false;
 
 // Survives ESP.restart() so prolonged genuine router outages back off (15 -> 30 -> 60 min).
@@ -312,6 +313,7 @@ static void portal_start() {
     // AP and STA must coexist: the STA keeps retrying the saved network and
     // scanning needs the STA interface up regardless.
     WiFi.mode(WIFI_AP_STA);
+    wifi_sync_sleep(ble_is_active());
     // Deliberately open — the whole point is a frictionless on-site setup with
     // nothing to type before you can reach the page.
     WiFi.softAP(SETUP_AP_SSID);
@@ -332,6 +334,7 @@ static void portal_stop() {
     wifi_sync_sleep(ble_is_active());
     portal_up = false;
     portal_shutdown_at_ms = 0;
+    manual_portal_opened_ms = 0;
     strncpy(ap_ip_buf, "0.0.0.0", sizeof(ap_ip_buf));
     Serial.println("[WIFI] Setup AP shut down");
 }
@@ -356,6 +359,22 @@ bool wifi_sync_sleep(bool ble_active) {
         }
     }
     return !blocked_by_bt;
+}
+
+bool wifi_open_setup_portal() {
+    if (wifi_is_connected()) return false;
+    // Cancel any in-flight clean stack reset or deferred AP teardown so they
+    // cannot tear down a freshly opened portal, and clear any finished prior
+    // trial error so the setup AP banner is shown immediately.
+    stack_reset_pending = false;
+    clean_sta_attempt_active = false;
+    portal_shutdown_at_ms = 0;
+    if (!trial_active) trial_state = WIFI_TRIAL_IDLE;
+    manual_portal_opened_ms = millis();
+    if (portal_up) return true;
+    Serial.println("[WIFI] Setup portal opened from the clock");
+    portal_start();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -675,7 +694,9 @@ void wifi_loop() {
         return;
     }
     if (trial_active) {
-        recovery_reboot_since_ms = millis();
+        unsigned long now = millis();
+        recovery_reboot_since_ms = now;
+        if (portal_up) manual_portal_opened_ms = now;
         trial_loop();
         return;
     }
@@ -755,16 +776,32 @@ void wifi_loop() {
     if (first_failure_ms == 0) first_failure_ms = now;
     if (recovery_reboot_since_ms == 0) recovery_reboot_since_ms = now;
 
+    // Expire a manually opened setup portal after 10 idle minutes with no phone
+    // attached or trial running, so it does not stay open indefinitely.
+    int ap_stations = portal_up ? (int)WiFi.softAPgetStationNum() : 0;
+    if (portal_up) {
+        if (ap_stations > 0) {
+            manual_portal_opened_ms = now;
+        } else if (manual_portal_opened_ms != 0 &&
+                   (now - manual_portal_opened_ms) >= WIFI_MANUAL_PORTAL_IDLE_MS) {
+            Serial.println("[WIFI] Manual setup portal idle for 10m — shutting down");
+            portal_stop();
+            ap_stations = 0;
+        }
+    }
+
     WifiRecoveryInputs rec = {};
     rec.has_saved_wifi = true;
     rec.trial_active = trial_active;
     rec.scan_running = scan_running;
     rec.ble_active = ble_is_active();
     rec.ble_connected = ble_is_connected();
-    rec.ble_pairing_open = ble_is_pairing_open();
+    // Defer stack resets and recovery reboots while a manually opened portal is
+    // live; once its idle window closes, normal recovery resumes.
+    rec.ble_pairing_open = ble_is_pairing_open() || portal_up;
     rec.ota_busy = ota_is_busy();
     rec.improv_active = improv_is_active();
-    rec.ap_station_count = portal_up ? (int)WiFi.softAPgetStationNum() : 0;
+    rec.ap_station_count = ap_stations;
     rec.failed_attempts = failed_reconnect_attempts;
     rec.prior_recovery_reboots = rtc_recovery_reboots;
     if (wifi_recovery_reboot_blocked(rec)) {
@@ -784,13 +821,9 @@ void wifi_loop() {
         return;
     }
 
-    // Unconditional fallback: after two minutes of failure the portal comes up
-    // and stays up until something actually connects (briefly paused only
-    // during an automated clean STA stack reset attempt).
-    if (!portal_up && !clean_sta_attempt_active && (now - first_failure_ms > WIFI_SETUP_AP_AFTER_MS)) {
-        Serial.println("[WIFI] No connection for 120s — bringing up setup portal");
-        portal_start();
-    }
+    // With WiFi already saved the open portal never starts by itself: anyone in
+    // radio range could otherwise knock the clock offline and take over its
+    // settings. Someone at the clock opens it with wifi_open_setup_portal().
 
     // Stop an ordinary in-flight retry when a phone joins the AP. Merely
     // suppressing the next retry is not enough: the current association can

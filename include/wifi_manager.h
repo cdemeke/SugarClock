@@ -10,9 +10,9 @@
 //              |  \-> RETRY_WAIT -> CONNECTING
 //              \-> SETUP_AP  (portal up, STA keeps retrying underneath)
 //
-// SETUP_AP is entered automatically after WIFI_SETUP_AP_AFTER_MS of continuous
-// failure, and on boot when no credentials are stored at all. It is left only
-// when a connection actually succeeds.
+// SETUP_AP is entered automatically on boot when no credentials are stored, or
+// on demand via the middle-button hold when saved Wi-Fi is disconnected. It
+// closes when a connection succeeds or after the manual idle timeout.
 enum WifiState {
     WIFI_ST_IDLE,
     WIFI_ST_CONNECTING,
@@ -89,6 +89,10 @@ WifiState wifi_get_state();
 
 // True while the setup portal AP is running
 bool wifi_is_ap_mode();
+
+// Open the setup portal on request from someone at the clock (button hold).
+// Only while the saved network is not connected; returns whether it is up.
+bool wifi_open_setup_portal();
 
 // Get AP mode IP address as string
 const char* wifi_get_ap_ip();

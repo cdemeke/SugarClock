@@ -2,9 +2,9 @@
 #include <stdint.h>
 
 // Self-healing Wi-Fi recovery policy for clocks with saved Wi-Fi credentials.
-// Keeps the 120s setup portal fallback reachable while periodically resetting
-// a wedged Wi-Fi driver and performing a last-resort bounded reboot after a
-// prolonged unattended outage.
+// Periodically resets a wedged Wi-Fi driver and performs a last-resort bounded
+// reboot after a prolonged unattended outage, while deferring resets while a
+// manually opened setup portal or BLE setup session is active.
 
 constexpr uint32_t WIFI_STACK_RESET_EVERY_ATTEMPTS = 3;
 constexpr uint32_t WIFI_STACK_RESET_WAIT_MS = 500;
