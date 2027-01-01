@@ -9,7 +9,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HARNESS = r'''
 #include <cassert>
 struct { void println(const char*) {} } Serial;
-static bool portal_up = false, connected = false;
+static bool portal_up = false, connected = false, trial_active = false;
+enum WifiTrialState { WIFI_TRIAL_IDLE, WIFI_TRIAL_FAILED_AUTH };
+static WifiTrialState trial_state = WIFI_TRIAL_IDLE;
 static bool stack_reset_pending = false, clean_sta_attempt_active = false;
 static unsigned long portal_shutdown_at_ms = 0, manual_portal_opened_ms = 0, now_ms = 1000;
 static int starts = 0;
@@ -24,8 +26,9 @@ int main() {
     stack_reset_pending = true;
     clean_sta_attempt_active = true;
     portal_shutdown_at_ms = 5000;
+    trial_state = WIFI_TRIAL_FAILED_AUTH;
     assert(wifi_open_setup_portal() && portal_up && starts == 1);
-    assert(!stack_reset_pending && !clean_sta_attempt_active && portal_shutdown_at_ms == 0 && manual_portal_opened_ms == 1000);
+    assert(!stack_reset_pending && !clean_sta_attempt_active && portal_shutdown_at_ms == 0 && trial_state == WIFI_TRIAL_IDLE && manual_portal_opened_ms == 1000);
     now_ms = 2000;
     portal_shutdown_at_ms = 9000;
     assert(wifi_open_setup_portal() && starts == 1 && portal_shutdown_at_ms == 0 && manual_portal_opened_ms == 2000); // refreshes idle timer
@@ -58,6 +61,11 @@ class SetupPortalGateTests(unittest.TestCase):
         main = (ROOT / 'src/main.cpp').read_text()
         branch = main[main.index('if (evt == BTN_PAIRING) {'):main.index('} else if ((evt == BTN_MIDDLE_SHORT')]
         self.assertIn('wifi_open_setup_portal();', branch)
+
+    def test_no_wifi_screen_shows_recovery_hint(self):
+        engine = (ROOT / 'src/glucose_engine.cpp').read_text()
+        block = engine[engine.index('case STATE_NO_WIFI:'):engine.index('case STATE_SETUP_AP:')]
+        self.assertIn('Hold middle 3s for setup', block)
 
 
 if __name__ == '__main__':

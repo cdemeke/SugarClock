@@ -64,7 +64,7 @@ struct DoneView: View {
                         bulletPoint("On your phone, join the open SugarClock-Setup network.")
                         bulletPoint("Open http://192.168.4.1 in Safari or Chrome and choose the on-site network.")
                     } else {
-                        bulletPoint("If the clock shows NO WIFI, hold the middle button for 3 seconds to open its SugarClock-Setup network.")
+                        bulletPoint("If the clock shows NO WIFI, wait two minutes for its SugarClock-Setup network.")
                         bulletPoint("Join it on your phone, open http://192.168.4.1 and choose a 2.4 GHz network.")
                     }
                     bulletPoint("Place your SugarClock where you can easily see the display.")

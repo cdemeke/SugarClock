@@ -886,10 +886,32 @@ static void render_state(DisplayState state) {
 
         case STATE_NO_WIFI: {
             display_clear();
-            if ((millis() / 2000) % 2 == 0) {
-                display_draw_text("NO", 10, 0, display_color(255, 0, 0));
+            // Alternate red NO / WIFI status with a recovery hint so caregivers
+            // know how to reopen the setup network without looking up a manual.
+            static bool no_wifi_started = false;
+            static bool no_wifi_hint = false;
+            static unsigned long no_wifi_phase_ms = 0;
+            unsigned long now = millis();
+            if (!no_wifi_hint) {
+                if (!no_wifi_started) {
+                    no_wifi_started = true;
+                    no_wifi_phase_ms = now;
+                }
+                unsigned long elapsed = now - no_wifi_phase_ms;
+                if (elapsed < 2000) {
+                    display_draw_text("NO", 10, 0, display_color(255, 0, 0));
+                } else if (elapsed < 4000) {
+                    display_draw_text("WIFI", 4, 0, display_color(255, 0, 0));
+                } else {
+                    no_wifi_hint = true;
+                    display_scroll_reset();
+                    display_scroll_text("Hold middle 3s for setup", 0, display_color(255, 140, 0), 70);
+                }
             } else {
-                display_draw_text("WIFI", 4, 0, display_color(255, 0, 0));
+                if (display_scroll_text("Hold middle 3s for setup", 0, display_color(255, 140, 0), 70)) {
+                    no_wifi_hint = false;
+                    no_wifi_phase_ms = now;
+                }
             }
             display_show();
             break;

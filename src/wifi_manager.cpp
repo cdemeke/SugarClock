@@ -364,10 +364,12 @@ bool wifi_sync_sleep(bool ble_active) {
 bool wifi_open_setup_portal() {
     if (wifi_is_connected()) return false;
     // Cancel any in-flight clean stack reset or deferred AP teardown so they
-    // cannot tear down a freshly opened portal.
+    // cannot tear down a freshly opened portal, and clear any finished prior
+    // trial error so the setup AP banner is shown immediately.
     stack_reset_pending = false;
     clean_sta_attempt_active = false;
     portal_shutdown_at_ms = 0;
+    if (!trial_active) trial_state = WIFI_TRIAL_IDLE;
     manual_portal_opened_ms = millis();
     if (portal_up) return true;
     Serial.println("[WIFI] Setup portal opened from the clock");
