@@ -209,6 +209,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var updateWatchID:UUID?
     private var reconnectTask:Task<Void,Never>?
     private var hostSearch:Task<Void,Never>?
+    /// Addresses found by an Add Clock search are current in `clocks` at once
+    /// but stored together: every save writes the whole library.
+    private var holdingSaves=false
+    private var hostsUnsaved=false
     private var upgradeCheck:Task<Void,Never>?
     private var lastUpgrade:Date?
     private var selectionRequest=UUID()
@@ -420,7 +424,23 @@ private struct EstablishedRoute:@unchecked Sendable {
         if case ClockError.rejected(let detail)=error {return detail=="persistence_failed" || detail.hasPrefix("persistence_failed:")}
         return false
     }
+    /// Fills the Add Clock list, noting saved clocks' new addresses as they answer.
+    @discardableResult func searchLocalClocks(into picker:LocalClockPicker) -> Task<Void,Never>? {
+        guard let localNetwork else {return nil}
+        return picker.search(localNetwork,savedIDs:Set(clocks.map(\.id)),onFound:{candidate in
+            self.holdingSaves=true
+            self.rememberLocalHosts([candidate])
+            self.holdingSaves=false
+        },onEnd:{self.saveLocalHosts()})
+    }
+    /// Writes the current addresses, never the ones a search first saw, so it
+    /// is safe at any time.
+    private func saveLocalHosts() {
+        if hostsUnsaved {remember()}
+    }
     func remember() {
+        hostsUnsaved=holdingSaves
+        if holdingSaves {return}
         if let data=try? JSONEncoder().encode(clocks) {preferences.set(data,forKey:"clocks.v1")}
         preferences.removeObject(forKey:"clock.selected") // Retire the old auto-open preference.
     }
@@ -439,6 +459,7 @@ private struct EstablishedRoute:@unchecked Sendable {
     func suspend() {
         foreground=false;automaticReconnect=false
         healthTask?.cancel();healthTask=nil
+        saveLocalHosts()
         stopReconnecting()
         // Keep the selected device and in-memory drafts when leaving the app.
         connectionState="Not connected"

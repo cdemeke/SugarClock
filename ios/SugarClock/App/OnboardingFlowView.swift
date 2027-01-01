@@ -48,9 +48,7 @@ struct OnboardingFlowView: View {
     // Discovery & pairing
     @State private var selectedPeripheralID: UUID?
     @State private var selectedPeripheralName = "SugarClock"
-    @State private var localCandidates: [LocalClockCandidate] = []
-    @State private var selectedLocalID: String?
-    @State private var searchingWiFiClocks = false
+    @StateObject private var localPicker = LocalClockPicker()
     @State private var manualHost = ""
     @State private var manualHostError = ""
     @State private var checkingManualHost = false
@@ -596,16 +594,16 @@ struct OnboardingFlowView: View {
                 }
             }
         case .foundWiFi:
-            screenHeading(title: localCandidates.isEmpty && searchingWiFiClocks ? "Searching your Wi-Fi" : "Found on your Wi-Fi")
-            if searchingWiFiClocks && localCandidates.isEmpty {
+            screenHeading(title: localPicker.rows.isEmpty && localPicker.searching ? "Searching your Wi-Fi" : "Found on your Wi-Fi")
+            if localPicker.searching && localPicker.rows.isEmpty {
                 statusChip(spinning: true, text: "Looking for clocks on your Wi-Fi…")
-            } else if localCandidates.isEmpty {
+            } else if localPicker.rows.isEmpty {
                 VStack(spacing: 12) {
                     Text("No clocks found on this Wi-Fi yet.")
                         .font(.subheadline).foregroundStyle(SugarTheme.secondary)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 10) {
-                        Button("Search again") { Task { await searchLocalClocks() } }
+                        Button("Search again") { model.searchLocalClocks(into: localPicker) }
                             .buttonStyle(OnboardingPillButtonStyle(variant: .secondary))
                         Button("Enter IP") { showManualIPSheet = true }
                             .buttonStyle(OnboardingPillButtonStyle(variant: .secondary))
@@ -613,18 +611,21 @@ struct OnboardingFlowView: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    ForEach(localCandidates) { candidate in
+                    ForEach(localPicker.rows) { candidate in
                         let saved = model.clocks.first(where: { $0.id == candidate.identity })
                         let row = candidate.displayRow(savedNickname: saved?.nickname)
                         OnboardingOptionRow(
                             title: row.title,
                             subtitle: row.subtitle,
-                            selected: selectedLocalID == candidate.identity,
+                            selected: localPicker.selectedID == candidate.identity,
                             leading: .symbol("wifi")
                         ) {
-                            selectedLocalID = candidate.identity
+                            localPicker.selectedID = candidate.identity
                         }
                     }
+                }
+                if localPicker.searching {
+                    statusChip(spinning: true, text: "Still looking for more clocks…")
                 }
             }
         case .enterCode:
@@ -938,7 +939,7 @@ struct OnboardingFlowView: View {
 
                 Button("My clock is already set up") {
                     go(to: .foundWiFi)
-                    Task { await searchLocalClocks() }
+                    model.searchLocalClocks(into: localPicker)
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .tertiary))
 
@@ -981,7 +982,7 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(OnboardingPillButtonStyle(variant: .primary))
-                .disabled(addingExistingClock || selectedLocalID == nil)
+                .disabled(addingExistingClock || localPicker.selected == nil)
 
                 Button("Set up a new clock instead") {
                     startBluetoothDiscoveryAndGo(to: .plugIn)
@@ -1441,10 +1442,7 @@ struct OnboardingFlowView: View {
             wifiNetworks = NearbyNetwork.sorted(model.networks)
             wifiSearched = true
             selectedSSID = wifiNetworks.first?.ssid ?? "Home Wi-Fi"
-            localCandidates = [
-                LocalClockCandidate(host: "192.168.1.55", identity: "0C7917215788", firmware: "0.3.6")
-            ]
-            selectedLocalID = localCandidates.first?.identity
+            localPicker.show(LocalClockCandidate(host: "192.168.1.55", identity: "0C7917215788", firmware: "0.3.6"))
             if ps == .signIn && selectedSource == 1 { dexcomUser = "alex.follower" }
             if previewWiFiSheet { wifiPassword = "sunflower22" }
             return
@@ -1463,7 +1461,7 @@ struct OnboardingFlowView: View {
             }
         case .alreadySetUp:
             screen = .foundWiFi
-            Task { await searchLocalClocks() }
+            model.searchLocalClocks(into: localPicker)
         case .resumeSetup:
             preloadFromClock()
             if !model.isWiFiConfigured {
@@ -1496,19 +1494,6 @@ struct OnboardingFlowView: View {
         if let preferred { selectedPeripheralName = bluetooth.displayName(for: preferred) }
     }
 
-    private func searchLocalClocks() async {
-        guard let network = model.localNetwork else { return }
-        searchingWiFiClocks = true
-        let found = await network.discover()
-        model.rememberLocalHosts(found)
-        let unadded = found.filter { c in !model.clocks.contains(where: { $0.id == c.identity }) }
-        localCandidates = unadded.isEmpty ? found : unadded
-        if selectedLocalID == nil || !localCandidates.contains(where: { $0.identity == selectedLocalID }) {
-            selectedLocalID = localCandidates.first?.identity
-        }
-        searchingWiFiClocks = false
-    }
-
     private func probeManualHost() async {
         guard let network = model.localNetwork else { return }
         guard let host = LocalClockIdentity.normalizedHost(manualHost) else {
@@ -1523,13 +1508,12 @@ struct OnboardingFlowView: View {
             return
         }
         showManualIPSheet = false
-        localCandidates = [candidate]
-        selectedLocalID = candidate.identity
+        localPicker.show(candidate)
         await addSelectedLocalClock()
     }
 
     private func addSelectedLocalClock() async {
-        guard let id = selectedLocalID, let candidate = localCandidates.first(where: { $0.identity == id }) else { return }
+        guard let candidate = localPicker.selected else { return }
         addingExistingClock = true
         await model.addLocalClock(candidate)
         addingExistingClock = false
