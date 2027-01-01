@@ -155,6 +155,9 @@ struct AppConfig {
     int alert_mode;            // 0 = low & high (default), 1 = low only, 2 = high only
     char device_name[48];      // user-assigned clock label (e.g. "Kitchen Clock"), default ""
 
+    // Append-only: preserve all previous redo-journal field offsets.
+    // The ESP32 journal includes trailing padding; start after that entire record.
+    alignas(4) bool night_disable_auto_cycle; // default false; pause automatic cycling at night
 
 };
 

@@ -63,6 +63,7 @@ CONFIG_FIELDS = {
     "sysmon_crit_pct": (int, 0, 100),
     "glucose_only_when_low": (bool, None, None),
     "auto_cycle_enabled": (bool, None, None),
+    "night_disable_auto_cycle": (bool, None, None),
     "auto_cycle_sec": (int, 3, 300),
 }
 

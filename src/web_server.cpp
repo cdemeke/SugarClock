@@ -284,6 +284,7 @@ static void handle_get_config(AsyncWebServerRequest* request) {
     // Auto-cycle & automatic updates
     doc["auto_cycle_enabled"] = cfg.auto_cycle_enabled;
     doc["auto_cycle_sec"] = cfg.auto_cycle_sec;
+    doc["night_disable_auto_cycle"] = cfg.night_disable_auto_cycle;
     doc["auto_update_enabled"] = cfg.auto_update_enabled;
     doc["auto_update_hour"] = cfg.auto_update_hour;
     doc["device_name"] = cfg.device_name;

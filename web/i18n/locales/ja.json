@@ -1003,5 +1003,7 @@
   "Compare SugarClock and SugarPixel": "SugarClock と SugarPixel を比較",
   "Use a LibreLinkUp follower account and choose the person whose readings you want to display.": "LibreLinkUp のフォロワーアカウントで、測定値を表示したい人を選びます。",
   "Watch the YouTube demo": "YouTube でデモを見る",
-  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "Ulanzi TC001（約40ドル）と USB-C データケーブルが必要です。"
+  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "Ulanzi TC001（約40ドル）と USB-C データケーブルが必要です。",
+  "Pause cycling during night mode": "ナイトモード中は画面の自動切り替えを一時停止",
+  "Keep the current screen on during night mode hours": "ナイトモードの時間帯は現在の画面を表示し続けます"
 }

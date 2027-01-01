@@ -474,6 +474,7 @@ static bool apply_config_patch(JsonObjectConst changes) {
             (strcmp(name, "ambient_seasonal") == 0 && value.is<bool>()) ||
             (strcmp(name, "notify_enabled") == 0 && value.is<bool>()) ||
             (strcmp(name, "glucose_only_when_low") == 0 && value.is<bool>()) ||
+            (strcmp(name, "night_disable_auto_cycle") == 0 && value.is<bool>()) ||
             (strcmp(name, "auto_cycle_enabled") == 0 && value.is<bool>()) ||
             (strcmp(name, "auto_cycle_sec") == 0 && value.is<int>() && value.as<int>() >= 3 && value.as<int>() <= 300);
         if (!valid) return false;

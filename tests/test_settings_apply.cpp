@@ -31,11 +31,12 @@ bool time_is_available() {return true;}
 int main() {
     for(failure=0;failure<4;++failure) {
         active={};active.brightness=20;active.glucose_enabled=true;strcpy(active.timezone,"UTC0");committed=active;
-        AppConfig candidate=active;candidate.brightness=80;candidate.time_display_enabled=true;candidate.glucose_enabled=false;strcpy(candidate.timezone,"EST5");
+        AppConfig candidate=active;candidate.brightness=80;candidate.time_display_enabled=true;candidate.glucose_enabled=false;candidate.night_disable_auto_cycle=true;candidate.show_delta=true;strcpy(candidate.timezone,"EST5");
         rebuilds=refreshes=networkRefreshes=0;brightness=-1;
         assert(settings_apply(candidate)==(failure==0));
         bool rejected=failure==1;
         assert(active.brightness==(rejected?20:80));
+        assert(active.night_disable_auto_cycle==!rejected && active.show_delta==!rejected);
         assert(brightness==active.brightness);
         assert(displayedTime==active.time_display_enabled);
         assert(strcmp(getenv("TZ"),active.timezone)==0);

@@ -1003,5 +1003,7 @@
   "Compare SugarClock and SugarPixel": "SugarClock और SugarPixel की तुलना करें",
   "Use a LibreLinkUp follower account and choose the person whose readings you want to display.": "LibreLinkUp फ़ॉलोअर खाते से वह व्यक्ति चुनें जिसकी रीडिंग देखनी है।",
   "Watch the YouTube demo": "YouTube पर डेमो देखें",
-  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "आपको Ulanzi TC001 (लगभग $40) और USB-C डेटा केबल चाहिए।"
+  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "आपको Ulanzi TC001 (लगभग $40) और USB-C डेटा केबल चाहिए।",
+  "Pause cycling during night mode": "नाइट मोड में स्क्रीन बदलना रोकें",
+  "Keep the current screen on during night mode hours": "नाइट मोड के समय वर्तमान स्क्रीन दिखाते रहें"
 }

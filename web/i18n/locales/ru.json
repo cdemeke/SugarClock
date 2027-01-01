@@ -1003,5 +1003,7 @@
   "Compare SugarClock and SugarPixel": "Сравнить SugarClock и SugarPixel",
   "Use a LibreLinkUp follower account and choose the person whose readings you want to display.": "Войдите как подписчик LibreLinkUp и выберите человека, чьи показания нужно показать.",
   "Watch the YouTube demo": "Посмотреть видео на YouTube",
-  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "Вам нужны Ulanzi TC001 (около 40 долларов США) и кабель USB-C для передачи данных."
+  "You’ll need a Ulanzi TC001 (about $40) and a USB-C data cable.": "Вам нужны Ulanzi TC001 (около 40 долларов США) и кабель USB-C для передачи данных.",
+  "Pause cycling during night mode": "Приостановить смену экранов в ночном режиме",
+  "Keep the current screen on during night mode hours": "Сохранять текущий экран в часы ночного режима"
 }

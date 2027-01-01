@@ -151,6 +151,8 @@ The queue accepts the device's validated remote subset: display brightness (1–
 
 Glucose thresholds, timezone and polling interval are not supported through `config_patch`; configure them locally. The local wire key is `poll_interval`; `poll_interval_sec` is a C++ member name, not a wire alias. Neither is accepted in fleet config patches. Secret/connectivity protection remains in place. Previously queued unsupported commands are not rewritten and may still fail on the device.
 
+The cosmetic allowlist also accepts the Boolean `night_disable_auto_cycle` preference on firmware that supports night-mode cycling pauses; Night Mode scheduling remains local.
+
 The contract regression compares server validation with the real firmware fleet gate and `config_patch` for every supported field's types and boundaries. CI runs it again after firmware dependencies are installed.
 Firmware reports every five minutes with jitter; legacy firmware polls faster.
 Overview shows registered installations, online status, 7/30-day activity, firmware
