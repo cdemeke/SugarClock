@@ -168,8 +168,36 @@ static void on_wifi_event(WiFiEvent_t event, WiFiEventInfo_t info) {
 }
 
 // Configure the 802.1X supplicant for the next WiFi.begin(). Must run after the
-// WiFi driver is up (WiFi.mode) and before begin().
-static void enterprise_apply(const WifiTrialParams& p) {
+// WiFi driver is up (WiFi.mode) and before begin(). Returns false when the user
+// asked for server-certificate validation but the CA cannot be loaded: sending
+// the password to an unverified RADIUS server would defeat that setting.
+static bool enterprise_apply(const WifiTrialParams& p) {
+    // Validate and load the CA before touching credentials so a failed load
+    // never leaves credentials configured or a stale CA pointer installed.
+    static char ca_pem[MAX_CA_PEM];
+    bool ca_loaded = false;
+    if (p.validate_ca && config_ca_exists()) {
+        size_t stored = config_ca_size();
+        size_t n = (stored > 0 && stored < sizeof(ca_pem))
+            ? config_ca_read(ca_pem, sizeof(ca_pem)) : 0;
+        if (n == stored && n > 0) {
+            ca_pem[n] = '\0';
+            // +1: the supplicant expects the terminating NUL to be counted
+            ca_loaded = (EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1) == ESP_OK);
+        }
+    }
+    if (p.validate_ca && !ca_loaded) {
+        Serial.println("[WIFI] CA validation is on but the certificate is missing, empty or too large; not connecting");
+        EAP_CLEAR_CA_CERT();
+        EAP_DISABLE();
+        return false;
+    }
+    if (!ca_loaded) {
+        // Default: no server-certificate validation. This is the same trust
+        // decision a phone makes when the user taps "Trust" on the RADIUS cert.
+        EAP_CLEAR_CA_CERT();
+    }
+
     // Outer identity. Blank means "use the real username", which is what a phone
     // does by default.
     const char* anon = (p.anon_identity[0] != '\0') ? p.anon_identity : p.identity;
@@ -182,37 +210,26 @@ static void enterprise_apply(const WifiTrialParams& p) {
         EAP_SET_TTLS_PHASE2(ESP_EAP_TTLS_PHASE2_MSCHAPV2);
     }
 
-    static char ca_pem[MAX_CA_PEM];
-    bool ca_loaded = false;
-    if (p.validate_ca && config_ca_exists()) {
-        size_t stored = config_ca_size();
-        size_t n = (stored > 0 && stored < sizeof(ca_pem))
-            ? config_ca_read(ca_pem, sizeof(ca_pem)) : 0;
-        if (n == stored && n > 0) {
-            // +1: the supplicant expects the terminating NUL to be counted
-            EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1);
-            ca_loaded = true;
-        } else {
-            Serial.println("[WIFI] CA certificate is empty or too large; validation disabled for this attempt");
-        }
-    }
-    if (!ca_loaded) {
-        // Default: no server-certificate validation. This is the same trust
-        // decision a phone makes when the user taps "Trust" on the RADIUS cert.
-        EAP_CLEAR_CA_CERT();
-    }
     // The device has no valid clock before NTP, so certificate validity dates
     // cannot be checked meaningfully at association time.
     EAP_SET_DISABLE_TIME_CHECK(true);
 
-    EAP_ENABLE();
+    if (EAP_ENABLE() != ESP_OK) {
+        Serial.println("[WIFI] Failed to enable 802.1X supplicant");
+        EAP_CLEAR_CA_CERT();
+        EAP_DISABLE();
+        return false;
+    }
     Serial.printf("[WIFI] Enterprise: method=%s identity='%s' ca=%s\n",
                   p.eap_method == 1 ? "TTLS" : "PEAP", p.identity,
                   ca_loaded ? "validated" : "trusted");
+    return true;
 }
 
-// Start one association attempt with the given credentials.
-static void start_attempt(const WifiTrialParams& p) {
+// Start one association attempt with the given credentials. Returns false when
+// the attempt could not start (e.g., enterprise CA validation failed closed),
+// leaving WiFi.begin() uncalled so callers can report the error immediately.
+static bool start_attempt(const WifiTrialParams& p) {
     disconnect_count = 0;
     last_disconnect_reason = 0;
     assoc_done = false;
@@ -220,7 +237,9 @@ static void start_attempt(const WifiTrialParams& p) {
     WiFi.disconnect(false);
 
     if (p.security == 1) {
-        enterprise_apply(p);
+        if (!enterprise_apply(p)) {
+            return false;
+        }
         WiFi.begin(p.ssid);
     } else {
         // Leaving stale EAP state enabled would break a later personal network
@@ -231,6 +250,16 @@ static void start_attempt(const WifiTrialParams& p) {
     attempt_start_ms = millis();
     state = WIFI_ST_CONNECTING;
     status_str = "CONNECTING";
+    return true;
+}
+
+static void start_saved_attempt(const WifiTrialParams& p) {
+    if (!start_attempt(p)) {
+        clean_sta_attempt_active = false;
+        state = WIFI_ST_RETRY_WAIT;
+        retry_wait_start_ms = millis();
+        status_str = portal_up ? "SETUP AP" : "CA ERROR";
+    }
 }
 
 // Build trial params from the saved config
@@ -372,7 +401,7 @@ void wifi_init() {
         WifiTrialParams p;
         params_from_config(p);
         boot_connect_pending = false;
-        start_attempt(p);
+        start_saved_attempt(p);
     }
 }
 
@@ -387,6 +416,8 @@ bool wifi_trial_start(const WifiTrialParams& params) {
     trial_requested = true;
     return true;
 }
+
+static void trial_finish_failure(WifiTrialState st, int reason, const char* detail_override = nullptr);
 
 static void trial_begin() {
     // An explicit join takes precedence over a refresh scan or recovery reset.
@@ -412,14 +443,21 @@ static void trial_begin() {
     trial_detail[0] = '\0';
     Serial.printf("[WIFI] Trial connect to '%s' (%s)\n", trial_params.ssid,
                   trial_params.security == 1 ? "enterprise" : "personal/open");
-    start_attempt(trial_params);
+    if (!start_attempt(trial_params)) {
+        const char* detail = trial_params.validate_ca
+            ? "The required enterprise CA certificate is missing or could not be loaded."
+            : "Could not start enterprise Wi-Fi authentication.";
+        trial_finish_failure(WIFI_TRIAL_FAILED_AUTH, WIFI_REASON_802_1X_AUTH_FAILED, detail);
+    }
 }
 
-static void trial_finish_failure(WifiTrialState st, int reason) {
+static void trial_finish_failure(WifiTrialState st, int reason, const char* detail_override) {
     trial_state = st;
     trial_active = false;
     recovery_reboot_since_ms = millis();
-    switch (st) {
+    if (detail_override && detail_override[0] != '\0') {
+        snprintf(trial_detail, sizeof(trial_detail), "%s", detail_override);
+    } else switch (st) {
         case WIFI_TRIAL_FAILED_NO_AP:
             snprintf(trial_detail, sizeof(trial_detail),
                      "Network '%s' was not found. Check the name, and that it is 2.4 GHz.",
@@ -446,7 +484,7 @@ static void trial_finish_failure(WifiTrialState st, int reason) {
             WiFi.disconnect(false);state=WIFI_ST_RETRY_WAIT;
             retry_wait_start_ms=millis();status_str="SETUP AP";break;
         case WifiTrialRecovery::ReconnectSaved:
-            start_attempt(p);break;
+            start_saved_attempt(p);break;
         case WifiTrialRecovery::StayInPortal:
             WiFi.disconnect(false);state=WIFI_ST_IDLE;status_str="SETUP AP";break;
     }
@@ -599,7 +637,7 @@ static void scan_collect() {
         boot_connect_pending = false;
         Serial.printf("[WIFI] Connecting to '%s' (%s)...\n", p.ssid,
                       p.security == 1 ? "WPA2-Enterprise" : "personal/open");
-        start_attempt(p);
+        start_saved_attempt(p);
     }
 }
 
@@ -621,7 +659,7 @@ void wifi_loop() {
                 WifiTrialParams p;
                 params_from_config(p);
                 boot_connect_pending = false;
-                start_attempt(p);
+                start_saved_attempt(p);
             }
         }
     }
@@ -666,7 +704,7 @@ void wifi_loop() {
             WifiTrialParams p;
             params_from_config(p);
             Serial.printf("[WIFI] Clean stack reset complete; retrying '%s'...\n", p.ssid);
-            start_attempt(p);
+            start_saved_attempt(p);
             return;
         }
     }
@@ -802,7 +840,7 @@ void wifi_loop() {
             WifiTrialParams p;
             params_from_config(p);
             Serial.printf("[WIFI] Retrying connection to '%s'...\n", p.ssid);
-            start_attempt(p);
+            start_saved_attempt(p);
             break;
         }
         case WifiRecoveryAction::Reboot:
