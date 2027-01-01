@@ -1650,7 +1650,7 @@ struct OnboardingFlowView: View {
             else if !savedPw { patch["wifi_password"] = NSNull() }
         }
 
-        await model.command("wifi.trial", fields: ["patch": patch])
+        let trialID = await model.startWiFiTrial(patch)
         if !model.message.isEmpty,
            !model.message.hasPrefix("Request queued"),
            !model.message.hasPrefix("Request applied") {
@@ -1679,7 +1679,7 @@ struct OnboardingFlowView: View {
             if trialConfirmed || idleConfirmed {
                 wifiPassword = ""
                 selectedSSID = targetSSID
-                await model.tryUpgradeToLocalWiFi()
+                await model.tryUpgradeToLocalWiFi(after: trialID)
                 withAnimation(.easeOut(duration: 0.2)) { showWiFiPasswordSheet = false }
                 showToast("Joined \(targetSSID)")
                 go(to: .source)

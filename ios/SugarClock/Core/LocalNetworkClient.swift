@@ -49,8 +49,8 @@ public enum LocalClockIdentity {
     /// `ESP.getEfuseMac()` holds the MAC little-endian; `%012llX` therefore
     /// prints its bytes in reverse order of the colon-separated station MAC.
     public static func identity(fromMAC mac: String) -> String? {
-        let parts = mac.split(separator: ":")
-        guard parts.count == 6, parts.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) else { return nil }
+        let parts = mac.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6, parts.allSatisfy({ $0.utf8.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
         return parts.reversed().joined().uppercased()
     }
     public static func name(for identity: String) -> String { "SugarClock-" + identity.prefix(6) }
@@ -466,6 +466,40 @@ public enum LocalClockSchema {
         client.requestTimeout = 6
         return (client, greeting)
     }
+    /// Only the exact firmware success message can suggest a route. Use the
+    /// phone's own canonical IPv4 string, never text supplied by the clock.
+    func trialHost(detail: String) -> String? {
+        let prefix = "Connected. IP "
+        guard detail.hasPrefix(prefix) else { return nil }
+        let address = detail.dropFirst(prefix.count)
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ part in
+            guard let value = UInt8(part) else { return false }
+            return String(value) == part
+        }) else { return nil }
+        return hosts().first { $0 == address }
+    }
+
+    /// Give the pinned hello (identity, status, identity) a short head start.
+    /// A silent address must not cost a normal connection timeout before the
+    /// full sweep, which also retries the same address after a dropped packet.
+    func verifyTrialHost(_ host: String, expecting identity: String) async -> LocalClockCandidate? {
+        await withTaskGroup(of: LocalClockCandidate?.self) { group in
+            group.addTask { @MainActor in
+                guard !Task.isCancelled, let (_, hello) = await self.connect(host: host, expecting: identity),
+                      let firmware = hello["firmware"] as? String else { return nil }
+                return LocalClockCandidate(host: host, identity: identity, firmware: firmware,
+                                           deviceName: hello["device_name"] as? String)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(400))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
     /// Background recovery sweeps at most once per interval; a person tapping
     /// Search always gets a fresh one.
     public func shouldSweep(now: Date = Date()) -> Bool {

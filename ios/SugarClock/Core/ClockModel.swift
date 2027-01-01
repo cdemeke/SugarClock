@@ -201,7 +201,10 @@ private struct EstablishedRoute:@unchecked Sendable {
     private var schemaIdentity:SchemaIdentity?
     private var schemaProgressIdentity:SchemaIdentity?
     private var schemaProgress=SchemaProgress()
-    private var client:ClockRequesting?
+    private var wifiTrial:(id:UUID,ssid:String,previousDetail:String?)?
+    private var client:ClockRequesting? {
+        didSet {wifiTrial=nil}
+    }
     private let transport:ClockConnectionTransport
     private let preferences:UserDefaults
     private let retryDelay:UInt64
@@ -677,13 +680,16 @@ private struct EstablishedRoute:@unchecked Sendable {
             let reachable=await localNetwork.connect(host:host,expecting:clock.id) != nil
             guard let self,!Task.isCancelled else {return}
             self.upgradeCheck=nil
-            guard reachable,self.selected?.id==clock.id,self.activeLink == .bluetooth,self.sessionReady,!self.busy,
-                  self.pendingSave==nil,self.settingsUpdateTask==nil,self.updateMonitor==nil else {return}
-            // At most once a minute, so a flapping Wi-Fi cannot bounce the session.
-            self.lastUpgrade=Date()
-            self.sessionReady=false;self.client=nil;self.closeLink()
-            self.startReconnect()
+            if reachable {self.upgradeIfIdle(clock:clock,host:host)}
         }
+    }
+    private func upgradeIfIdle(clock:SavedClock,host:String) {
+        guard selected?.id==clock.id,selected?.host==host,activeLink == .bluetooth,sessionReady,!busy,
+              pendingSave==nil,settingsUpdateTask==nil,updateMonitor==nil else {return}
+        // At most once a minute, so a flapping Wi-Fi cannot bounce the session.
+        lastUpgrade=Date()
+        sessionReady=false;client=nil;closeLink()
+        startReconnect()
     }
     /// Rate-limited subnet search for this clock's identity, covering a first
     /// Wi-Fi connection and DHCP address changes.
@@ -1008,11 +1014,27 @@ private struct EstablishedRoute:@unchecked Sendable {
             return false
         }
     }
+    /// Bind the onboarding poll to an accepted trial on this Bluetooth session.
+    /// Keep only its SSID, never the credential patch.
+    @discardableResult func startWiFiTrial(_ patch:[String:Any]) async -> UUID? {
+        guard canSend else {return nil}
+        await command("wifi.trial",fields:["patch":patch])
+        return wifiTrial?.id
+    }
     func command(_ op:String,fields:[String:Any]=[:]) async {
         operationTitle="Updating clock…"
         await perform {
             guard let client=self.client else {throw ClockError.disconnected}
+            // A queued trial can briefly return its predecessor's success.
+            // An unchanged address is ambiguous, so leave it to discovery.
+            let previousDetail=self.status["trial"] as? String=="connected" ? self.status["trial_detail"] as? String:nil
+            if op=="wifi.trial" {self.wifiTrial=nil}
             let result=try await client.request(op,fields:fields)
+            if op=="wifi.trial",self.client === client,self.activeLink == .bluetooth,
+               let state=result["state"] as? String,state=="queued" || state=="applied",
+               let patch=fields["patch"] as? [String:Any],let ssid=patch["wifi_ssid"] as? String,!ssid.isEmpty {
+                self.wifiTrial=(UUID(),ssid,previousDetail)
+            }
             self.message=result["state"] as? String=="queued" ? "Request queued. The clock is completing the operation." : "Request applied."
             if op.hasPrefix("ota."),let clock=self.selected {
                 let ota=self.status["ota"] as? [String:Any] ?? [:]
@@ -1206,11 +1228,38 @@ private struct EstablishedRoute:@unchecked Sendable {
         guard let response = try? await client.request(op) else {return nil}
         return response["mode"] as? String
     }
-    func tryUpgradeToLocalWiFi() async {
-        guard let localNetwork,let clock=selected,activeLink == .bluetooth else {return}
+    func tryUpgradeToLocalWiFi(after trialID:UUID?) async {
+        guard let localNetwork,let clock=selected,let client,activeLink == .bluetooth,
+              sessionReady,transport.connected,!Task.isCancelled else {return}
+        let trial=wifiTrial
+        // An older polling task must not initiate an upgrade for a newer trial.
+        guard trialID==trial?.id else {return}
+        func current() -> Bool {
+            !Task.isCancelled && self.client === client && transport.connected && sessionReady &&
+                selected?.id==clock.id && activeLink == .bluetooth && wifiTrial?.id==trial?.id
+        }
+        func trialHost() -> String? {
+            guard let trial,settings["wifi_ssid"] as? String==trial.ssid,
+                  status["trial"] as? String=="connected",status["wifi"] as? String=="CONNECTED",
+                  let saved=status["network_saved"] as? NSNumber,CFGetTypeID(saved)==CFBooleanGetTypeID(),saved.boolValue,
+                  let detail=status["trial_detail"] as? String,detail != trial.previousDetail else {return nil}
+            return localNetwork.trialHost(detail:detail)
+        }
+        if let host=trialHost() {
+            let verified=await localNetwork.verifyTrialHost(host,expecting:clock.id)
+            guard current() else {return}
+            if let verified,trialHost()==host {
+                wifiTrial=nil
+                rememberLocalHosts([verified])
+                upgradeIfIdle(clock:clock,host:host)
+                return
+            }
+        }
         let found=await localNetwork.discover()
-        rememberLocalHosts(found)
-        if found.contains(where:{$0.identity==clock.id}) {
+        guard current() else {return}
+        if let match=found.first(where:{$0.identity==clock.id}) {
+            wifiTrial=nil
+            rememberLocalHosts([match])
             lastUpgrade=nil
             preferLocalNetwork()
         }

@@ -766,7 +766,7 @@ struct SetupWizardView:View {
             else if !wifiPasswordSavedOnClock {patch["wifi_password"]=NSNull()}
         }
         let savedSameSSID = ssid == currentSSID
-        await model.command("wifi.trial",fields:["patch":patch])
+        let trialID = await model.startWiFiTrial(patch)
         wifiPassword=""
         if !model.message.isEmpty,
            !model.message.hasPrefix("Request queued"),
@@ -798,7 +798,7 @@ struct SetupWizardView:View {
             let idleConfirmed = trial == "idle" && connected && activeSSID == ssid && (!savedSameSSID || sawTrialInProgress)
             if trialConfirmed || idleConfirmed {
                 wifiStatusText="Connected! Upgrading link to local Wi-Fi…"
-                await model.tryUpgradeToLocalWiFi()
+                await model.tryUpgradeToLocalWiFi(after: trialID)
                 changeExistingWiFi=false
                 step = .glucose
                 return
