@@ -192,8 +192,7 @@ static bool enterprise_apply(const WifiTrialParams& p) {
             ? config_ca_read(ca_pem, sizeof(ca_pem)) : 0;
         if (n == stored && n > 0) {
             // +1: the supplicant expects the terminating NUL to be counted
-            EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1);
-            ca_loaded = true;
+            ca_loaded = (EAP_SET_CA_CERT((const uint8_t*)ca_pem, n + 1) == ESP_OK);
         }
     }
     if (p.validate_ca && !ca_loaded) {
