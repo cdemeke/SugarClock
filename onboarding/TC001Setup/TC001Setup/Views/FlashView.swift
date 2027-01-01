@@ -6,8 +6,6 @@ import SwiftUI
 /// 1. Save settings (write config.json + copy web UI to temp dir)
 /// 2. Prepare device files (mklittlefs)
 /// 3. Install to device (esptool writes all partitions in one command)
-/// 4. Wait for device to start up
-/// 5. Apply settings via HTTP as belt-and-suspenders
 struct FlashView: View {
 
     @EnvironmentObject var state: SetupState
@@ -129,7 +127,7 @@ struct FlashView: View {
     // MARK: - Stage definitions
 
     private var stagesInOrder: [FlashStage] {
-        [.preparingConfig, .buildingFilesystem, .flashing, .waitingForBoot, .pushingConfig]
+        [.preparingConfig, .buildingFilesystem, .flashing]
     }
 
     private func stageRow(_ stage: FlashStage) -> some View {
@@ -181,7 +179,7 @@ struct FlashView: View {
                 return
             }
 
-            let totalStages = 5.0
+            let totalStages = 4.0  // three stages, then done
 
             // Stage 1: Prepare config
             state.flashStage = .preparingConfig
@@ -221,43 +219,13 @@ struct FlashView: View {
             }
             appendLog("\nInstallation complete.\n\n")
 
-            // Stage 4: Wait for device boot
-            state.flashStage = .waitingForBoot
-            state.flashProgress = 4.0 / totalStages
-            appendLog("Waiting for your device to start up...\n")
-
+            // The clock applies config.json from the flashed filesystem on its first boot.
             if preserveSettings {
                 appendLog("Saved settings preserved. Pair with the iPhone companion after the clock starts.\n")
             } else if state.configureWiFiOnDevice {
-                state.deviceIP = ""
                 appendLog("WiFi setup was deferred. The clock will start the SugarClock-Setup network for your phone.\n\n")
             } else {
-                let ip = await waitForDeviceIP(port: port)
-                if let ip = ip {
-                    state.deviceIP = ip
-                    appendLog("Device is online at \(ip)\n\n")
-                } else {
-                    appendLog("Could not detect device address automatically. You can find it in your router settings.\n\n")
-                }
-            }
-
-            // Stage 5: Push config via HTTP (belt-and-suspenders)
-            state.flashStage = .pushingConfig
-            state.flashProgress = 4.5 / totalStages
-            if preserveSettings {
-                appendLog("Saved settings preserved. Pair with the iPhone companion after the clock starts.\n")
-            } else if state.configureWiFiOnDevice {
-                appendLog("Skipping network settings push until on-device WiFi setup is complete.\n\n")
-            } else if !state.deviceIP.isEmpty {
-                appendLog("Applying settings to device...\n")
-                let pushed = await pushConfigToDevice()
-                if pushed {
-                    appendLog("Settings applied.\n\n")
-                } else {
-                    appendLog("Could not apply settings over the network. Your device will use the settings from the install.\n\n")
-                }
-            } else {
-                appendLog("Skipping network settings push. Your device will use the settings from the install.\n\n")
+                appendLog("Your settings were installed with the software. The clock is restarting and will join your WiFi network.\n\n")
             }
 
             // Done
@@ -279,66 +247,6 @@ struct FlashView: View {
         state.isFlashing = false
         FirmwareManager.cleanupTempFiles()
         appendLog("\nError: \(message)\n")
-    }
-
-    // MARK: - Device verification
-
-    /// After installing, polls mDNS for the device IP address.
-    private func waitForDeviceIP(port: String) async -> String? {
-        // Wait for the device to boot
-        try? await Task.sleep(nanoseconds: 8_000_000_000)
-
-        // Try mDNS resolution a few times
-        for attempt in 1...6 {
-            appendLog("Looking for device (attempt \(attempt) of 6)...\n")
-
-            let result = await ProcessRunner.run(
-                command: "timeout",
-                arguments: ["5", "dns-sd", "-G", "v4", "sugarclock.local"]
-            )
-
-            if result.exitCode == 0,
-               let range = result.output.range(of: #"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"#, options: .regularExpression) {
-                let ip = String(result.output[range])
-                if ip != "0.0.0.0" && ip != "255.255.255.255" {
-                    return ip
-                }
-            }
-
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-
-        return nil
-    }
-
-    // MARK: - HTTP config push
-
-    /// POST configuration to the device's HTTP API after boot.
-    private func pushConfigToDevice() async -> Bool {
-        guard !state.deviceIP.isEmpty else { return false }
-
-        let url = "http://\(state.deviceIP)/api/config"
-        let config = state.buildConfigDictionary()
-
-        do {
-            let jsonData = try JSONSerialization.data(withJSONObject: config, options: [])
-            let jsonString = String(data: jsonData, encoding: .utf8) ?? "{}"
-
-            let result = await ProcessRunner.run(
-                command: "curl",
-                arguments: [
-                    "-s", "-X", "POST",
-                    "-H", "Content-Type: application/json",
-                    "-d", jsonString,
-                    "--connect-timeout", "10",
-                    url,
-                ]
-            )
-            return result.exitCode == 0
-        } catch {
-            appendLog("Could not send settings: \(error.localizedDescription)\n")
-            return false
-        }
     }
 }
 

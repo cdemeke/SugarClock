@@ -42,8 +42,6 @@ enum FlashStage: String, CaseIterable, Identifiable {
     case preparingConfig = "Saving your settings"
     case buildingFilesystem = "Preparing device files"
     case flashing = "Installing to device"
-    case waitingForBoot = "Starting up"
-    case pushingConfig = "Applying settings"
     case complete = "Done"
     case failed = "Something went wrong"
 
@@ -56,9 +54,7 @@ enum FlashStage: String, CaseIterable, Identifiable {
         case .preparingConfig: return 1
         case .buildingFilesystem: return 2
         case .flashing: return 3
-        case .waitingForBoot: return 4
-        case .pushingConfig: return 5
-        case .complete: return 6
+        case .complete: return 4
         case .failed: return -1
         }
     }
@@ -141,11 +137,6 @@ final class SetupState: ObservableObject {
     @Published var flashError: String? = nil
     @Published var isFlashing: Bool = false
 
-    // MARK: - Step 6: Done
-
-    @Published var deviceIP: String = ""
-    @Published var isDeviceReachable: Bool = false
-
     // MARK: - Navigation helpers
 
     func goNext() {
@@ -190,8 +181,7 @@ final class SetupState: ObservableObject {
 
     // MARK: - Config generation
 
-    /// Builds the dictionary that gets written to config.json in the LittleFS image
-    /// and later POST-ed to /api/config.
+    /// Builds the dictionary that gets written to config.json in the LittleFS image.
     func buildConfigDictionary() -> [String: Any] {
         var config: [String: Any] = [
             "timezone": timezone,
