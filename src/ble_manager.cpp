@@ -567,12 +567,16 @@ void ble_render() {
   display_clear();display_set_transition_level(255);
   display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();
- } else if(windowOpen() && !secure && !wifi_is_ap_mode()) {
+ } else if(windowOpen() && !secure) {
+  // When the Wi-Fi setup portal is also active, alternate the 6.5s BLE pairing
+  // cycle (PAIR/WAIT + 6-char device suffix) with 6.5s of the underlying
+  // STATE_SETUP_AP banner so both app onboarding and web setup stay visible.
+  if(wifi_is_ap_mode() && (now % 13000) >= 6500) return;
   // Admission is steady, not a blinking overlay on top of the glucose frame.
   // Network memory leases temporarily pause the radio without ending admission.
   // Periodically show the 6-char device suffix so the clock matches its app name.
   display_clear();display_set_transition_level(255);
-  if(enabled && identity[0] && (millis() % 6500) >= 4500) {
+  if(enabled && identity[0] && (now % 6500) >= 4500) {
    drawHex6(identity,display_color(0,220,220));
   } else {
    display_draw_text(enabled ? "PAIR" : "WAIT",3,0,display_color(0,200,200));

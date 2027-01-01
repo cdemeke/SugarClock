@@ -10,9 +10,9 @@
 //              |  \-> RETRY_WAIT -> CONNECTING
 //              \-> SETUP_AP  (portal up, STA keeps retrying underneath)
 //
-// SETUP_AP is entered automatically after WIFI_SETUP_AP_AFTER_MS of continuous
-// failure, and on boot when no credentials are stored at all. It is left only
-// when a connection actually succeeds.
+// SETUP_AP is entered automatically on boot when no credentials are stored, or
+// on demand via the middle-button hold when saved Wi-Fi is disconnected. It
+// closes when a connection succeeds or after the manual idle timeout.
 enum WifiState {
     WIFI_ST_IDLE,
     WIFI_ST_CONNECTING,

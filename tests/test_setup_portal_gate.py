@@ -11,7 +11,7 @@ HARNESS = r'''
 struct { void println(const char*) {} } Serial;
 static bool portal_up = false, connected = false;
 static bool stack_reset_pending = false, clean_sta_attempt_active = false;
-static unsigned long manual_portal_opened_ms = 0, now_ms = 1000;
+static unsigned long portal_shutdown_at_ms = 0, manual_portal_opened_ms = 0, now_ms = 1000;
 static int starts = 0;
 static unsigned long millis() { return now_ms; }
 static void portal_start() { portal_up = true; ++starts; }
@@ -23,10 +23,12 @@ int main() {
     connected = false;
     stack_reset_pending = true;
     clean_sta_attempt_active = true;
+    portal_shutdown_at_ms = 5000;
     assert(wifi_open_setup_portal() && portal_up && starts == 1);
-    assert(!stack_reset_pending && !clean_sta_attempt_active && manual_portal_opened_ms == 1000);
+    assert(!stack_reset_pending && !clean_sta_attempt_active && portal_shutdown_at_ms == 0 && manual_portal_opened_ms == 1000);
     now_ms = 2000;
-    assert(wifi_open_setup_portal() && starts == 1 && manual_portal_opened_ms == 2000); // refreshes idle timer
+    portal_shutdown_at_ms = 9000;
+    assert(wifi_open_setup_portal() && starts == 1 && portal_shutdown_at_ms == 0 && manual_portal_opened_ms == 2000); // refreshes idle timer
     return 0;
 }
 '''

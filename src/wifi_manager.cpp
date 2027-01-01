@@ -363,10 +363,11 @@ bool wifi_sync_sleep(bool ble_active) {
 
 bool wifi_open_setup_portal() {
     if (wifi_is_connected()) return false;
-    // Cancel any in-flight clean stack reset so its 500ms completion cannot
-    // tear down the AP while leaving portal_up set.
+    // Cancel any in-flight clean stack reset or deferred AP teardown so they
+    // cannot tear down a freshly opened portal.
     stack_reset_pending = false;
     clean_sta_attempt_active = false;
+    portal_shutdown_at_ms = 0;
     manual_portal_opened_ms = millis();
     if (portal_up) return true;
     Serial.println("[WIFI] Setup portal opened from the clock");
@@ -691,7 +692,9 @@ void wifi_loop() {
         return;
     }
     if (trial_active) {
-        recovery_reboot_since_ms = millis();
+        unsigned long now = millis();
+        recovery_reboot_since_ms = now;
+        if (portal_up) manual_portal_opened_ms = now;
         trial_loop();
         return;
     }
@@ -775,7 +778,7 @@ void wifi_loop() {
     // attached or trial running, so it does not stay open indefinitely.
     int ap_stations = portal_up ? (int)WiFi.softAPgetStationNum() : 0;
     if (portal_up) {
-        if (ap_stations > 0 || trial_active) {
+        if (ap_stations > 0) {
             manual_portal_opened_ms = now;
         } else if (manual_portal_opened_ms != 0 &&
                    (now - manual_portal_opened_ms) >= WIFI_MANUAL_PORTAL_IDLE_MS) {
