@@ -2,6 +2,7 @@
 #include "weather_client.h"
 #include "config_manager.h"
 #include "wifi_manager.h"
+#include "time_engine.h"
 #include "service_trusted_roots.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -224,6 +225,8 @@ void weather_loop() {
     bool forced=force_requested;
     if(!forced) {
         if(!cfg.weather_enabled || !strlen(cfg.weather_api_key) || !wifi_is_connected()) return;
+        // Wait for valid clock time before checking TLS certificate dates on cold boot.
+        if(!time_is_available()) return;
         const unsigned long interval_ms=(unsigned long)max(5,cfg.weather_poll_min)*60UL*1000UL;
         if(last_poll_ms!=0 && millis()-last_poll_ms<interval_ms) return;
     }
