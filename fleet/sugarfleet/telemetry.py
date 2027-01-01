@@ -1,5 +1,6 @@
 """Latest allowlisted configuration snapshots and bounded daily fleet totals."""
 
+from collections import Counter
 import datetime
 import json
 from flask import current_app
@@ -138,58 +139,58 @@ def overview(connection, now=None):
         ("all", None),
     )
     sorted_features = sorted(BOOLEAN_FEATURES)
-    accum = {
-        key: {
-            "count": 0,
-            "features": {f: {"enabled": 0, "known": 0} for f in sorted_features},
-            "categories": {"data_source": {}, "companion_character": {}},
-            "versions": {},
-            "locations": {},
-        }
-        for key, _ in windows
-    }
+    # Assign each clock to its narrowest window. Broader windows include
+    # everything counted so far, so we only need to add the older clocks.
+    by_age = {key: [] for key, _ in windows}
     for row in active:
         ts = row["last_checkin_at"]
-        if not ts:
-            continue
-        location = location_summary(
-            row["detected_city"], row["detected_region"], row["detected_country_code"]
-        )
-        fw = row["firmware_version"]
-        snapshot = json.loads(row["features_json"] or "{}")
-        ds = str(snapshot.get("data_source", "unknown"))
-        cc = str(snapshot.get("companion_character", "unknown"))
-        for key, cutoff in windows:
-            if cutoff is not None and ts < cutoff:
-                continue
-            bucket = accum[key]
-            bucket["count"] += 1
-            bucket["locations"][location] = bucket["locations"].get(location, 0) + 1
-            bucket["versions"][fw] = bucket["versions"].get(fw, 0) + 1
-            for f in sorted_features:
-                if f in snapshot:
-                    bucket["features"][f]["enabled"] += int(snapshot[f])
-                    bucket["features"][f]["known"] += 1
-            bucket["categories"]["data_source"][ds] = bucket["categories"]["data_source"].get(ds, 0) + 1
-            bucket["categories"]["companion_character"][cc] = bucket["categories"]["companion_character"].get(cc, 0) + 1
+        if ts:
+            for key, cutoff in windows:
+                if cutoff is None or ts >= cutoff:
+                    by_age[key].append(row)
+                    break
+
+    total = 0
+    versions, locations = Counter(), Counter()
+    sources, characters = Counter(), Counter()
+    enabled = dict.fromkeys(sorted_features, 0)
+    known = dict.fromkeys(sorted_features, 0)
     breakdowns = {}
     for key, _ in windows:
-        bucket = accum[key]
-        total = bucket["count"]
-        features = {
-            f: {
-                "enabled": bucket["features"][f]["enabled"],
-                "known": bucket["features"][f]["known"],
-                "unknown": total - bucket["features"][f]["known"],
-            }
-            for f in sorted_features
-        }
+        total += len(by_age[key])
+        snapshots = Counter()
+        for row in by_age[key]:
+            location = location_summary(
+                row["detected_city"], row["detected_region"], row["detected_country_code"]
+            )
+            locations[location] += 1
+            versions[row["firmware_version"]] += 1
+            snapshots[row["features_json"] or "{}"] += 1
+
+        # Identical snapshots contribute the same counts, including missing fields.
+        for raw, count in snapshots.items():
+            snapshot = json.loads(raw)
+            sources[str(snapshot.get("data_source", "unknown"))] += count
+            characters[str(snapshot.get("companion_character", "unknown"))] += count
+            for f in sorted_features:
+                if f in snapshot:
+                    enabled[f] += int(snapshot[f]) * count
+                    known[f] += count
+
+        # Copy mutable totals so older clocks never change a narrower window.
+        source_counts = dict(sources)
         breakdowns[key] = {
-            "feature_counts": features,
-            "category_counts": bucket["categories"],
-            "version_counts": bucket["versions"],
-            "location_counts": bucket["locations"],
-            "source_counts": bucket["categories"]["data_source"],
+            "feature_counts": {
+                f: {"enabled": enabled[f], "known": known[f], "unknown": total - known[f]}
+                for f in sorted_features
+            },
+            "category_counts": {
+                "data_source": source_counts,
+                "companion_character": dict(characters),
+            },
+            "version_counts": dict(versions),
+            "location_counts": dict(locations),
+            "source_counts": source_counts,
             "feature_denominator": total,
         }
     distribution = breakdowns["30"]
