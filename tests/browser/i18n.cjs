@@ -56,9 +56,10 @@ async function ready(page, language){await page.waitForFunction(code=>window.I18
 // The device picker lives in the sidebar, which is a closed drawer on phones.
 async function pick(page, value){
  const trigger=page.locator('[data-language-trigger]');
- const settled=()=>page.waitForFunction(()=>new Promise(done=>{const el=document.querySelector('[data-language-trigger]');const a=el.getBoundingClientRect().left;setTimeout(()=>requestAnimationFrame(()=>done(el.getBoundingClientRect().left===a)),100);}));
- const onScreen=async()=>{await settled();return trigger.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth;});};
- if(!(await onScreen())){await page.locator('.mobile-nav-toggle').click();await page.waitForFunction(()=>{const r=document.querySelector('[data-language-trigger]').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;});}
+ const drawer=page.locator('.mobile-nav-toggle');
+ if(await drawer.isVisible() && await trigger.evaluate(el=>el.closest('.sidebar') && !document.body.classList.contains('nav-open'))){
+  await drawer.click();
+ }
  await trigger.click();await page.locator(`[data-language-option="${value}"]`).click();
  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
 }
@@ -290,19 +291,20 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  // Desktop, light: callout beside the sidebar, vertically overlapping the button.
  let {page,context,errors}=await pageFor('en-US');
  await page.route('https://img.youtube.com/**',route=>route.abort());
+ await page.clock.install();
  await page.goto(deviceURL+'/device.html');await ready(page,'en');
  await page.waitForSelector('.help-hint.is-visible');
  assert.equal(await page.locator('.help-toggle').getAttribute('aria-describedby'),'help-hint');
  let g=await geometry(page);
  assert.ok(g.hint.left>=g.sidebar.right&&g.onScreen,JSON.stringify(g));
  assert.ok(g.hint.bottom>=g.button.top&&g.hint.top<=g.button.bottom,JSON.stringify(g));
- await page.waitForTimeout(400);await capture(page,'help-hint-desktop');
+ await capture(page,'help-hint-desktop');
  // "Show me" opens the dialog and retires the hint.
  await page.locator('.help-hint-open').click();
  assert.ok(await page.locator('dialog.help-dialog').evaluate(el=>el.open));
  assert.equal(await page.locator('.help-hint').count(),0);
  await page.keyboard.press('Escape');
- await page.reload();await ready(page,'en');await page.waitForTimeout(1200);
+ await page.reload();await ready(page,'en');await page.clock.fastForward(1200);
  assert.equal(await page.locator('.help-hint').count(),0,'hint stays dismissed');
  assert.equal(await page.locator('.help-toggle').getAttribute('aria-describedby'),null);
  // Arabic: callout mirrors to the other side of the sidebar.
@@ -310,7 +312,7 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  await page.reload();await ready(page,'en');await choose(page,'ar');
  await page.waitForSelector('.help-hint.is-visible');g=await geometry(page);
  assert.ok(g.hint.right<=g.sidebar.left&&g.onScreen,JSON.stringify(g));
- await page.waitForTimeout(400);await capture(page,'help-hint-arabic-desktop');
+ await capture(page,'help-hint-arabic-desktop');
  // "Got it" (and Esc) dismiss without opening anything.
  await page.locator('.help-hint-dismiss').click();
  assert.equal(await page.locator('.help-hint').count(),0);
@@ -323,7 +325,8 @@ test('first-visit help hint points at the footer button and stays dismissed',asy
  await page.goto(deviceURL+'/');await ready(page,'en');
  await page.waitForSelector('.help-hint.is-visible');
  assert.ok(await page.locator('.mobile-nav-toggle').evaluate(el=>el.classList.contains('has-hint')&&getComputedStyle(el,'::after').content!=='none'));
- await page.locator('.mobile-nav-toggle').click();await page.waitForTimeout(400);
+ await page.locator('.mobile-nav-toggle').click();
+ await page.locator('.sidebar').evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
  g=await geometry(page);
  assert.ok(g.onScreen&&g.hint.bottom<=g.button.top+1&&g.pickerClear,JSON.stringify(g));
  await noOverflow(page);await capture(page,'help-hint-mobile');
@@ -336,19 +339,21 @@ test('help hint: opening help early retires it, and short phone drawers keep eve
  // Opening help before the 800 ms hint delay must stop the hint from appearing later.
  let {page,context,errors}=await pageFor('en-US');
  await page.route('https://img.youtube.com/**',route=>route.abort());
+ await page.clock.install();
  await page.goto(deviceURL+'/debug.html');
  await page.evaluate(()=>openHelp(document.querySelector('.help-toggle')));
- await page.waitForTimeout(1200);
+ await page.clock.fastForward(1200);
  assert.equal(await page.locator('.help-hint').count(),0);
  await page.keyboard.press('Escape');
- await page.reload();await ready(page,'en');await page.waitForTimeout(1200);
+ await page.reload();await ready(page,'en');await page.clock.fastForward(1200);
  assert.equal(await page.locator('.help-hint').count(),0,'early open is remembered');
  assert.deepEqual(errors,[]);await context.close();
  // Landscape phone: the drawer scrolls as a whole instead of squashing the nav.
  ({page,context,errors}=await pageFor('en-US'));
  await page.setViewportSize({width:667,height:375});
  await page.goto(deviceURL+'/');await ready(page,'en');await page.waitForSelector('.help-hint.is-visible');
- await page.locator('.mobile-nav-toggle').click();await page.waitForTimeout(400);
+ await page.locator('.mobile-nav-toggle').click();
+ await page.locator('.sidebar').evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
  const nav=await page.locator('.sidebar-nav').evaluate(el=>({client:el.clientHeight,scroll:el.scrollHeight}));
  assert.ok(nav.client>=nav.scroll-1,'navigation keeps its full height: '+JSON.stringify(nav));
  for(const selector of ['.sidebar-link >> nth=0','[data-language-trigger]','.theme-toggle','.help-hint-dismiss','.help-toggle']){
@@ -360,6 +365,11 @@ test('help hint: opening help early retires it, and short phone drawers keep eve
  assert.deepEqual(errors,[]);await context.close();
 });
 test('localized landing pages restore English text when switched during pending or failed catalog load',async()=>{
+ const english=await pageFor('en-US');
+ await english.page.goto(siteURL);await ready(english.page,'en');
+ const heading=await english.page.locator('h1').innerText();
+ assert.ok(heading.trim());
+ await english.context.close();
  for(const mode of ['pending','failed']){
   const {page,context,errors}=await pageFor('en-US');
   let releaseCatalog;
@@ -373,10 +383,11 @@ test('localized landing pages restore English text when switched during pending 
   if(mode==='failed') await page.waitForFunction(()=>document.querySelector('[data-language-status]')?.textContent.length>0);
   assert.equal(await page.locator('html').getAttribute('lang'),'ar');
   assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
+  assert.notEqual(await page.locator('h1').innerText(),heading);
   await choose(page,'en');
   assert.equal(await page.locator('html').getAttribute('lang'),'en');
   assert.equal(await page.locator('html').getAttribute('dir'),'ltr');
-  assert.equal(await page.locator('h1').innerText(),'SMALL CLOCK.\nBIG NUMBERS.');
+  assert.equal(await page.locator('h1').innerText(),heading);
   assert.equal(await page.locator('.site-nav').getAttribute('aria-label'),'Main navigation');
   if(mode==='pending') releaseCatalog();
   assert.deepEqual(errors,[]);await context.close();
