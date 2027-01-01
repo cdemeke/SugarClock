@@ -43,6 +43,7 @@ bool auth_mode_is_enterprise(uint8_t enc) {return enc==5;}
 bool config_has_wifi() {return false;}
 void params_from_config(WifiTrialParams&) {}
 void start_attempt(WifiTrialParams&) {}
+void start_saved_attempt(const WifiTrialParams&) {}
 bool wifi_scan_in_progress() {return scan_running;}
 int wifi_scan_count() {return scan_cache_count;}
 const WifiScanEntry* wifi_scan_get(int i) {return (i>=0 && i<scan_cache_count) ? &scan_cache[i] : nullptr;}

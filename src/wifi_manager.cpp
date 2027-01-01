@@ -255,6 +255,7 @@ static bool start_attempt(const WifiTrialParams& p) {
 
 static void start_saved_attempt(const WifiTrialParams& p) {
     if (!start_attempt(p)) {
+        clean_sta_attempt_active = false;
         state = WIFI_ST_RETRY_WAIT;
         retry_wait_start_ms = millis();
         status_str = portal_up ? "SETUP AP" : "CA ERROR";
@@ -443,8 +444,10 @@ static void trial_begin() {
     Serial.printf("[WIFI] Trial connect to '%s' (%s)\n", trial_params.ssid,
                   trial_params.security == 1 ? "enterprise" : "personal/open");
     if (!start_attempt(trial_params)) {
-        trial_finish_failure(WIFI_TRIAL_FAILED_AUTH, WIFI_REASON_802_1X_AUTH_FAILED,
-                             "The required enterprise CA certificate is missing or could not be loaded.");
+        const char* detail = trial_params.validate_ca
+            ? "The required enterprise CA certificate is missing or could not be loaded."
+            : "Could not start enterprise Wi-Fi authentication.";
+        trial_finish_failure(WIFI_TRIAL_FAILED_AUTH, WIFI_REASON_802_1X_AUTH_FAILED, detail);
     }
 }
 
