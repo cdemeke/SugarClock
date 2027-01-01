@@ -59,33 +59,123 @@ struct ManagedInstallRequest {
 };
 static ManagedInstallRequest managed_request;
 
-class CappedManifestStream : public Stream {
+// Arduino-ESP32 2.0.17's writeToStream can wait indefinitely for payload
+// bytes. Keep its header decisions, but time progress on this GET only.
+class ManifestHttpClient final : public HTTPClient {
 public:
-    CappedManifestStream(char* buffer, size_t capacity)
-        : buffer_(buffer), capacity_(capacity), length_(0), overflow_(false) {}
+    // The caller provides OTA_MANIFEST_MAX_BYTES plus one byte for NUL.
+    // Return a byte count, one over the limit for overflow, or -1 on failure.
+    int readManifest(char* body) {
+        if (_size > OTA_MANIFEST_MAX_BYTES) return OTA_MANIFEST_MAX_BYTES + 1;
+        last_read_ms_ = millis();
+        if (_transferEncoding == HTTPC_TE_CHUNKED)
+            return _size == -1 ? readChunks(body) : -1;
+        if (_transferEncoding != HTTPC_TE_IDENTITY || _size < -1) return -1;
 
-    size_t write(uint8_t value) override { return write(&value, 1); }
-    size_t write(const uint8_t* data, size_t size) override {
-        size_t room = length_ < capacity_ ? capacity_ - length_ : 0;
-        size_t copied = size < room ? size : room;
-        if (copied) memcpy(buffer_ + length_, data, copied);
-        length_ += copied;
-        if (copied != size) overflow_ = true;
-        // Report consumption so HTTPClient can drain and close the response.
-        return size;
+        const int limit = _size == -1 ? OTA_MANIFEST_MAX_BYTES + 1 : _size;
+        int used = 0;
+        while (used < limit) {
+            int n = readSome(body + used, limit - used, _tcpTimeout);
+            if (n <= 0) return n == 0 && _size == -1 ? used : -1;
+            used += n;
+        }
+        return used;
     }
-    int available() override { return 0; }
-    int read() override { return -1; }
-    int peek() override { return -1; }
-    void flush() override {}
-    size_t length() const { return length_; }
-    bool overflowed() const { return overflow_; }
 
 private:
-    char* buffer_;
-    size_t capacity_;
-    size_t length_;
-    bool overflow_;
+    uint32_t last_read_ms_ = 0;
+    uint32_t framing_start_ms_ = 0;
+
+    int readSome(char* out, int capacity, uint32_t timeout_ms) {
+        for (;;) {
+            // connected() probes TLS again and can swallow the close reason.
+            const int pending = _client->available();
+            const int n = pending > 0
+                ? _client->read(reinterpret_cast<uint8_t*>(out), min(pending, capacity)) : 0;
+            const uint32_t now = millis();
+            const uint32_t idle = now - last_read_ms_;
+            if (idle > timeout_ms || n < 0) return -1;
+            if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
+            if (n > 0) {
+                last_read_ms_ = now;
+                return n;
+            }
+            if (idle >= timeout_ms) return -1;
+            delay(1);
+        }
+    }
+
+    // Even "\r\n2000\r\n" fits at one byte per idle interval. Extensions
+    // and trailers alone must not renew this allowance while polling is paused.
+    bool readFramingByte(char* out) {
+        const uint32_t budget = 8U * _tcpTimeout;
+        const uint32_t elapsed = last_read_ms_ - framing_start_ms_;
+        if (elapsed > budget) return false;
+        return readSome(out, 1, min(uint32_t(_tcpTimeout), budget - elapsed)) == 1;
+    }
+
+    // Bound both per-line scratch space and total framing. Even 8,192
+    // one-byte chunks use only five framing bytes per byte of payload.
+    static constexpr int LINE_BYTES = 256;
+    bool readLine(char (&line)[LINE_BYTES], int& budget) {
+        for (int i = 0; i < LINE_BYTES && budget >= 2; ++i) {
+            if (!readFramingByte(line + i)) return false;
+            --budget;
+            if (line[i] == '\r') {
+                line[i] = '\0';
+                --budget;
+                char lf;
+                return readFramingByte(&lf) && lf == '\n';
+            }
+            unsigned char c = line[i];
+            if ((c < ' ' && c != '\t') || c == 127) return false;
+        }
+        return false;
+    }
+
+    int readChunks(char* body) {
+        static const char token_chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                          "0123456789!#$%&'*+-.^_`|~";
+        char line[LINE_BYTES];
+        int budget = 6 * OTA_MANIFEST_MAX_BYTES;
+        framing_start_ms_ = last_read_ms_;
+        int used = 0;
+        for (;;) {
+            if (!readLine(line, budget)) return -1;
+            size_t digits = strspn(line, "0123456789abcdefABCDEF");
+            if (!digits) return -1;
+            const char* suffix = line + digits;
+            suffix += strspn(suffix, " \t");
+            if (*suffix) {
+                if (*suffix != ';') return -1;
+                const char* extension = suffix + 1;
+                extension += strspn(extension, " \t");
+                // Ignore extension values, but a semicolon must introduce a name.
+                if (!strspn(extension, token_chars)) return -1;
+            }
+            // Check syntax before conversion so signs and 0x prefixes fail.
+            unsigned long size = strtoul(line, nullptr, 16);
+            if (size > static_cast<unsigned long>(OTA_MANIFEST_MAX_BYTES - used))
+                return OTA_MANIFEST_MAX_BYTES + 1;
+            if (!size) {
+                // Require the final empty line, even when trailers are present.
+                while (readLine(line, budget)) {
+                    if (!line[0]) return used;
+                    size_t name = strspn(line, token_chars);
+                    if (!name || line[name] != ':') return -1;
+                }
+                return -1;
+            }
+            int end = used + size;
+            while (used < end) {
+                int n = readSome(body + used, end - used, _tcpTimeout);
+                if (n <= 0) return -1;
+                used += n;
+            }
+            framing_start_ms_ = last_read_ms_;
+            if (!readLine(line, budget) || line[0]) return -1;
+        }
+    }
 };
 
 static void copy_text(char* destination, size_t size, const char* source) {
@@ -211,7 +301,7 @@ static bool download_manifest_from_url(const char* manifest_url, OtaManifest& ma
     WiFiClientSecure client;
     client.setCACert(OTA_TRUSTED_ROOTS_PEM);
     client.setHandshakeTimeout(15);
-    HTTPClient http;
+    ManifestHttpClient http;
     String url = manifest_url ? manifest_url : "";
     int code = open_https_with_redirects(http, client, url, error, error_size);
     if (code != HTTP_CODE_OK) {
@@ -234,17 +324,15 @@ static bool download_manifest_from_url(const char* manifest_url, OtaManifest& ma
         http.end();
         return false;
     }
-    CappedManifestStream sink(body, OTA_MANIFEST_MAX_BYTES);
-    int written = http.writeToStream(&sink);
+    int length = http.readManifest(body);
     http.end();
-    if (written < 0 || sink.overflowed() || sink.length() == 0 ||
-        (content_length >= 0 && sink.length() != static_cast<size_t>(content_length))) {
-        copy_text(error, error_size, sink.overflowed() ? "manifest_too_large" : "manifest_read_failed");
+    if (length <= 0 || length > OTA_MANIFEST_MAX_BYTES) {
+        copy_text(error, error_size, length > OTA_MANIFEST_MAX_BYTES ? "manifest_too_large" : "manifest_read_failed");
         free(body);
         return false;
     }
-    body[sink.length()] = '\0';
-    bool parsed = ota_manifest_parse(body, sink.length(), manifest, error, error_size);
+    body[length] = '\0';
+    bool parsed = ota_manifest_parse(body, length, manifest, error, error_size);
     free(body);
     return parsed;
 }
