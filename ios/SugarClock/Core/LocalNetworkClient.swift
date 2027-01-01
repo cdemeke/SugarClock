@@ -49,8 +49,8 @@ public enum LocalClockIdentity {
     /// `ESP.getEfuseMac()` holds the MAC little-endian; `%012llX` therefore
     /// prints its bytes in reverse order of the colon-separated station MAC.
     public static func identity(fromMAC mac: String) -> String? {
-        let parts = mac.split(separator: ":")
-        guard parts.count == 6, parts.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) else { return nil }
+        let parts = mac.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6, parts.allSatisfy({ $0.utf8.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
         return parts.reversed().joined().uppercased()
     }
     public static func name(for identity: String) -> String { "SugarClock-" + identity.prefix(6) }
@@ -318,7 +318,15 @@ public enum LocalClockSchema {
     }
     /// The Bluetooth status shape the diagnostics and firmware screens read.
     private func status() async throws -> [String: Any] {
-        let clock = try await get("/api/status")
+        let (code, clock) = try await send("GET", "/api/status", companionStatus: true)
+        guard code == 200 else { throw ClockError.disconnected }
+        if let snapshot = clock["companion"] {
+            return try companionStatus(snapshot, clock: clock)
+        }
+        // Old firmware ignored the header. Finish the ordinary verified GET
+        // without repeating it, then retain every legacy readback check.
+        _ = try await verifyIdentity()
+        guard let version = clock["firmware_version"] as? String, !version.isEmpty else { throw ClockError.malformed }
         let wifi = (try? await get("/api/wifi/status")) ?? [:]
         // The web API reports durability in /api/config. Read it afresh:
         // cached evidence could outlive a later failed write or Wi-Fi trial.
@@ -326,6 +334,48 @@ public enum LocalClockSchema {
         let config = (try? await get("/api/config")) ?? [:]
         let ota = (try? await get("/api/ota/status")) ?? [:]
         let glucoseResult = (try? await get("/api/test/glucose/result")) ?? [:]
+        // Optional diagnostic failures must not hide an address reassignment.
+        _ = try await verifyIdentity()
+        return statusFields(clock, wifi, config, ota, glucoseResult, networkSaved: !(wifi["ssid"] as? String ?? "").isEmpty)
+    }
+
+    // Only a missing extension selects legacy reads. A partial v1 must never
+    // turn missing evidence into an idle trial, saved configuration or settled OTA.
+    private func companionStatus(_ value: Any, clock: [String: Any]) throws -> [String: Any] {
+        func integer(_ value: Any?) -> Int? {
+            Self.reportedBool(value) == nil ? value as? Int : nil
+        }
+        let trials = ["idle", "associating", "authenticating", "connected", "failed_auth",
+                      "failed_no_ap", "failed_save", "failed_timeout"]
+        let states = ["idle", "checking", "update_available", "deferred", "downloading", "verifying", "pending_reboot", "error"]
+        guard let snapshot = value as? [String: Any], integer(snapshot["v"]) == 1,
+              let version = clock["firmware_version"] as? String, !version.isEmpty,
+              Self.reportedBool(clock["valid"]) != nil, Self.reportedBool(clock["wifi_connected"]) != nil,
+              clock["wifi_ip"] is String, clock["state"] is String, clock["trend"] is String,
+              ["glucose", "delta", "wifi_rssi"].allSatisfy({ integer(clock[$0]).flatMap(Int32.init(exactly:)) != nil }),
+              let failures = integer(clock["failure_count"]), (0...Int(Int32.max)).contains(failures),
+              let age = integer(clock["data_age_sec"]), (-1...Int(UInt32.max)).contains(age),
+              Self.reportedBool(snapshot["configuration_saved"]) != nil,
+              let wifi = snapshot["wifi"] as? [String: Any], let saved = Self.reportedBool(wifi["network_saved"]),
+              let state = wifi["state"] as? String, ["idle", "connecting", "connected", "retry_wait", "setup_ap"].contains(state),
+              let trial = wifi["trial"] as? String, trials.contains(trial), wifi["detail"] is String,
+              let checks = wifi["checks"] as? [String: Any],
+              ["dns", "data"].allSatisfy({ ["ok", "fail", "unknown"].contains(checks[$0] as? String ?? "") }),
+              let ota = snapshot["ota"] as? [String: Any], let otaState = ota["state"] as? String, states.contains(otaState),
+              let progress = integer(ota["progress"]), (0...100).contains(progress),
+              ota["current_version"] as? String == version, ota["available_version"] is String,
+              ota["last_error"] is String, ota["safety_reason"] is String,
+              Self.reportedBool(ota["pending_verification"]) != nil, Self.reportedBool(ota["request_pending"]) != nil,
+              Self.reportedBool(ota["request_failed"]) != nil,
+              let result = snapshot["glucose_result"] as? [String: Any],
+              Self.reportedBool(result["pending"]) != nil, integer(result["http_code"]) != nil
+        else { throw ClockError.malformed }
+        _ = try verifyIdentity(mac: snapshot["mac"] as? String)
+        return statusFields(clock, wifi, snapshot, ota, result, networkSaved: saved)
+    }
+
+    private func statusFields(_ clock: [String: Any], _ wifi: [String: Any], _ config: [String: Any],
+                              _ ota: [String: Any], _ glucoseResult: [String: Any], networkSaved: Bool) -> [String: Any] {
         let pending = Self.reportedBool(ota["request_pending"])
         let failed = Self.reportedBool(ota["request_failed"])
         func probe(_ value: Any?) -> Int { value as? String == "ok" ? 1 : value as? String == "fail" ? 2 : 0 }
@@ -333,7 +383,7 @@ public enum LocalClockSchema {
         var status: [String: Any] = [
             "wifi": clock["wifi_connected"] as? Bool == true ? "CONNECTED" : (wifi["state"] as? String ?? "unknown").uppercased(),
             "trial": wifi["trial"] as? String ?? "idle", "trial_detail": wifi["detail"] as? String ?? "",
-            "network_saved": !(wifi["ssid"] as? String ?? "").isEmpty,
+            "network_saved": networkSaved,
             "configuration_saved": Self.reportedBool(config["configuration_saved"]) == true,
             "internet_dns": probe(checks["dns"]), "provider_reachable": probe(checks["data"]),
             "data_received": clock["valid"] as? Bool ?? false,
@@ -354,9 +404,6 @@ public enum LocalClockSchema {
         if let trend = clock["trend"] as? String { status["trend"] = trend }
         if let displayState = clock["state"] as? String { status["display_state"] = displayState }
         if let ip = clock["wifi_ip"] as? String, !ip.isEmpty { status["wifi_ip"] = ip }
-        // Optional diagnostic reads may fail, but must not hide an address
-        // reassignment and keep another clock's session marked ready.
-        _ = try await verifyIdentity()
         return status
     }
     private func startWiFiTrial(_ patch: [String: Any]) async throws {
@@ -393,7 +440,10 @@ public enum LocalClockSchema {
     /// the saved clock without replaying an uncertain mutation.
     @discardableResult private func verifyIdentity() async throws -> String {
         let debug = try await get("/api/debug")
-        guard let mac = debug["mac"] as? String, let identity = LocalClockIdentity.identity(fromMAC: mac),
+        return try verifyIdentity(mac: debug["mac"] as? String)
+    }
+    private func verifyIdentity(mac: String?) throws -> String {
+        guard let mac, let identity = LocalClockIdentity.identity(fromMAC: mac),
               expectedIdentity == nil || expectedIdentity == identity else {
             lastConfig = nil
             throw ClockError.disconnected
@@ -401,13 +451,18 @@ public enum LocalClockSchema {
         expectedIdentity = identity
         return identity
     }
-    private func send(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+    private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
+                      companionStatus: Bool = false) async throws -> (Int, [String: Any]) {
         // Every mutating route, including direct save(), checks the pinned
         // identity immediately before transmitting settings, secrets or commands.
         if method != "GET" { _ = try await verifyIdentity() }
         guard let url = URL(string: "http://\(host)\(path)") else { throw ClockError.unavailable("This clock address isn’t valid.") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
         request.httpMethod = method
+        if companionStatus {
+            request.setValue("1", forHTTPHeaderField: "X-SugarClock-Status")
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -415,7 +470,7 @@ public enum LocalClockSchema {
         let data: Data, code: Int
         do { (data, code) = try await http.send(request) } catch { throw Self.linkError(error) }
         try Task.checkCancellation()
-        if data.isEmpty { return (code, [:]) }
+        if data.isEmpty && !companionStatus { return (code, [:]) }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             if (200..<300).contains(code) { throw ClockError.malformed }
             return (code, [:])

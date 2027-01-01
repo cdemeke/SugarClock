@@ -45,7 +45,10 @@ class ReviewRegressionTests(unittest.TestCase):
             source=(ROOT/'src/web_server.cpp').read_text()
             config=source[source.index('static void handle_get_config('):source.index('// POST /api/config (JSON body)')]
             ota=source[source.index('static void handle_ota_status('):source.index('static void send_ota_request_result(')]
-            (pathlib.Path(tmp)/'http_evidence.inc').write_text(config+'\n'+ota)
+            projection=source[source.index('static void add_ota_evidence('):source.index('static void handle_public_status(')]
+            dispatch=source[source.index('// GET /api/status'):source.index('static void add_libre_people(')]
+            names=source[source.index('static const char* wifi_state_name(WifiState st) {'):source.index('// GET /api/wifi/scan —')]
+            (pathlib.Path(tmp)/'http_evidence.inc').write_text('\n'.join([names,projection,dispatch,config,ota]))
             self.compile_run(tmp,'test_http_evidence')
 
     def test_web_ui_polling_endpoints_are_registered_with_matching_methods(self):

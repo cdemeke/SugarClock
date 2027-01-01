@@ -50,34 +50,93 @@ static String color_to_hex(uint32_t c) {
     return String(buf);
 }
 
-// GET /api/status
-static void handle_status(AsyncWebServerRequest* request) {
-    JsonDocument doc;
+static const char* wifi_state_name(WifiState st);
+static const char* netcheck_name(NetCheckResult r);
 
-    const GlucoseReading& r = http_get_reading();
+static void add_ota_evidence(JsonObject doc, const OtaStatusSnapshot& snapshot, bool pending) {
+    doc["current_version"] = snapshot.current_version;
+    doc["state"] = ota_state_name(snapshot.state);
+    doc["available_version"] = snapshot.available_version;
+    doc["progress"] = snapshot.progress;
+    doc["last_error"] = snapshot.last_error;
+    doc["safety_reason"] = snapshot.safety_reason;
+    doc["pending_verification"] = snapshot.pending_verification;
+    // Read pending first, as on BLE: failure is final only after pending clears.
+    doc["request_pending"] = pending;
+    doc["request_failed"] = !pending && fleet_request_failed();
+}
+
+static void add_clock_reading(JsonDocument& doc, const GlucoseReading& r) {
     doc["glucose"] = r.valid ? r.glucose : 0;
     doc["trend"] = r.valid ? TREND_NAMES[r.trend] : "Unknown";
     doc["valid"] = r.valid;
     doc["data_age_sec"] = r.valid ? (millis() - r.received_at_ms) / 1000 : -1;
     doc["state"] = engine_state_name(engine_get_state());
-    doc["glucose_display_locked"] = engine_low_glucose_lock_active();
     doc["wifi_connected"] = wifi_is_connected();
     doc["wifi_ip"] = wifi_get_ip();
     doc["wifi_rssi"] = wifi_get_rssi();
-    doc["uptime_sec"] = time_get_uptime_sec();
     doc["failure_count"] = http_get_failure_count();
+    doc["firmware_version"] = SUGARCLOCK_VERSION;
+    doc["delta"] = http_get_delta();
+}
+
+// An explicit projection for status.get. Never include the debug response,
+// configuration, saved SSID or provider body in this representation.
+static void handle_companion_status(AsyncWebServerRequest* request) {
+    JsonDocument doc;
+    const auto reading = http_get_reading();
+    add_clock_reading(doc, reading);
+    JsonObject companion = doc["companion"].to<JsonObject>();
+    companion["v"] = 1;
+    companion["mac"] = WiFi.macAddress();
+    {
+        ConfigGuard guard;
+        JsonObject wifi = companion["wifi"].to<JsonObject>();
+        wifi["state"] = wifi_state_name(wifi_get_state());
+        wifi["trial"] = wifi_trial_status_str();
+        wifi["detail"] = String(wifi_trial_detail());
+        wifi["network_saved"] = config_get().wifi_ssid[0] != 0;
+        JsonObject checks = wifi["checks"].to<JsonObject>();
+        checks["dns"] = netcheck_name(netcheck_dns());
+        checks["data"] = netcheck_name(netcheck_data());
+        companion["configuration_saved"] = config_is_durable();
+    }
+    // Sample admission before the OTA snapshot, as in /api/ota/status.
+    const bool pending = fleet_request_pending();
+    OtaStatusSnapshot snapshot;
+    ota_get_status(snapshot);
+    add_ota_evidence(companion["ota"].to<JsonObject>(), snapshot, pending);
+    JsonObject result = companion["glucose_result"].to<JsonObject>();
+    result["pending"] = http_is_fetching();
+    result["http_code"] = http_get_last_response_code();
+
+    String output;
+    serializeJson(doc, output);
+    if (doc.overflowed() || output.length() != measureJson(doc)) {
+        request->send(503, "application/json", "{}");
+        return;
+    }
+    auto* response = request->beginResponse(200, "application/json", output);
+    response->addHeader("Cache-Control", "no-store");
+    response->addHeader("Vary", "X-SugarClock-Status");
+    request->send(response);
+}
+
+static void handle_public_status(AsyncWebServerRequest* request) {
+    JsonDocument doc;
+
+    const GlucoseReading& r = http_get_reading();
+    add_clock_reading(doc, r);
+    doc["glucose_display_locked"] = engine_low_glucose_lock_active();
+    doc["uptime_sec"] = time_get_uptime_sec();
     doc["brightness"] = display_get_brightness();
     doc["message"] = r.message;
     OtaStatusSnapshot ota;
     ota_get_status(ota);
-    doc["firmware_version"] = SUGARCLOCK_VERSION;
     doc["installation_id"] = fleet_installation_id();
     doc["hardware"] = SUGARCLOCK_HARDWARE_ID;
     doc["running_partition"] = ota.running_partition;
     doc["boot_partition"] = ota.boot_partition;
-
-    // Delta
-    doc["delta"] = http_get_delta();
 
     // Glucose color info
     ConfigGuard guard;
@@ -142,6 +201,15 @@ static void handle_status(AsyncWebServerRequest* request) {
     String output;
     serializeJson(doc, output);
     request->send(200, "application/json", output);
+}
+
+// GET /api/status
+static void handle_status(AsyncWebServerRequest* request) {
+    if (request->header("X-SugarClock-Status") == "1") {
+        handle_companion_status(request);
+        return;
+    }
+    handle_public_status(request);
 }
 
 static void add_libre_people(JsonDocument& doc) {
@@ -465,21 +533,12 @@ static void handle_ota_status(AsyncWebServerRequest* request) {
     OtaStatusSnapshot snapshot;
     ota_get_status(snapshot);
     JsonDocument doc;
-    doc["current_version"] = snapshot.current_version;
-    doc["state"] = ota_state_name(snapshot.state);
-    doc["available_version"] = snapshot.available_version;
-    doc["progress"] = snapshot.progress;
+    add_ota_evidence(doc.to<JsonObject>(), snapshot, pending);
     doc["last_check"] = snapshot.last_check;
-    doc["last_error"] = snapshot.last_error;
-    doc["safety_reason"] = snapshot.safety_reason;
     doc["auto_update_enabled"] = snapshot.auto_update_enabled;
     doc["auto_update_hour"] = snapshot.auto_update_hour;
     doc["running_partition"] = snapshot.running_partition;
     doc["boot_partition"] = snapshot.boot_partition;
-    doc["pending_verification"] = snapshot.pending_verification;
-    // Read pending first, as on BLE: failure is final only after pending clears.
-    doc["request_pending"] = pending;
-    doc["request_failed"] = !pending && fleet_request_failed();
     String output;
     serializeJson(doc, output);
     request->send(200, "application/json", output);
