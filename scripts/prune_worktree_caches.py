@@ -4,15 +4,62 @@ Stop builds before applying. Git cannot tell whether an unlocked checkout has
 a running build. Keep personal files outside ignored build output directories.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 
+try:
+    from scripts import patch_nimble
+except ImportError:
+    import patch_nimble
+
 
 CACHES = (".pio/build", ".pio/libdeps", "ios/.build", "android/app/build",
           "android/.gradle", "tests/browser/node_modules")
+
+NIMBLE_PATCHED_FILES = {
+    patch_nimble.SOURCE: patch_nimble.PATCHED_SHA256,
+    patch_nimble.SERVER_SOURCE: patch_nimble.SERVER_PATCHED_SHA256,
+    patch_nimble.NPL_SOURCE: patch_nimble.NPL_PATCHED_SHA256,
+}
+
+
+def known_library_patches(directory):
+    """Return expected post-install patches for pinned NimBLE-Arduino 2.5.0."""
+    properties = directory / "library.properties"
+    if properties.is_symlink() or not properties.is_file():
+        return None
+    values = dict(line.split("=", 1) for line in properties.read_text(errors="replace").splitlines()
+                  if "=" in line and not line.lstrip().startswith("#"))
+    if values.get("name") == "NimBLE-Arduino" and values.get("version") == "2.5.0":
+        return directory, NIMBLE_PATCHED_FILES
+    return None
+
+
+def matches_known_patch(entry_path, info, allowed_patches):
+    if allowed_patches is None or not stat.S_ISREG(info.st_mode):
+        return False
+    lib_root, expected_digests = allowed_patches
+    try:
+        relative = entry_path.relative_to(lib_root)
+    except ValueError:
+        return False
+    expected = expected_digests.get(relative)
+    if expected is None:
+        return False
+    fd = os.open(entry_path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(info, os.fstat(fd)):
+            return False
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 65536):
+            digest.update(chunk)
+        return digest.hexdigest() == expected
+    finally:
+        os.close(fd)
 
 
 def worktrees(porcelain):
@@ -68,13 +115,14 @@ def scan_cache(root, relative):
     size = 0
     device = root.stat().st_dev
     snapshot = {}
-    pending = [(path, None)]
+    pending = [(path, None, None)]
     while pending:
-        directory, installed = pending.pop()
+        directory, installed, allowed_patches = pending.pop()
         parts = directory.relative_to(path).parts
         # Preserve dependency trees with missing install metadata or later edits.
         if relative == ".pio/libdeps" and len(parts) == 2:
             installed = (directory / ".piopm").stat().st_mtime_ns
+            allowed_patches = known_library_patches(directory)
         if relative == "tests/browser/node_modules" and not parts:
             installed = (path / ".package-lock.json").stat().st_mtime_ns
         parent = directory.lstat()
@@ -88,10 +136,11 @@ def scan_cache(root, relative):
                     return None
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
-                    pending.append((Path(entry.path), installed))
+                    pending.append((Path(entry.path), installed, allowed_patches))
                     continue
                 if installed is not None and info.st_mtime_ns > installed:
-                    return None
+                    if not matches_known_patch(Path(entry.path), info, allowed_patches):
+                        return None
                 if stat.S_ISREG(info.st_mode):
                     if not expected_file(relative, parts, entry.name):
                         return None

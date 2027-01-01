@@ -121,6 +121,51 @@ class WorktreeCacheTests(unittest.TestCase):
         self.assertTrue(edited.exists())
         self.assertTrue(loose.exists())
 
+    def test_known_nimble_build_patches_are_cleaned_while_personal_edits_stay_protected(self):
+        from scripts import patch_nimble
+        # Build a realistic .pio/libdeps/esp32dev/NimBLE-Arduino layout with
+        # patched files newer than .piopm (matching a real PlatformIO build).
+        lib = ".pio/libdeps/esp32dev/NimBLE-Arduino"
+        marker = self.write(f"{lib}/.piopm", b"{}")
+        props = self.write(f"{lib}/library.properties", b"name=NimBLE-Arduino\nversion=2.5.0\n")
+        os.utime(marker, (1, 1))
+        os.utime(props, (1, 1))
+
+        patched_paths = []
+        # Populate the three known patched paths with exact expected digests.
+        # Use patch_nimble's pinned digests via mocked sha256 or real synthetic content
+        # matching the patched SHA-256 constants.
+        samples = {
+            patch_nimble.SOURCE: b"patched host source\n",
+            patch_nimble.SERVER_SOURCE: b"patched server source\n",
+            patch_nimble.NPL_SOURCE: b"patched npl source\n",
+        }
+        expected_map = {
+            rel: prune.hashlib.sha256(data).hexdigest()
+            for rel, data in samples.items()
+        }
+        for rel, data in samples.items():
+            p = self.write(f"{lib}/{rel.as_posix()}", data)
+            os.utime(p, (10, 10))
+            patched_paths.append(p)
+
+        with mock.patch.dict(prune.NIMBLE_PATCHED_FILES, expected_map, clear=True):
+            # Tampering with even one byte of a patched file must still protect .pio/libdeps.
+            tampered = patched_paths[0]
+            tampered.write_bytes(samples[patch_nimble.SOURCE] + b"// personal edit\n")
+            os.utime(tampered, (10, 10))
+            report = prune.collect(self.current, self.listing, apply=True)
+            self.assertEqual(report["worktrees"], [])
+            self.assertTrue(tampered.exists())
+
+            # Restoring the exact known patched content allows cleanup to succeed.
+            tampered.write_bytes(samples[patch_nimble.SOURCE])
+            os.utime(tampered, (10, 10))
+            report = prune.collect(self.current, self.listing, apply=True)
+            self.assertEqual(len(report["worktrees"]), 1)
+            self.assertIn(".pio/libdeps", report["worktrees"][0]["caches"])
+            self.assertFalse((self.other / ".pio/libdeps").exists())
+
     def test_files_added_after_scan_are_never_removed(self):
         self.write(".pio/build/main.o")
         _, snapshot = prune.scan_cache(self.other, ".pio/build")
