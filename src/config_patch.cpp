@@ -98,11 +98,33 @@ const Field fields[] = {
     {"countdown_target",offsetof(AppConfig,countdown_target),sizeof(((AppConfig*)0)->countdown_target),Kind::ULong,0,2147483647,false},
     {"device_name",offsetof(AppConfig,device_name),sizeof(((AppConfig*)0)->device_name),Kind::Text,0,2147483647,false},
 };
-// Scheme, credentials, host and port: everything a bearer token is presented to.
+// Reject malformed authorities before HTTPClient::beginInternal(), which scans
+// up to '/' only and splits Basic Auth on '@'. Allowing '?' or '#' inside the
+// authority would let same_server_origin() match one host while HTTPClient
+// connects to another.
+bool valid_server_url(const char* url) {
+ const char* host=nullptr;
+ if(!strncmp(url,"https://",8)) host=url+8;
+ else if(!strncmp(url,"http://",7)) host=url+7;
+ else return false;
+ size_t auth_len=strcspn(host,"/");
+ if(!auth_len) return false;
+ for(size_t i=0;i<auth_len;++i) {
+  unsigned char ch=static_cast<unsigned char>(host[i]);
+  if(ch<=0x20 || ch>=0x7f || ch=='?' || ch=='#' || ch=='\\') return false;
+ }
+ return true;
+}
+// Scheme, credentials, host and normalized port: everything a bearer token is
+// presented to, matching HTTPClient::beginInternal()'s '/' authority boundary.
 size_t server_origin_length(const char* url) {
  const char* host=strstr(url,"://");
  if(!host) return strlen(url);
- host+=3; return size_t(host-url)+strcspn(host,"/?#");
+ host+=3;
+ size_t len=size_t(host-url)+strcspn(host,"/");
+ if(!strncmp(url,"https://",8) && len>=4 && !strncmp(url+len-4,":443",4)) len-=4;
+ else if(!strncmp(url,"http://",7) && len>=3 && !strncmp(url+len-3,":80",3)) len-=3;
+ return len;
 }
 bool same_server_origin(const char* a,const char* b) {
  size_t n=server_origin_length(a);
@@ -151,7 +173,7 @@ const char* config_patch(AppConfig& c,JsonObjectConst patch,bool web,const Libre
    const char* s=v.as<const char*>(); size_t n=strlen(s);
    if(n>=f.size || n!=v.as<JsonString>().size()) return f.name;
    if(web && f.secret && !n) continue;
-   if(!strcmp(f.name,"server_url") && n && strncmp(s,"https://",8) && strncmp(s,"http://",7)) return f.name;
+   if(!strcmp(f.name,"server_url") && n && !valid_server_url(s)) return f.name;
    // A new password re-authenticates the same account; only a new account invalidates its person.
    if(!strcmp(f.name,"libre_email") && strcmp(p,s)) libre_identity_changed=true;
    memcpy(p,s,n+1);
