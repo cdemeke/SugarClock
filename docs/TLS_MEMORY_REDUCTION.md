@@ -14,12 +14,19 @@ diagnostics with the original 16,384-byte outgoing capacity.
 
 The pinned Arduino SDK contains precompiled TLS code. `scripts/build_tls.py`
 therefore rebuilds every member of `libmbedtls_2.a` and replaces all references to
-that archive in the link. It does not modify the shared PlatformIO installation.
-The first build downloads checksum-verified source archives into the ignored
-`.pio/tls-source` cache:
+that archive in the link. It leaves the installed SDK packages unchanged.
+The first build downloads two checksum-verified source archives.
 
 - ESP-IDF `38eeba213aa695aabfd6d89aa9f5078dbe5a94c3` (4.4.7).
 - Its Espressif Mbed TLS submodule `2b8e772fc1cb0732cda3bae7d1e9d6f4cfaf63d9` (2.28.7).
+
+New worktrees share archives and extracted sources under
+`~/.platformio/.cache/sugarclock-tls/<mbedtls-commit>/`. Setting
+`PLATFORMIO_CORE_DIR` replaces the `~/.platformio` prefix. A checkout with both
+archives in `.pio/tls-source/<mbedtls-commit>/` keeps using that local cache.
+The local directory also serves as a fallback when the shared cache is
+unwritable. To override both locations, set `SUGARCLOCK_TLS_CACHE_DIR` to a
+writable parent directory. The build appends the Mbed TLS commit automatically.
 
 The build checks installed TLS headers, ESP configuration header, SDK identity
 and original archive membership against those sources. Missing, changed or
@@ -53,8 +60,18 @@ for the host, then use a local TLS 1.2 server with certificate verification. The
 check a 20,000-byte outgoing payload split across multiple writes, a 32,768-byte
 incoming payload, and rejection of a wrong server hostname. A separate test
 rejects a corrupted source archive. CI repeats these tests after the firmware
-build populates the source cache. Host tests do not qualify ESP hardware
+build populates the source cache. Each run verifies the archive before reusing
+a host client from `~/.cache/sugarclock-tls-host/`. The cache key includes the
+pinned source, client source, host architecture, compiler version and flags.
+Host tests do not qualify ESP hardware
 acceleration, the embedded allocator or every provider/OTA endpoint.
+
+Run `python3 scripts/prune_worktree_caches.py` to preview ignored build outputs
+and dependency caches in other unlocked worktrees. Use `--json` for byte counts
+or `--include-current` to include this checkout. Stop builds and review the
+listed directories before using `--apply`. Git cannot identify running builds
+or distinguish personal edits inside ignored dependencies from package content.
+Neither the shared TLS caches nor the local TLS source directory is a target.
 
 Before installation, check the application slot size, capture a private recovery
 backup, establish the active application slot and preserve NVS, bonds, bootloader,
