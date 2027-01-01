@@ -527,11 +527,12 @@ int main() {
 
     assert(fleet_retry_delay_ms(0) == 0);
     assert(fleet_retry_delay_ms(1) == 60UL * 1000UL);
-    assert(fleet_retry_delay_ms(2) == 5UL * 60UL * 1000UL);
-    assert(fleet_retry_delay_ms(3) == 10UL * 60UL * 1000UL);
-    assert(fleet_retry_delay_ms(99) == 10UL * 60UL * 1000UL);
-    assert(!fleet_circuit_is_open(2));
-    assert(fleet_circuit_is_open(3));
+    assert(fleet_retry_delay_ms(2) == 2UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_ms(3) == 3UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_ms(4) == 5UL * 60UL * 1000UL);
+    assert(fleet_retry_delay_ms(99) == 5UL * 60UL * 1000UL);
+    assert(!fleet_circuit_is_open(3));
+    assert(fleet_circuit_is_open(4));
     assert(fleet_handshake_timeout_seconds("/device/v1/check-in", 5000) == 8);
     assert(fleet_handshake_timeout_seconds("/device/v1/check-in", 10000) == 10);
     assert(fleet_handshake_timeout_seconds("/device/v1/register", 5000) == 5);

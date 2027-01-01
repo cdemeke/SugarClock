@@ -410,6 +410,23 @@ static void handle_debug(AsyncWebServerRequest* request) {
     unsigned long age = http_time_since_last_reading();
     doc["data_age_ms"] = (age == ULONG_MAX) ? -1 : (long)age;
 
+    FleetDiagnostics fd = fleet_diagnostics();
+    JsonObject fleet = doc["fleet"].to<JsonObject>();
+    fleet["attempts"] = fd.attempts;
+    fleet["successes"] = fd.successes;
+    fleet["failures"] = fd.failures;
+    fleet["consecutive_failures"] = fd.consecutive_failures;
+    fleet["last_http_code"] = fd.last_http_code;
+    fleet["last_duration_ms"] = fd.last_duration_ms;
+    fleet["last_stage"] = fd.last_stage;
+    fleet["last_failure_http_code"] = fd.last_failure_http_code;
+    fleet["last_failure_tls_error"] = fd.last_failure_tls_error;
+    fleet["last_failure_stage"] = fd.last_failure_stage;
+    fleet["last_failure_age_sec"] = fd.last_failure_age_sec;
+    fleet["last_success_age_sec"] = fd.last_success_age_sec;
+    fleet["max_gap_sec"] = fd.max_gap_sec;
+    fleet["next_attempt_in_sec"] = fd.next_attempt_in_sec;
+
     const GlucoseReading& r = http_get_reading();
     if (r.valid) {
         doc["raw_glucose"] = r.glucose;

@@ -46,6 +46,9 @@
 #ifndef SUGARCLOCK_FLEET_ALLOW_INSECURE
 #define SUGARCLOCK_FLEET_ALLOW_INSECURE 0
 #endif
+#if SUGARCLOCK_FLEET_ALLOW_INSECURE
+#include <lwip/sockets.h>
+#endif
 
 static const char* FLEET_NAMESPACE = "sugarfleet";
 static const uint32_t INITIAL_DELAY_MS = 30000;
@@ -59,7 +62,7 @@ static std::atomic<bool> local_request_pending{false};
 // Outcome of the last explicit request's visit; published before pending clears.
 static std::atomic<bool> local_request_failed{false};
 static bool restart_requested = false;
-static uint32_t next_attempt_ms = 0;
+static std::atomic<uint32_t> next_attempt_ms{0};
 static unsigned failure_count = 0;
 
 static char pending_ota_command[37];
@@ -74,6 +77,56 @@ static char pending_outcome_reason[32];
 static FleetManualIntent manual_intent;
 static portMUX_TYPE manual_intent_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool pending_manual_install = false;
+static portMUX_TYPE fleet_diag_mux = portMUX_INITIALIZER_UNLOCKED;
+struct FleetDiagState {
+    uint32_t attempts = 0;
+    uint32_t successes = 0;
+    uint32_t failures = 0;
+    uint32_t consecutive_failures = 0;
+    int last_http_code = 0;
+    uint32_t last_duration_ms = 0;
+    char last_stage[16] = "none";
+    int last_failure_http_code = 0;
+    int last_failure_tls_error = 0;
+    char last_failure_stage[16] = "none";
+    uint32_t last_failure_ms = 0;
+    uint32_t last_success_ms = 0;
+    uint32_t max_gap_sec = 0;
+};
+static FleetDiagState fleet_diag;
+
+static void record_fleet_visit(bool ok, int http_code, int tls_error,
+                               const char* stage, uint32_t duration_ms,
+                               unsigned consecutive) {
+    uint32_t now_ms = millis();
+    uint32_t stamp = now_ms ? now_ms : 1U;
+    portENTER_CRITICAL(&fleet_diag_mux);
+    ++fleet_diag.attempts;
+    fleet_diag.consecutive_failures = consecutive;
+    fleet_diag.last_http_code = http_code;
+    fleet_diag.last_duration_ms = duration_ms;
+    snprintf(fleet_diag.last_stage, sizeof(fleet_diag.last_stage), "%s", stage ? stage : "none");
+    if (ok) {
+        ++fleet_diag.successes;
+        if (fleet_diag.last_success_ms != 0) {
+            uint32_t gap = uint32_t(now_ms - fleet_diag.last_success_ms) / 1000UL;
+            if (gap > fleet_diag.max_gap_sec) fleet_diag.max_gap_sec = gap;
+        }
+        fleet_diag.last_success_ms = stamp;
+    } else {
+        ++fleet_diag.failures;
+        fleet_diag.last_failure_http_code = http_code;
+        fleet_diag.last_failure_tls_error = tls_error;
+        snprintf(fleet_diag.last_failure_stage, sizeof(fleet_diag.last_failure_stage),
+                 "%s", stage ? stage : "error");
+        fleet_diag.last_failure_ms = stamp;
+    }
+    portEXIT_CRITICAL(&fleet_diag_mux);
+}
+
+static void record_fleet_task_alloc_failure() {
+    record_fleet_visit(false, -1000, 0, "task_alloc", 0, failure_count);
+}
 
 static uint8_t maintenance_days = 0x7f;
 static uint16_t maintenance_start = 180;
@@ -181,30 +234,142 @@ static bool begin_request(HTTPClient& http, WiFiClientSecure& secure, WiFiClient
     return false;
 }
 
-// Bound both decoded JSON and chunked/error responses on the ESP32 heap.
-class FleetResponseStream : public Stream {
+// Arduino-ESP32 2.0.17's writeToStream polls forever on an open, silent
+// socket. Use its parsed framing, but time actual reads, including chunk
+// metadata. Keep the transport on this worker and never replay a POST.
+class FleetHttpClient final : public HTTPClient {
 public:
-    explicit FleetResponseStream(String& output) : output_(output) {}
-    size_t write(uint8_t value) override { return write(&value, 1); }
-    size_t write(const uint8_t* bytes, size_t size) override {
-        if (output_.length() + size > 8192) return 0;
-        return output_.concat(reinterpret_cast<const char*>(bytes), size) ? size : 0;
+    bool readBody(String& output) {
+        last_read_ms_ = millis();
+        if (_size < -1 || _size > MAX_BODY) return false;
+        if (_transferEncoding == HTTPC_TE_IDENTITY) return readBlock(output, _size);
+        if (_transferEncoding != HTTPC_TE_CHUNKED || _size != -1) return false;
+
+        framing_start_ms_ = last_read_ms_;
+        for (;;) {
+            int size = 0;
+            int c = nextByte();
+            if (!isxdigit(c)) return false;
+            do {
+                size = size * 16 + (isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+                if (size > MAX_BODY - int(output.length())) return false;
+                c = nextByte();
+            } while (isxdigit(c));
+            while (c == ' ' || c == '\t') c = nextByte();
+            if (c == ';') {
+                do { c = nextByte(); } while (c == ' ' || c == '\t');
+                if (!tokenByte(c)) return false;
+                c = skipToCR();  // ignore extension values
+            }
+            if (c != '\r' || nextByte() != '\n') return false;
+            if (!size) {
+                // Only header fields may precede the final empty line. Never
+                // mistake a second chunk or a damaged trailer for completion.
+                while ((c = nextByte()) != '\r') {
+                    if (!tokenByte(c)) return false;
+                    do { c = nextByte(); } while (tokenByte(c));
+                    if (c != ':' || skipToCR() != '\r' || nextByte() != '\n') return false;
+                }
+                return nextByte() == '\n';
+            }
+            if (!readBlock(output, size)) return false;
+            framing_start_ms_ = last_read_ms_;
+            if (nextByte() != '\r' || nextByte() != '\n') return false;
+        }
     }
-    int available() override { return 0; }
-    int read() override { return -1; }
-    int peek() override { return -1; }
-    void flush() override {}
+
 private:
-    String& output_;
+    static constexpr int MAX_BODY = 8192;
+    // Allow five framing bytes per one-byte chunk plus room for extensions
+    // and trailers. Even an endless line of zeroes must eventually fail.
+    int framing_left_ = 6 * MAX_BODY;
+    uint32_t last_read_ms_ = 0;
+    uint32_t framing_start_ms_ = 0;
+
+    // Positive byte count, zero for orderly EOF, negative for timeout/error.
+    int readSome(uint8_t* data, int capacity, uint32_t timeout_ms) {
+        for (;;) {
+            int pending = _client->available();
+            if (uint32_t(millis() - last_read_ms_) > timeout_ms) return -1;
+            // In this SDK connected() probes TLS again and loses the error.
+            // Only close_notify can finish an unframed HTTPS response.
+            if (pending < 0) return pending == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? 0 : -1;
+            if (pending > 0) {
+                int count = _client->read(data, pending < capacity ? pending : capacity);
+                if (count < 0) return -1;
+                if (count > 0) {
+                    uint32_t now = millis();
+                    if (uint32_t(now - last_read_ms_) > timeout_ms) return -1;
+                    last_read_ms_ = now;
+                    return count;
+                }
+            }
+#if SUGARCLOCK_FLEET_ALLOW_INSECURE
+            else if (!_secure) {
+                // WiFiClient::connected() can't distinguish a FIN from idle.
+                int n = recv(_client->fd(), data, 1, MSG_PEEK | MSG_DONTWAIT);
+                if (!n) return 0;
+                if (n < 0 && errno != EWOULDBLOCK) return -1;
+            }
+#endif
+            if (uint32_t(millis() - last_read_ms_) >= timeout_ms) return -1;
+            delay(1);
+        }
+    }
+
+    int nextByte() {
+        if (!framing_left_) return -1;
+        --framing_left_;
+        // Even "\r\n2000\r\n" fits at one byte per idle interval. Don't let
+        // extension or trailer bytes alone renew the network lease forever.
+        uint32_t budget = 8U * _tcpTimeout;
+        uint32_t elapsed = last_read_ms_ - framing_start_ms_;
+        if (elapsed > budget) return -1;
+        uint32_t left = budget - elapsed;
+        uint8_t byte;
+        return readSome(&byte, 1, left < _tcpTimeout ? left : _tcpTimeout) == 1 ? byte : -1;
+    }
+
+    static bool tokenByte(int c) {
+        return c > 0 && (isalnum(c) || strchr("!#$%&'*+-.^_`|~", c));
+    }
+
+    int skipToCR() {
+        int c;
+        do {
+            c = nextByte();
+        } while (c == '\t' || (c >= ' ' && c != 127));
+        return c;
+    }
+
+    bool readBlock(String& output, int remaining) {
+        // ESP32 String::concat copies the terminator as well as the data.
+        uint8_t buffer[257];
+        while (remaining != 0) {
+            int count = readSome(buffer, remaining > 0 && remaining < 256 ? remaining : 256, _tcpTimeout);
+            if (count <= 0) return count == 0 && remaining == -1;
+            buffer[count] = 0;
+            if (output.length() + count > MAX_BODY ||
+                !output.concat(reinterpret_cast<const char*>(buffer), count)) return false;
+            if (remaining > 0) remaining -= count;
+        }
+        return true;
+    }
 };
 
 static int post_json_to_base(const char* base_url, const char* path,
                              const String& payload, String& response,
-                             uint32_t timeout_ms = 5000) {
+                             uint32_t timeout_ms = 5000,
+                             bool* body_failed = nullptr,
+                             int* tls_error = nullptr,
+                             int* status_before_body = nullptr) {
+    if (body_failed) *body_failed = false;
+    if (tls_error) *tls_error = 0;
+    if (status_before_body) *status_before_body = 0;
     String url = String(base_url) + path;
     WiFiClientSecure secure;
     WiFiClient plain;
-    HTTPClient http;
+    FleetHttpClient http;
     unsigned handshake_sec = fleet_handshake_timeout_seconds(path, timeout_ms);
     if (!begin_request(http, secure, plain, url, timeout_ms, handshake_sec)) return -1;
     http.setConnectTimeout(timeout_ms);
@@ -214,17 +379,33 @@ static int post_json_to_base(const char* base_url, const char* path,
     http.addHeader("Authorization", String("Bearer ") + credential);
     int code = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(payload.c_str())),
                          payload.length());
-    if (code > 0) {
-        FleetResponseStream bounded(response);
-        if (http.getSize() > 8192 || http.writeToStream(&bounded) < 0) code = -1;
+    if (status_before_body) *status_before_body = code;
+    if (code <= 0 && tls_error && url.startsWith("https://")) {
+        char err_buf[2];
+        int err = secure.lastError(err_buf, sizeof(err_buf));
+        *tls_error = err < 0 ? err : 0;
+    }
+    if (code > 0 && code != 204 && code != 304 && !http.readBody(response)) {
+        if (body_failed) *body_failed = true;
+        if (tls_error && url.startsWith("https://")) {
+            char err_buf[2];
+            int err = secure.lastError(err_buf, sizeof(err_buf));
+            *tls_error = err < 0 ? err : 0;
+        }
+        response.clear();
+        code = -1;
     }
     http.end();
     return code;
 }
 
 static int post_json(const char* path, const String& payload, String& response,
-                     uint32_t timeout_ms = 5000) {
-    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response, timeout_ms);
+                     uint32_t timeout_ms = 5000,
+                     bool* body_failed = nullptr,
+                     int* tls_error = nullptr,
+                     int* status_before_body = nullptr) {
+    return post_json_to_base(SUGARCLOCK_FLEET_BASE_URL, path, payload, response,
+                             timeout_ms, body_failed, tls_error, status_before_body);
 }
 
 static bool post_result(const char* command_id, const char* status,
@@ -338,7 +519,8 @@ static bool report_pending_ota() {
     return true;
 }
 
-static bool register_device(uint32_t& next_seconds) {
+static bool register_device(uint32_t& next_seconds, int& diag_http_code,
+                            int& diag_tls_error, const char*& diag_stage) {
     JsonDocument doc;
     doc["installation_id"] = installation_id;
     doc["hardware"] = SUGARCLOCK_HARDWARE_ID;
@@ -348,11 +530,22 @@ static bool register_device(uint32_t& next_seconds) {
     String payload;
     serializeJson(doc, payload);
     String response;
-    int code = post_json("/device/v1/register", payload, response);
-    if (code != 200 && code != 201) return false;
+    bool body_failed = false;
+    int tls_err = 0;
+    int raw_code = 0;
+    int code = post_json("/device/v1/register", payload, response, 5000, &body_failed, &tls_err, &raw_code);
+    diag_http_code = body_failed ? raw_code : code;
+    diag_tls_error = tls_err;
+    if (code != 200 && code != 201) {
+        diag_stage = body_failed ? "register_body" : "register_http";
+        return false;
+    }
 
     JsonDocument result;
-    if (deserializeJson(result, response) || !result["status"].is<const char*>()) return false;
+    if (deserializeJson(result, response) || !result["status"].is<const char*>()) {
+        diag_stage = "register_json";
+        return false;
+    }
     next_seconds = result["next_checkin_seconds"] | 300;
     registered = true;
     {
@@ -504,7 +697,14 @@ static bool handle_command(JsonObjectConst command) {
         int duration = payload["duration_seconds"] | 60;
         if (!*message || strlen(message) >= 64 || duration < 5 || duration > 120)
             return post_result(id, "failed", "invalid_payload");
-        notify_push(message, duration, false);
+        // Fleet can redeliver the oldest command when its result POST was
+        // lost. During this boot, acknowledge the same notification again
+        // without putting it back on the display. Only the Fleet worker writes.
+        static char last_notification_id[37] = {};
+        if (strcmp(last_notification_id, id) != 0) {
+            notify_push(message, duration, false);
+            memcpy(last_notification_id, id, sizeof(last_notification_id));
+        }
         return post_result(id, "succeeded");
     }
     if (strcmp(type, "set_channel") == 0) {
@@ -629,7 +829,8 @@ bool fleet_update_authorization_current() {
                                      pending_manual_install || minute_in_window());
 }
 
-static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
+static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer,
+                     int& diag_http_code, int& diag_tls_error, const char*& diag_stage) {
     OtaStatusSnapshot ota = {};
     ota_get_status(ota);
     JsonDocument doc;
@@ -680,8 +881,14 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
     String payload;
     serializeJson(doc, payload);
     String response;
-    int code = post_json("/device/v1/check-in", payload, response);
+    bool body_failed = false;
+    int tls_err = 0;
+    int raw_code = 0;
+    int code = post_json("/device/v1/check-in", payload, response, 5000, &body_failed, &tls_err, &raw_code);
+    diag_http_code = body_failed ? raw_code : code;
+    diag_tls_error = tls_err;
     if (code == 401 || code == 404) {
+        diag_stage = "checkin_auth";
         registered = false;
         DisplayFlashGuard display_guard;
         Preferences prefs;
@@ -691,9 +898,16 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
         }
         return false;
     }
-    if (code != 200) return false;
+    if (code != 200) {
+        diag_stage = body_failed ? "checkin_body" : "checkin_http";
+        return false;
+    }
     JsonDocument result;
-    if (deserializeJson(result, response) || !result["commands"].is<JsonArrayConst>()) return false;
+    if (deserializeJson(result, response) || !result["commands"].is<JsonArrayConst>()) {
+        diag_stage = "checkin_json";
+        return false;
+    }
+    diag_stage = "ok";
     next_seconds = result["next_checkin_seconds"] | 300;
     // Bound a fleet visit even if a server sends a large command batch. Remaining
     // commands stay retryable on the service, preserving time for core requests.
@@ -707,19 +921,24 @@ static bool check_in(uint32_t& next_seconds, bool manual, bool allow_offer) {
 }
 
 static void fleet_worker(void*) {
+    uint32_t visit_start_ms = millis();
     // Consume even if reporting/network fails: a failed visit does not leave a
     // standing permission to install during an unrelated automatic visit.
     portENTER_CRITICAL(&manual_intent_mux);
     bool manual = manual_intent.consume(millis());
     portEXIT_CRITICAL(&manual_intent_mux);
     uint32_t next_seconds = 300;
+    int diag_http_code = 0;
+    int diag_tls_error = 0;
+    const char* diag_stage = "pending_ota";
     bool had_pending_outcome = pending_ota_command[0] != '\0';
     bool ok = report_pending_ota();
-    if (ok && !registered) ok = register_device(next_seconds);
+    if (ok && !registered) ok = register_device(next_seconds, diag_http_code, diag_tls_error, diag_stage);
     // Reporting a transient outcome promptly must not immediately launch the
     // same attempt again in a tight loop. Automatic retries wait one heartbeat;
     // only a new explicit manual request may retry in this reporting visit.
-    if (ok && registered) ok = check_in(next_seconds, manual, !had_pending_outcome || manual);
+    if (ok && registered) ok = check_in(next_seconds, manual, !had_pending_outcome || manual,
+                                        diag_http_code, diag_tls_error, diag_stage);
     if (ok) {
         failure_count = 0;
         next_seconds = scnet::management_interval(next_seconds);
@@ -737,6 +956,8 @@ static void fleet_worker(void*) {
                           static_cast<unsigned long>(delay_ms / 1000UL));
         }
     }
+    record_fleet_visit(ok, diag_http_code, diag_tls_error, diag_stage,
+                       uint32_t(millis() - visit_start_ms), failure_count);
     Serial.printf("[NET SCHEDULE] Management end result=%s next_in=%us\n",
                   ok ? "ok":"retry",unsigned((next_attempt_ms-millis())/1000));
     // Any OTA work this visit queued is already reflected in OTA status. A
@@ -794,12 +1015,46 @@ void fleet_loop() {
         weather_set_paused(false);
         ++failure_count;
         next_attempt_ms = millis() + fleet_retry_delay_ms(failure_count);
+        record_fleet_task_alloc_failure();
         Serial.println("[FLEET] Task creation failed");
     }
 }
 
 const char* fleet_installation_id() { return installation_id; }
 bool fleet_is_registered() { return registered; }
+
+FleetDiagnostics fleet_diagnostics() {
+    FleetDiagnostics out;
+    portENTER_CRITICAL(&fleet_diag_mux);
+    out.attempts = fleet_diag.attempts;
+    out.successes = fleet_diag.successes;
+    out.failures = fleet_diag.failures;
+    out.consecutive_failures = fleet_diag.consecutive_failures;
+    out.last_http_code = fleet_diag.last_http_code;
+    out.last_duration_ms = fleet_diag.last_duration_ms;
+    copy_text(out.last_stage, sizeof(out.last_stage), fleet_diag.last_stage);
+    out.last_failure_http_code = fleet_diag.last_failure_http_code;
+    out.last_failure_tls_error = fleet_diag.last_failure_tls_error;
+    copy_text(out.last_failure_stage, sizeof(out.last_failure_stage), fleet_diag.last_failure_stage);
+    uint32_t fail_ms = fleet_diag.last_failure_ms;
+    uint32_t ok_ms = fleet_diag.last_success_ms;
+    out.max_gap_sec = fleet_diag.max_gap_sec;
+    portEXIT_CRITICAL(&fleet_diag_mux);
+    uint32_t now_ms = millis();
+    if (fail_ms != 0) {
+        int32_t diff = static_cast<int32_t>(now_ms - fail_ms);
+        out.last_failure_age_sec = diff > 0 ? diff / 1000 : 0;
+    }
+    if (ok_ms != 0) {
+        int32_t diff = static_cast<int32_t>(now_ms - ok_ms);
+        uint32_t age = diff > 0 ? static_cast<uint32_t>(diff) / 1000UL : 0U;
+        out.last_success_age_sec = static_cast<int32_t>(age);
+        if (age > out.max_gap_sec) out.max_gap_sec = age;
+    }
+    int32_t rem = static_cast<int32_t>(next_attempt_ms.load() - now_ms);
+    out.next_attempt_in_sec = rem > 0 ? rem / 1000 : 0;
+    return out;
+}
 
 bool fleet_request_check() {
     if (worker_running || ota_is_busy()) return false;

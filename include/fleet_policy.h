@@ -3,9 +3,9 @@
 
 #include <stdint.h>
 
-// A failed management endpoint gets two bounded retries (1m, 5m), then the
-// circuit opens with a ten-minute retry cap. Core clock traffic is not paused
-// while the circuit is open.
+// A failed management endpoint gets three bounded transient retries
+// (1m, 2m, 3m), then the circuit opens with a five-minute retry cap.
+// Core clock traffic is not paused while the circuit is open.
 uint32_t fleet_retry_delay_ms(unsigned consecutive_failures);
 bool fleet_circuit_is_open(unsigned consecutive_failures);
 unsigned fleet_handshake_timeout_seconds(const char* path, uint32_t timeout_ms);

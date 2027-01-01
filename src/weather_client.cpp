@@ -5,6 +5,7 @@
 #include "service_trusted_roots.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include "provider_http.h"
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <atomic>
@@ -126,10 +127,11 @@ static bool weather_do_fetch(const AppConfig& cfg, WeatherSnapshot& result) {
 
     // The API key travels in the query string; send it only to OpenWeather.
     WiFiClientSecure client;
+    client.setHandshakeTimeout(15);
     client.setCACert(WEATHER_TRUSTED_ROOTS_PEM);
     client.setTimeout(10);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         Serial.println("[WEATHER] Failed to begin connection");
         last_http_code = -1;

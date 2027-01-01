@@ -11,6 +11,7 @@
 #include <time.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include "provider_http.h"
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <atomic>
@@ -114,10 +115,11 @@ static String dexcom_post(const char* url, const String& body, int& httpCode) {
     if(!config_snapshot().glucose_enabled) {httpCode=0;return "";}
     // The Dexcom password and session only go to a verified Dexcom server.
     WiFiClientSecure client;
+    client.setHandshakeTimeout(15);
     client.setCACert(DEXCOM_TRUSTED_ROOTS_PEM);
     client.setTimeout(15);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         httpCode = -1;
         return "";
@@ -166,6 +168,7 @@ static bool dexcom_login() {
     String accountId = authResp;
     accountId.trim();
     accountId.replace("\"", "");
+    if (!accountId.length()) return false;
 
     // Step 2: LoginPublisherAccountById (get session ID using account ID)
     JsonDocument loginDoc;
@@ -224,10 +227,11 @@ static bool dexcom_fetch_glucose() {
              base, DEXCOM_GLUCOSE_PATH, dexcom_session_id);
 
     WiFiClientSecure client;
+    client.setHandshakeTimeout(15);
     client.setCACert(DEXCOM_TRUSTED_ROOTS_PEM);
     client.setTimeout(10);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         Serial.println("[DEXCOM] Fetch: failed to begin");
         failure_count++;
@@ -363,8 +367,9 @@ static void generic_fetch() {
     // WiFiClient for explicit http:// LAN endpoints (passing WiFiClientSecure
     // to http.begin() forces TLS even on http:// URLs in arduino-esp32).
     WiFiClientSecure secure_client;
+    secure_client.setHandshakeTimeout(15);
     WiFiClient plain_client;
-    HTTPClient http;
+    ProviderHTTPClient http;
     Serial.println("[HTTP] Polling configured endpoint");
 
     bool begun = false;

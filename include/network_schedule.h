@@ -55,15 +55,17 @@ struct DexcomSchedule {
  }
 };
 
-// Prefer the tail of an existing radio pause. An unavailable glucose source
-// must not starve management; it gets its own turn after a bounded extra minute.
+// Prefer the tail of an existing radio pause for ordinary check-ins. An
+// unavailable glucose source must not starve management; it gets its own turn
+// after a bounded extra minute. Retries never start early, and once their
+// backoff expires they run promptly rather than adding extra grouping delay.
 // A fresh explicit check or install request runs at its target: the phone
 // monitors it for a bounded time and install permission expires.
 inline bool management_ready(uint32_t now,uint32_t target,bool pausedWindow,bool retry,
                              bool glucoseExpected=false,bool explicitRequest=false) {
  if(explicitRequest) return due(now,target);
+ if(retry) return due(now,target);
  if(!pausedWindow && glucoseExpected && !due(now,target+300000)) return false;
- if(retry) return (pausedWindow && due(now,target)) || due(now,target+60000);
  return (pausedWindow && int32_t(target-now)<=60000) || due(now,target+60000);
 }
 inline uint32_t management_interval(uint32_t requested) {

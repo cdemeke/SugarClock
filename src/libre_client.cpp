@@ -5,6 +5,7 @@
 #include "time_engine.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include "provider_http.h"
 #include <ArduinoJson.h>
 #include <Arduino.h>
 #include <time.h>
@@ -76,10 +77,11 @@ static int llu_request(const char* path, const char* body, String& response, boo
     // Credentials and readings only go to a server whose certificate chains to
     // a pinned root and matches the hostname; never setInsecure() here.
     WiFiClientSecure client;
+    client.setHandshakeTimeout(15);
     client.setCACert(LIBRE_TRUSTED_ROOTS_PEM);
     client.setTimeout(15);
 
-    HTTPClient http;
+    ProviderHTTPClient http;
     if (!http.begin(client, url)) {
         last_http_code = -1;
         return -1;

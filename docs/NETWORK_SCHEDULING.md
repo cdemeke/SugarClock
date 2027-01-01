@@ -42,11 +42,12 @@ If a Dexcom poll is expected within five minutes, management waits for its pause
 up to five minutes beyond the management target. Otherwise, it may start
 separately 60 seconds after its target. Unavailable glucose data or demo mode
 cannot starve it. Pairing and transfer protections still apply when acquiring
-the lease. After consecutive Fleet failures, the clock waits one minute, then
-five minutes, then ten minutes for the third and subsequent failures. These
-delays also apply when a task cannot start. Automatic retries can wait for
-the same bounded grouping window and never start early. A successful check-in
-resets the failure count. The ten-minute cap applies to the retry delay alone.
+the lease. After consecutive Fleet failures, the clock waits one minute, two
+minutes, three minutes, and then five minutes for the fourth and subsequent
+failures. These delays also apply when a task cannot start. Automatic retries
+never start early and run promptly once their backoff expires rather than
+waiting an additional minute for grouping. A successful check-in resets the
+failure count. The five-minute cap applies to the retry delay alone.
 HTTPS `/device/v1/check-in` requests allow an eight-second TLS handshake
 timeout so slow handshakes complete without triggering unnecessary backoff;
 other Fleet requests retain their five-second baseline timeout.

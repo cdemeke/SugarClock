@@ -4,12 +4,13 @@
 uint32_t fleet_retry_delay_ms(unsigned consecutive_failures) {
     if (consecutive_failures == 0) return 0;
     if (consecutive_failures == 1) return 60UL * 1000UL;
-    if (consecutive_failures == 2) return 5UL * 60UL * 1000UL;
-    return 10UL * 60UL * 1000UL;
+    if (consecutive_failures == 2) return 2UL * 60UL * 1000UL;
+    if (consecutive_failures == 3) return 3UL * 60UL * 1000UL;
+    return 5UL * 60UL * 1000UL;
 }
 
 bool fleet_circuit_is_open(unsigned consecutive_failures) {
-    return consecutive_failures >= 3;
+    return consecutive_failures >= 4;
 }
 
 unsigned fleet_handshake_timeout_seconds(const char* path, uint32_t timeout_ms) {

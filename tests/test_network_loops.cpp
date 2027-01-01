@@ -43,6 +43,8 @@ void ble_release_network() {lease=false;}
 bool ble_network_batch_window() {return pausedWindow && !lease;}
 void fetch_worker(void*) {}
 void fleet_worker(void*) {}
+unsigned taskAllocFailures=0;
+void record_fleet_task_alloc_failure() {++taskAllocFailures;}
 FleetManualIntent manual_intent;
 int manual_intent_mux=0;
 void portENTER_CRITICAL(int*) {}
@@ -97,14 +99,16 @@ int main() {
  otaBusy=false;failTask=true;fleet_loop();
  assert(!worker_running && !lease && !http_paused && !weatherPaused);
  pausedWindow=true;unsigned before=acquisitions;fleet_loop();assert(acquisitions==before);
- // Even with a radio pause available, failed tasks wait 1, 5, then 10 minutes.
+ // Even with a radio pause available, failed tasks wait 1, 2, 3, then 5 minutes.
  assert(next_attempt_ms==now+60000UL);
- for (uint32_t delay : {300000U,600000U,600000U}) {
+ assert(taskAllocFailures==1);
+ for (uint32_t delay : {120000U,180000U,300000U,300000U}) {
   now=next_attempt_ms-1;fleet_loop();assert(acquisitions==before);
   ++now;fleet_loop();++before;
   assert(acquisitions==before && !worker_running && !lease);
   assert(next_attempt_ms==now+delay);
  }
+ assert(taskAllocFailures==5);
  failTask=false;now=next_attempt_ms;fleet_loop();assert(fleetTasks==3);
  // A manual install runs at once, without a pause to join or a retry delay, so
  // the worker still sees the intent before its 60 s permission expires.
