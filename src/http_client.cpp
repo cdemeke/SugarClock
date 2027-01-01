@@ -114,6 +114,7 @@ static String dexcom_post(const char* url, const String& body, int& httpCode) {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(15);
+    client.setHandshakeTimeout(15);
 
     HTTPClient http;
     if (!http.begin(client, url)) {
@@ -224,6 +225,7 @@ static bool dexcom_fetch_glucose() {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(10);
+    client.setHandshakeTimeout(15);
 
     HTTPClient http;
     if (!http.begin(client, url)) {
@@ -360,6 +362,7 @@ static void generic_fetch() {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(10);
+    client.setHandshakeTimeout(15);
 
     HTTPClient http;
     Serial.println("[HTTP] Polling configured endpoint");
