@@ -19,6 +19,68 @@ pause/resume it, and expand the sample stable rollout from 10% to 100%. Changes
 vanish when the process exits. It binds only to loopback, rejects real device API
 requests, and cannot import real releases. It is not a production login mode.
 
+## Fleet reports and release controls
+
+Open `/admin/overview` on the Fleet origin (existing `/static/reports/index.html`
+bookmarks also continue to work, and the previous overview remains available at
+`/admin/overview/classic`). The page loads the
+overview, devices, reliability, maintenance-window and rollouts APIs with the current administrator
+session. Sign in and retry if the session has expired. Refresh reads a new
+snapshot. The static files contain no fleet records or credentials.
+
+The activity chart uses daily UTC totals and a current inventory point.
+Registration age groups show current seven-day activity. Recent activity
+combines first registrations with the latest recorded outcome per
+target from the most recent 100 rollouts. It is not an audit log.
+
+**Firmware reliability** (`#overview?section=reliability`) uses authenticated
+check-ins collected since migration 0010. The read-scoped endpoint
+`/admin/api/reliability` accepts `minutes=10|15|30` (default 30) and
+`mode=summary|upgrades`. Summary includes unblocked, non-retired clocks seen in
+seven days. Coverage counts complete intervals with a report divided by all
+eligible intervals, looking back up to 24 hours on the current version.
+A clock with no reports still contributes missed intervals. Typical check-in
+time is the median of per-clock medians. Long gaps include current silences
+from the inventory's last contact. Uptime resets suggest possible restarts
+and cannot establish crash causes. Firmware changes start a new series.
+
+The upgrade view compares one full day on each side of the latest observed
+forward version change per clock. The transition check-in is excluded. A clock
+with no further reports scores zero after the upgrade. No pre-migration history
+is inferred. Hourly maintenance prunes check-ins older than 30 days.
+
+The **Releases** navigation link opens `/admin/releases`, which serves the
+visual Release Management Dashboard (5-step pipeline across Build, AI Dev,
+AI Stable, Canary, and Full Rollout, plus scorecard approval and manual
+deployment controls).
+
+### Maintenance window
+
+Under **Overview → Maintenance window** (also linked directly from
+`/admin/releases`), use **Edit window** to change the daily default across
+all releases. Times are local to each clock. An end time before the start
+crosses midnight. Equal times are rejected because the firmware interprets
+them as all day. The editor shows how many clocks qualify and checks the
+schedule revision when saving. Reads and writes use an admin session. Writes
+require a CSRF token.
+
+Until a default is saved, Fleet sends no automatic schedule commands. Once
+configured, Fleet checks the latest report at each authenticated check-in,
+including first check-ins from new clocks. Only verified, rollout-capable
+clocks advertising `fleet_managed_window_v1` with automatic installs enabled
+and a daily 03:00–04:00 or previously managed schedule qualify. A custom
+schedule identical to the factory setting cannot be distinguished in telemetry.
+Fleet keeps the clock's timezone and weekdays, and leaves custom hours,
+opt-outs and unknown settings alone.
+
+Changes use the existing audited `set_maintenance_window` command. A clock
+counts as confirmed only after it reports the new hours. Refresh to see the
+latest counts. Check the device's diagnostic actions if a command fails.
+The schedule persists on the clock and does not change firmware assignments
+or rollout percentages.
+
+Run `node --test tests/test_fleet_reports.cjs` to check reporting semantics.
+
 ## Production setup
 
 Copy `fleet/.env.example` to `fleet/.env`, set independent random secrets, configure

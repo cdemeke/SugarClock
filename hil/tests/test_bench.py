@@ -44,7 +44,7 @@ class LocalTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for target in ("hil.flash.BACKUPS", "hil.checks.LOCAL"):
+        for target in ("hil.flash.BACKUPS", "hil.flash.LOCAL", "hil.checks.LOCAL"):
             swap = patch(target, self.root)
             swap.start()
             self.addCleanup(swap.stop)
@@ -70,7 +70,12 @@ class IdentityTest(LocalTest):
             ("usb_session", None),
             ("ip", "127.0.0.1"),
             ("installation_id", "bad"),
-            *[(k, v) for k, v in vars(A).items() if k not in ("dev_test_confirmed", "local_only")],
+            ("role", "invalid-role"),
+            *[
+                (k, v)
+                for k, v in vars(A).items()
+                if k not in ("dev_test_confirmed", "local_only") and v is not None
+            ],
         ]:
             path.write_text(json.dumps([vars(A), dict(vars(B), **{field: value})]))
             with self.subTest(field=field), self.assertRaises(BenchError):

@@ -10,6 +10,7 @@ from . import LOCAL, BenchError, flash
 from .evidence import append, atomic, directory, load, report, samples, stamp
 from .monitor import new_run, preflight
 from .observations import Timeline
+from .registry import is_ai_dev
 from .restoration import Transaction, eligible
 from .synthetic import Origin
 
@@ -29,18 +30,22 @@ def synthetic_digits(frame, value):
 
 
 def authorized(device, confirm, action):
-    if (
-        device.name != "clock-a"
-        or not device.local_only
-        or confirm != device.installation_id
-    ):
+    if device.role == "ai-stable":
+        raise BenchError("Refusing to run synthetic scenarios on AI Stable.")
+    if confirm != device.installation_id:
+        raise BenchError(
+            "Requires explicit approval and the AI Dev installation ID"
+        )
+    # Recovery uses the exact same AI Dev eligibility predicate as stress tests
+    # so no enrolled AI Dev clock can ever be stranded with an active journal.
+    if action == "recover":
+        if is_ai_dev(device):
+            return
+        raise BenchError("Recovery requires an enrolled AI Dev clock")
+    if device.name != "clock-a" or not device.local_only:
         raise BenchError(
             "Requires explicit approval and the local-only clock-a installation ID"
         )
-    # Recovery still owns the device lock and needs an approved, bound
-    # journal. An abandoned monitor pointer must not strand that transaction.
-    if action == "recover":
-        return
     pointer = LOCAL / "monitor.json"
     if pointer.exists():
         folder = directory(load(pointer)["run"])
@@ -53,7 +58,7 @@ def authorized(device, confirm, action):
         baseline.get("state") != "complete"
         or baseline.get("identity") != flash.binding(device)
         or baseline.get("scenario") != "baseline"
-        or baseline.get("firmware") != "0.3.10"
+        or not baseline.get("firmware")
         or baseline.get("count", 0) * baseline.get("interval_s", 0) < 86400 - 600
         or baseline["deadline"] - datetime.fromisoformat(baseline["start"]).timestamp()
         < 86400
@@ -258,16 +263,18 @@ def scenario(device, args):
         if (
             not isinstance(meta, dict)
             or pending.get("identity") != flash.binding(device)
-            or pending.get("firmware") != "0.3.10"
+            or not pending.get("firmware")
             or meta.get("run") != pending["run"]
             or meta.get("identity") != flash.binding(device)
-            or meta.get("firmware") != "0.3.10"
+            or meta.get("firmware") != pending["firmware"]
             or meta.get("state") not in ("running", "failed")
-            or meta.get("scenario") != "provider-outage"
+            or meta.get("scenario") not in ("provider-outage", "ai-dev-stress")
             or not isinstance(meta.get("assertions"), dict)
         ):
             raise BenchError("Invalid scenario binding")
-        observer, _ = preflight(device, restoring=True)
+        observer, _ = preflight(
+            device, restoring=True, expected_firmware=pending["firmware"]
+        )
         Transaction(observer, journal).restore()
         meta.update(state="interrupted", restoration="verified", end=stamp(time.time()))
         meta["assertions"]["configuration_restored"] = True

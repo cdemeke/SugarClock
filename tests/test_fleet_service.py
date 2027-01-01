@@ -285,8 +285,61 @@ class FleetServiceTests(unittest.TestCase):
                     "0006_fleet_rollouts.sql",
                     "0007_preserve_existing_registrations.sql",
                     "0008_admin_api_tokens.sql",
+                    "0009_maintenance_window.sql",
+                    "0009_smart_rollout_guardrails.sql",
+                    "0010_firmware_checkins.sql",
+                    "0010_release_dashboard.sql",
                 ],
             )
+
+    def test_checkin_history_is_authenticated_minimal_and_bounded(self):
+        from fleet.sugarfleet.telemetry import prune_history
+
+        self.register()
+        now = int(time.time())
+        with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=now):
+            self.assertEqual(self.checkin().status_code, 200)
+            self.assertEqual(self.checkin().status_code, 200)
+        with mock.patch("fleet.sugarfleet.device.now_epoch", return_value=now + 300):
+            self.assertEqual(self.checkin().status_code, 200)
+        with self.app.app_context():
+            db = get_db()
+            rows = db.execute(
+                "SELECT * FROM firmware_checkins ORDER BY observed_at"
+            ).fetchall()
+            self.assertEqual([r["observed_at"] for r in rows], [now, now + 300])
+            body = fixture("check-in-request.json")
+            self.assertEqual(
+                dict(rows[0]),
+                {
+                    "device_id": 1,
+                    "observed_at": now,
+                    "version": body["firmware_version"],
+                    "uptime_seconds": body["uptime_seconds"],
+                },
+            )
+            prune_history(db, now + 30 * 86400 + 1)
+            self.assertEqual(
+                db.execute("SELECT observed_at FROM firmware_checkins").fetchall()[0][0],
+                now + 300,
+            )
+
+
+    def test_reliability_report_requires_admin_and_valid_options(self):
+        url = "/admin/api/reliability"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.register()
+        self.checkin()
+        response = self.client.get(url, headers=self.admin_headers())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json["clocks"][0]["checkins"], 1)
+        self.assertEqual(response.json["clocks"][0]["blocks"], 0)
+        self.assertEqual(response.json["minutes"], 30)
+        self.assertEqual(self.client.get(url + "?minutes=0").status_code, 400)
+        self.assertEqual(self.client.get(url + "?mode=other").status_code, 400)
+        result = self.client.get(url + "?mode=upgrades&minutes=15")
+        self.assertEqual(result.json, dict(blocks=96, pairs=[], pending=0, insufficient=0))
 
     def test_registration_is_idempotent_and_hashes_credential(self):
         first = self.register()
@@ -322,6 +375,8 @@ class FleetServiceTests(unittest.TestCase):
             401,
         )
         self.assertEqual(self.client.get("/admin/api/devices").status_code, 401)
+        with self.app.app_context():
+            self.assertEqual(get_db().execute("SELECT COUNT(*) FROM firmware_checkins").fetchone()[0], 0)
 
     def test_checkin_updates_current_snapshot_without_secret_or_identity_fields(self):
         self.register()
@@ -688,6 +743,46 @@ class FleetServiceTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(conflict.status_code, 409)
+
+    def test_synchronize_accepts_releases_list_over_512kib_and_caps_at_2mib(self):
+        import io
+        from unittest.mock import patch
+        from fleet.sugarfleet import releases as fleet_releases
+        from fleet.sugarfleet.util import ApiError
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, payload: bytes):
+                super().__init__(payload)
+                self.length = len(payload)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        # >512 KiB JSON list (like 30+ GitHub releases) should now succeed.
+        large_payload = json.dumps(
+            [{"tag_name": f"v0.3.{i}", "body": "x" * 20000, "assets": []} for i in range(30)]
+        ).encode("utf-8")
+        self.assertGreater(len(large_payload), 512 * 1024)
+        self.assertLess(len(large_payload), fleet_releases.MAX_RELEASES_LIST_BYTES)
+
+        with patch("urllib.request.urlopen", return_value=FakeResponse(large_payload)):
+            result = fleet_releases.synchronize(
+                None, "cdemeke/SugarClock", "local:test", self.app.config["OTA_PUBLIC_KEYS_DIR"]
+            )
+        self.assertEqual(result, {"imported": 0, "unchanged": 0, "errors": []})
+
+        # Payloads exceeding 2 MiB must still be rejected with 502.
+        oversized = b"[" + b" " * (fleet_releases.MAX_RELEASES_LIST_BYTES + 10) + b"]"
+        with patch("urllib.request.urlopen", return_value=FakeResponse(oversized)):
+            with self.assertRaises(ApiError) as ctx:
+                fleet_releases.synchronize(
+                    None, "cdemeke/SugarClock", "local:test", self.app.config["OTA_PUBLIC_KEYS_DIR"]
+                )
+        self.assertEqual(ctx.exception.code, "github_response_too_large")
+        self.assertEqual(ctx.exception.status, 502)
 
 
 if __name__ == "__main__":

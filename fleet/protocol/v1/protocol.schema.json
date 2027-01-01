@@ -126,7 +126,8 @@
           "maxItems": 8,
           "items": {
             "enum": [
-              "fleet_rollout_v1"
+              "fleet_rollout_v1",
+              "fleet_managed_window_v1"
             ]
           }
         },

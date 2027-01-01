@@ -39,14 +39,14 @@
     {
       "id": "pair",
       "icon": "bluetooth",
-      "title": "Pair or replace a phone",
-      "subtitle": "Use the buttons on top of the clock.",
+      "title": "Connect or replace a phone",
+      "subtitle": "Choose the instructions for your clock. On 0.2.x, holding the middle button snoozes alerts.",
       "steps": [
-        "Hold the middle button for 3 seconds, then let go when PAIR appears",
-        "Enter the 6-digit code shown on the display",
-        "If re-pairing the same phone, forget SugarClock in {phone} Bluetooth Settings first"
+        "Already on Wi-Fi? Connect your {phone} to the same network and add the clock over Wi-Fi. No pairing is needed.",
+        "Newly flashed 0.2.x? Join SugarClock-Setup on your {phone}. Open http://192.168.4.1 in a browser and choose your 2.4 GHz network. Reconnect your {phone} to that network and add the clock over Wi-Fi.",
+        "Using Bluetooth on 0.3.x? If reconnecting the same phone, forget SugarClock in Bluetooth settings first. Only on 0.3.x, hold the middle button for 3 seconds if needed and release when PAIR appears. Enter the clock’s 6-digit code on your {phone}."
       ],
-      "show_hardware_buttons": true
+      "show_hardware_buttons": false
     },
     {
       "id": "offline",
@@ -67,7 +67,7 @@
       "subtitle": "Your glucose and more, at a glance.",
       "steps": [
         "Live blood sugar from Dexcom Share, FreeStyle Libre, or Nightscout",
-        "Audible low & high alarms with one-tap middle-button snooze",
+        "Audible low & high alarms with a snooze option",
         "Time, Weather, Pixel Pets, Pomodoro, Countdown, and Stopwatch"
       ],
       "show_hardware_buttons": false

@@ -5,11 +5,19 @@ uint32_t fleet_retry_delay_ms(unsigned consecutive_failures) {
     if (consecutive_failures == 0) return 0;
     if (consecutive_failures == 1) return 60UL * 1000UL;
     if (consecutive_failures == 2) return 5UL * 60UL * 1000UL;
-    return 60UL * 60UL * 1000UL;
+    return 10UL * 60UL * 1000UL;
 }
 
 bool fleet_circuit_is_open(unsigned consecutive_failures) {
     return consecutive_failures >= 3;
+}
+
+unsigned fleet_handshake_timeout_seconds(const char* path, uint32_t timeout_ms) {
+    unsigned base_seconds = timeout_ms >= 1000 ? timeout_ms / 1000U : 1U;
+    if (path && strcmp(path, "/device/v1/check-in") == 0 && base_seconds < 8U) {
+        return 8U;
+    }
+    return base_seconds;
 }
 
 FleetBootOutcome fleet_boot_outcome(bool target_version_running, bool image_valid,

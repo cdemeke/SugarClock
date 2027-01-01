@@ -146,3 +146,9 @@ a private home outside worktrees, the offline HTTPS server and scorecards.
 The bring-up sequence above includes resetting and state-changing operations.
 Do not run that sequence on a live baseline. No provider switch is scheduled
 when monitoring ends. [Synthetic report](example.html) · download and open locally.
+
+## 5-Step Release Pipeline (`ai-dev` + `ai-stable`)
+
+See [docs/release-pipeline.md](../docs/release-pipeline.md) for the dual-clock
+workflow (`hil stress`, `hil soak`, and `hil scorecard`) using enrolled
+`role: "ai-dev"` (`clock-a`) and `role: "ai-stable"` (`clock-b`) entries.

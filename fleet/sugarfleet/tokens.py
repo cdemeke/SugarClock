@@ -1,5 +1,7 @@
 """Scoped administrator API tokens (hashed in SQLite) and failed-auth throttling."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -16,6 +18,7 @@ HASH_DOMAIN = b"sugarclock-admin-token-v1\0"
 VALID_SCOPES = (
     "read",
     "releases:sync",
+    "releases:report",
     "rollouts:candidate",
     "rollouts:stable",
 )

@@ -166,10 +166,13 @@ test('fleet pages translate controls and preserve nicknames, search, CSRF action
  const {page,context,errors}=await pageFor('es-MX');
  try{
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Fleet demo startup timeout')),15000);demo.stderr.on('data',data=>{if(data.toString().includes('Running on')){clearTimeout(timer);resolve();}});demo.on('exit',code=>{clearTimeout(timer);reject(new Error('Fleet demo exited: '+code));});});
-  for(const route of ['/admin/overview','/admin/devices','/admin/devices/1','/admin/releases']){
+  await page.goto(url+'/admin/overview');
+  await page.waitForFunction(()=>!document.querySelector('main')?.hidden && !document.querySelector('#refresh')?.disabled);
+  await noOverflow(page);
+  for(const route of ['/admin/overview/classic','/admin/devices','/admin/devices/1','/admin/releases']){
    await page.goto(url+route);await ready(page,'es');await noOverflow(page);
    await choose(page,'ar');await noOverflow(page);
-   if(route==='/admin/overview') {await page.locator('#refresh').click();await page.waitForFunction(()=>!document.querySelector('#refresh').disabled);await capture(page,'fleet-arabic-desktop');}
+   if(route==='/admin/overview/classic') {await page.locator('#refresh').click();await page.waitForFunction(()=>!document.querySelector('#refresh').disabled);await capture(page,'fleet-arabic-desktop');}
    if(route==='/admin/devices') {await page.locator('#device-search').fill('My desk');assert.equal(await page.locator('tbody tr:visible').count(),1);assert.match(await page.locator('tbody tr:visible').innerText(),/My desk/);}
    if(route==='/admin/devices/1'){
     assert.equal(await page.locator('#friendly-name').inputValue(),'My desk');
@@ -183,7 +186,7 @@ test('fleet pages translate controls and preserve nicknames, search, CSRF action
    if(route==='/admin/releases') {await page.locator('#deployment-kind').selectOption('stable');assert.equal(await page.locator('#deployment-kind').inputValue(),'stable');assert.ok(await page.locator('#stable-options').isVisible());}
    await choose(page,'es');
   }
-  await page.setViewportSize({width:390,height:844});await page.goto(url+'/admin/overview');await ready(page,'es');await choose(page,'ur');await noOverflow(page);await capture(page,'fleet-urdu-mobile');
+  await page.setViewportSize({width:390,height:844});await page.goto(url+'/admin/overview/classic');await ready(page,'es');await choose(page,'ur');await noOverflow(page);await capture(page,'fleet-urdu-mobile');
   assert.deepEqual(errors,[]);
  }finally{demo.kill();await context.close();}
 });

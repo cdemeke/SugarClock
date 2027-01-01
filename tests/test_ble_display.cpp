@@ -1,13 +1,14 @@
 #include "display.h"
 #include "FastLED.h"
+#include <atomic>
 #include <cassert>
 #include <initializer_list>
 static unsigned long now=0;
 unsigned long millis() {return now;}
 FakeLEDs FastLED;
-static bool enabled=true,suspended=false,secure=false,admission=true;
+static bool enabled=true,suspended=false,dormant=false,secure=false,admission=true;
 static bool updating=false,buzzing=false,urgent=false;
-static uint32_t passkeyUntil=0,passkey=123456,identifyUntil=0;
+static std::atomic<uint32_t> passkeyUntil{0},passkey{123456},identifyUntil{0};
 static char identity[20]="DC20F8319D48";
 struct Reading {bool valid=true;int glucose=100;} reading;
 struct Config {bool glucose_enabled=true;int thresh_urgent_low=55,thresh_urgent_high=300;} cfg;
@@ -31,6 +32,8 @@ int main() {
  for(auto t:{0UL,600UL,1500UL,3999UL,4000UL}) {now=t;frame('P');}
  assert(display_get_brightness()==40);
  suspended=true;enabled=false;frame('W');enabled=true;suspended=false;
+ // Dormant BLE waking for an on-demand pairing gesture shows WAIT until NimBLE starts.
+ dormant=true;enabled=false;frame('W');dormant=false;enabled=true;
  admission=false;frame('G');admission=true;
  secure=true;frame('G');secure=false;
  updating=true;frame('G');updating=false;
@@ -49,6 +52,7 @@ int main() {
  lit=0;for(auto pixel:FastLED.last)if(pixel.r)++lit;assert(lit>0);
  reading.glucose=40;frame('G');reading.glucose=100;
  now=passkeyUntil;frame('P'); // Expired passkey is never left visible.
+ assert(passkeyUntil.load()==0); // Cleared to prevent 24.85-day millis() wraparound.
  // Periodically shows the 6-char device suffix during open pairing.
  now=5000;
  display_begin_frame();display_clear();display_show();ble_render();display_end_frame();
@@ -66,4 +70,9 @@ int main() {
  assert(FastLED.last[7].r=='H');
  reading.glucose=40;frame('G');reading.glucose=100;
  now=identifyUntil;frame('G');
+ // HTTP /api/identify still flashes HI! when BLE is dormant on a 0-bond clock.
+ enabled=false;suspended=false;dormant=true;admission=false;identifyUntil=now+3000;
+ display_begin_frame();display_clear();display_draw_text("GLUCOSE",3,0,1);display_show();ble_render();display_end_frame();
+ assert(FastLED.last[7].r=='H');
+ dormant=false;
 }

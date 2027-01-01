@@ -484,7 +484,7 @@ class AndroidBluetoothTransport(
     private fun gattStatusError(status: Int): ClockError = when (status) {
         BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
         BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION ->
-            ClockError.Unavailable("Pairing has changed or was rejected. Forget SugarClock in Bluetooth Settings, hold the clock’s middle button for 3 seconds, and pair again.")
+            ClockError.Unavailable("Pairing has changed or was rejected. Forget SugarClock in Bluetooth settings, then follow Setup help for 0.3.x clocks.")
         else -> ClockError.Disconnected
     }
 

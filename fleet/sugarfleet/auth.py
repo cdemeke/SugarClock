@@ -192,7 +192,7 @@ def callback():
     session.clear()
     session["github_login"] = login_name
     session["csrf_token"] = secrets.token_urlsafe(32)
-    return redirect(url_for("admin.device_list_page"))
+    return redirect(url_for("admin.overview_page"))
 
 
 @bp.post("/logout")
