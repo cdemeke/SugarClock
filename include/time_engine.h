@@ -15,8 +15,8 @@ void time_loop();
 // Check if time is available from any source
 bool time_is_available();
 
-// True once network time (SNTP) has been received this boot; RTC time alone
-// doesn't count. Use when correctness depends on the clock, e.g. data age.
+// Requires a valid SNTP reply this boot and a usable system clock now.
+// RTC time alone doesn't count. Use for decisions such as glucose data age.
 bool time_is_network_synced();
 
 // Get current time components

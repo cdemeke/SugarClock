@@ -29,7 +29,8 @@ void libre_reset_session();
 // Cached people from the most recent connections response for this account.
 LibrePatients libre_get_patients();
 
-// HTTP code of the last request (-1 = connection failure)
+// With no attempted request, 0 means waiting for time and 429 means backoff
+// or a busy client. A connection failure reports -1.
 int libre_last_http_code();
 
 // Human-readable status of the last request (error reason on failure)

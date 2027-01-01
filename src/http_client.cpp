@@ -327,6 +327,10 @@ static bool libre_fetch_glucose() {
 
     if (!ok) {
         if (attempted) failure_count++;
+        // A manual test can reach the worker before SNTP. Only a clock wait
+        // (no attempt, code 0) should leave the first scheduled poll due.
+        // The scheduler reads this after fetch_running clears.
+        else if (!ever_received && last_response_code == 0) last_poll_ms = 0;
         return false;
     }
 
@@ -481,7 +485,9 @@ static void publish_result() {
 static void fetch_worker(void* parameter) {
  int source=int(reinterpret_cast<intptr_t>(parameter));
  Serial.printf("[GLUCOSE MEM] start free=%u min=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMinFreeHeap(),heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
- if(source==1) {
+ if(configuration_changed) {
+  Serial.println("[GLUCOSE] Source changed before request started");
+ } else if(source==1) {
   bool ok=dexcom_fetch_glucose();
   uint32_t seconds=dexcom_schedule.complete(millis(),uint32_t(time(nullptr)),
       current_reading.timestamp,ok,dexcom_fallback_seconds);
@@ -537,20 +543,35 @@ void http_loop() {
     const bool complete=fetch_complete.exchange(false);
     // A result started before a source change must never become a fresh reading.
     if(configuration_changed.exchange(false)) {http_init();}
-    else if(complete && config_snapshot().glucose_enabled) {publish_result();++fetch_generation;}
+    else if(complete && config_snapshot().glucose_enabled) {
+        publish_result();
+        // A source change suppresses publication and stays set until the next pass.
+        if(!configuration_changed) ++fetch_generation;
+    }
     if(http_paused) return;
     AppConfig cfg=config_snapshot();
+    // A settings save can finish while the snapshot waits for the config lock.
+    // Let the next pass reset the session before using the new provider.
+    if(configuration_changed) return;
     polling_source=cfg.data_source;
     if(!cfg.glucose_enabled) {force_requested=false;return;}
     bool force=force_requested.exchange(false);
     if(cfg.data_source==2) {if(force)demo_last_update_ms=0;unsigned long before=demo_last_update_ms;demo_generate();if(before!=demo_last_update_ms) {publish_result();++fetch_generation;}return;}
     if(!wifi_is_connected() || !config_has_server()) {if(force) force_requested=true;return;}
     unsigned long interval_ms=max(15,cfg.poll_interval_sec)*1000UL;
+    // Tick zero shares the previous tick's stamp. Wait the extra millisecond
+    // for either stamp so Libre never retries before its 15 s minimum.
+    if(last_poll_ms==UINT32_MAX) ++interval_ms;
     if(!force && (cfg.data_source==1 ? !dexcom_schedule.ready(millis()) :
-       last_poll_ms && millis()-last_poll_ms<interval_ms)) return;
+       last_poll_ms && uint32_t(millis()-last_poll_ms)<interval_ms)) return;
+    // Libre requires network time. An early scheduled worker would consume
+    // a poll interval before it can send a request. Keep manual tests responsive.
+    if(!force && polling_source==3 && !time_is_network_synced()) return;
     if(!ble_acquire_network()) {if(force) force_requested=true;return;}
     dexcom_fallback_seconds=uint32_t(max(15,cfg.poll_interval_sec));
-    last_poll_ms=millis();fetch_running=true;
+    last_poll_ms=millis();
+    if(!last_poll_ms) last_poll_ms=UINT32_MAX; // Zero means no poll yet.
+    fetch_running=true;
     fetch_wifi_generation=wifi_connection_generation();
     if(xTaskCreate(fetch_worker,"glucose_https",14336,reinterpret_cast<void*>(static_cast<intptr_t>(cfg.data_source)),1,nullptr)!=pdPASS) {
         if(cfg.data_source==1) dexcom_schedule.complete(millis(),0,0,false,60);
