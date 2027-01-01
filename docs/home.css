@@ -167,8 +167,15 @@ html:not(:lang(en)) h1 {
   line-height: 1.4;
   color: var(--ink);
 }
+.intro .requirement {
+  margin-top: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
 .intro .btn {
-  margin-top: 24px;
+  margin-top: 18px;
 }
 .cgm-tile {
   background: var(--lilac);
@@ -322,6 +329,7 @@ dialog::backdrop {
 .rails a,
 .steps a,
 .feedback a,
+.source-links a,
 .copy-setup-link {
   min-height: 44px;
   display: inline-flex;
@@ -332,6 +340,11 @@ dialog::backdrop {
 }
 .under {
   margin-top: 20px;
+}
+.source-links {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
 }
 .rails {
   display: grid;
@@ -516,6 +529,8 @@ dialog::backdrop {
   font-size: 15px;
 }
 .copy-status input {
+  display: block;
+  margin-top: 8px;
   width: 100%;
   background: var(--panel);
   padding: 10px;
@@ -535,6 +550,10 @@ dialog::backdrop {
   padding: 10px 20px;
   box-shadow: var(--shadow);
   text-decoration: none;
+}
+/* Where the browser can share, sharing is the main action and copy the backup. */
+#install .share-setup-link:not([hidden]) + .copy-setup-link {
+  background: var(--panel);
 }
 @media (max-width: 1120px) {
   .hero {
@@ -590,7 +609,7 @@ dialog::backdrop {
   .intro .btn {
     font-size: 15px;
     min-height: 48px;
-    margin-top: 19px;
+    margin-top: 15px;
     padding: 11px 14px;
   }
   .intro .lead {

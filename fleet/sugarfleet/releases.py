@@ -164,6 +164,9 @@ def import_manifest(connection, manifest, manifest_url, administrator, public_ke
     return cursor.lastrowid, True
 
 
+MAX_RELEASES_LIST_BYTES = 2 * 1024 * 1024
+
+
 def _read_json(url, token=None, maximum=512 * 1024):
     headers = {
         "Accept": "application/vnd.github+json",
@@ -188,11 +191,61 @@ def _read_json(url, token=None, maximum=512 * 1024):
         ) from error
 
 
+def _clean_summary_text(body):
+    if not isinstance(body, str):
+        return None
+    lines = []
+    for raw in body.splitlines():
+        line = re.sub(r"^[#>*\-•\s]+", "", raw).strip()
+        if not line or line.startswith("```") or line.startswith("http"):
+            continue
+        lines.append(line[:220])
+        if len(lines) >= 4:
+            break
+    return "\n".join(lines)[:900] if lines else None
+
+
+def _update_github_metadata(connection, release_id, gh_release):
+    tag = gh_release.get("tag_name")
+    tag = tag.strip()[:64] if isinstance(tag, str) and tag.strip() else None
+    commit = gh_release.get("target_commitish")
+    commit = (
+        commit.strip()[:40]
+        if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", commit.strip())
+        else None
+    )
+    summary = _clean_summary_text(gh_release.get("body"))
+    if not (tag or commit or summary):
+        return False
+    existing = connection.execute(
+        "SELECT github_tag, commit_sha, summary_text FROM releases WHERE id = ?",
+        (release_id,),
+    ).fetchone()
+    if not existing:
+        return False
+    new_tag = tag if tag is not None else existing["github_tag"]
+    new_commit = commit if commit is not None else existing["commit_sha"]
+    new_summary = summary if summary is not None else existing["summary_text"]
+    if (
+        new_tag == existing["github_tag"]
+        and new_commit == existing["commit_sha"]
+        and new_summary == existing["summary_text"]
+    ):
+        return False
+    connection.execute(
+        "UPDATE releases SET github_tag=?, commit_sha=?, summary_text=? WHERE id=?",
+        (new_tag, new_commit, new_summary, release_id),
+    )
+    return True
+
+
 def synchronize(
     connection, repository, administrator, public_keys_dir, github_token=None
 ):
     releases = _read_json(
-        f"https://api.github.com/repos/{repository}/releases?per_page=50", github_token
+        f"https://api.github.com/repos/{repository}/releases?per_page=50",
+        github_token,
+        maximum=MAX_RELEASES_LIST_BYTES,
     )
     if not isinstance(releases, list):
         raise ApiError(
@@ -208,18 +261,24 @@ def synchronize(
                 continue
             url = asset.get("browser_download_url", "")
             try:
+                # Perform network reads outside any SQLite write transaction,
+                # then commit each manifest + metadata atomically so writers don't stall.
                 manifest = _read_json(url, github_token, maximum=8192)
-                _release_id, created = import_manifest(
+                release_id, created = import_manifest(
                     connection, manifest, url, administrator, public_keys_dir
                 )
+                meta_updated = _update_github_metadata(connection, release_id, release)
+                if created or meta_updated or connection.in_transaction:
+                    connection.commit()
                 imported += int(created)
                 unchanged += int(not created)
             except (ApiError, OSError) as error:
+                if connection.in_transaction:
+                    connection.rollback()
                 errors.append(
                     {
                         "asset": name[:128],
                         "code": getattr(error, "code", "github_unavailable"),
                     }
                 )
-    connection.commit()
     return {"imported": imported, "unchanged": unchanged, "errors": errors}

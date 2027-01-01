@@ -204,6 +204,9 @@
         <p class="lead">
           <span data-i18n="See your blood sugar and trend arrow from across the room.">在房间另一头也能看清血糖值和趋势箭头。</span>
         </p>
+        <p class="requirement">
+          <span data-i18n="First-time setup requires a computer and a USB-C data cable.">首次安装需要电脑和 USB-C 数据线。</span>
+        </p>
         <a class="btn" href="#process" data-track-event="install_cta_clicked" data-track-location="hero">
           <span data-i18n="Get started">开始设置</span>
           <svg class="icon i-arrow" viewBox="0 0 24 24" aria-hidden="true">
@@ -247,6 +250,22 @@
       <div>
         <div class="tag"><span data-i18n="Compatibility">兼容性</span></div>
         <h2><span data-i18n="Supported CGMs &amp; services">支持的 CGM 和服务</span></h2>
+        <ul class="source-links">
+          <li>
+            <a href="../guides.html" data-track-event="guide_link_clicked" data-track-location="compatibility">
+              <span data-i18n="Connection guides">连接指南</span>
+            </a>
+          </li>
+          <li>
+            <a
+              href="../sugarpixel-alternative.html"
+              data-track-event="compare_link_clicked"
+              data-track-location="compatibility"
+            >
+              <span data-i18n="Compare SugarClock and SugarPixel">比较 SugarClock 和 SugarPixel</span>
+            </a>
+          </li>
+        </ul>
       </div>
       <div class="rails">
         <details>
@@ -453,13 +472,13 @@
           <div class="install-intro">
             <h3><span data-i18n="Ready to install?">准备好安装了吗？</span></h3>
             <p>
-              <span data-i18n="Use Chrome or Edge on a computer. On a phone, copy the link for later.">在电脑上使用 Chrome 或 Edge。用手机浏览时，可先复制链接。</span>
+              <span data-i18n="Use Chrome or Edge on a computer with a USB-C data cable.">请在电脑上使用 Chrome 或 Edge，并准备一根 USB-C 数据线。</span>
             </p>
             <p class="install-help" id="desktop-browser-card" hidden>
               <span data-i18n="Open this page in Chrome or Edge to connect over USB.">在 Chrome 或 Edge 中打开此页以通过 USB 连接。</span>
             </p>
             <p class="install-help" id="mobile-install-card" hidden>
-              <span data-i18n="First-time setup requires a computer and a USB-C data cable.">首次安装需要电脑和 USB-C 数据线。</span>
+              <span data-i18n="On a phone or tablet, send this setup link to your computer and open it there.">如果您使用的是手机或平板电脑，请将此安装链接发送到电脑，然后在电脑上打开。</span>
             </p>
             <noscript>Enable JavaScript to use the browser installer.</noscript>
           </div>
@@ -481,7 +500,10 @@
                   </button>
                 </esp-web-install-button>
               </div>
-              <button class="copy-setup-link" hidden type="button" data-track-event="setup_link_copied">
+              <button class="btn share-setup-link" hidden type="button">
+                <span data-i18n="Share setup link">分享安装链接</span>
+              </button>
+              <button class="copy-setup-link" hidden type="button">
                 <span data-i18n="Copy setup link">复制安装链接</span>
               </button>
             </div>

@@ -1,7 +1,7 @@
 """Private administrator UI and JSON API."""
 
 import json
-import uuid
+from pathlib import Path
 
 from flask import (
     Blueprint,
@@ -23,7 +23,8 @@ from .auth import (
     session_only,
 )
 from .db import get_db
-from . import telemetry, rollouts, tokens
+from . import maintenance, release_dashboard, reliability, telemetry, rollouts, tokens
+from .commands import enqueue
 from .geolocation import location_label as format_detected_location
 from .geolocation import location_summary
 from .releases import import_manifest, synchronize
@@ -305,36 +306,35 @@ def queue_command(device_id):
         or device["blocked_at"] is not None
     ):
         raise ApiError("device_not_found", "active device not found", 404)
-    command_id = str(uuid.uuid4())
-    summary = {
-        "command_id": command_id,
-        "type": command_type,
-        "override_window": bool(payload.get("override_window")),
-    }
-    actor = current_admin_actor()
-    audit = connection.execute(
-        "INSERT INTO audit_events (administrator, action, target_device_id, summary_json, created_at, result) "
-        "VALUES (?, 'queue_command', ?, ?, ?, 'queued')",
-        (actor, device_id, json_text(summary), now),
-    )
-    connection.execute(
-        "INSERT INTO commands (id, device_id, type, payload_json, created_at, expires_at, administrator, audit_event_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            command_id,
-            device_id,
-            command_type,
-            json_text(payload),
-            now,
-            expires_at,
-            actor,
-            audit.lastrowid,
-        ),
+    command = enqueue(
+        connection, device_id, command_type, payload, current_admin_actor(), now, expires_at
     )
     connection.commit()
-    return {
-        "command": {"id": command_id, "status": "queued", "expires_at": expires_at}
-    }, 201
+    return {"command": command}, 201
+
+
+@bp.get("/api/maintenance-window")
+@admin_required
+@session_only
+def maintenance_window():
+    return _window_snapshot()
+
+
+def _window_snapshot():
+    return (
+        {**maintenance.overview(get_db()), "csrf": session.get("csrf_token", "")},
+        200,
+        {"Cache-Control": "no-store"},
+    )
+
+
+@bp.post("/api/maintenance-window")
+@admin_required
+@session_only
+@csrf_required
+def update_maintenance_window():
+    maintenance.save(get_db(), json_body(), current_admin_actor())
+    return _window_snapshot()
 
 
 @bp.get("/api/releases")
@@ -412,9 +412,50 @@ def api_sync_releases():
     return result
 
 
+@bp.get("/api/releases/dashboard")
+@admin_required
+@scope_required("read")
+def api_releases_dashboard():
+    return release_dashboard.build_dashboard(get_db())
+
+
+@bp.post("/api/releases/<int:release_id>/reports")
+@admin_required
+@scope_required("releases:report")
+@csrf_required
+def api_submit_release_report(release_id):
+    result = release_dashboard.submit_report(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
+    return result, (200 if result.get("duplicate") else 201)
+
+
+@bp.post("/api/releases/<int:release_id>/approve")
+@admin_required
+@session_only
+@csrf_required
+def api_approve_release(release_id):
+    return release_dashboard.approve_release(
+        get_db(), release_id, json_body(), current_admin_actor()
+    )
+
+
 @bp.get("/overview")
 @admin_required
 def overview_page():
+    html = (
+        Path(current_app.static_folder) / "reports" / "index.html"
+    ).read_text(encoding="utf-8")
+    return (
+        html,
+        200,
+        {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"},
+    )
+
+
+@bp.get("/overview/classic")
+@admin_required
+def classic_overview_page():
     return render_template("overview.html")
 
 
@@ -423,6 +464,22 @@ def overview_page():
 @scope_required("read")
 def api_overview():
     return telemetry.overview(get_db())
+
+
+@bp.get("/api/reliability")
+@admin_required
+@scope_required("read")
+def api_reliability():
+    minutes = request.args.get("minutes", "30")
+    mode = request.args.get("mode", "summary")
+    if minutes not in {"10", "15", "30"} or mode not in {"summary", "upgrades"}:
+        raise ApiError("invalid_report", "Unsupported reliability view or interval")
+    report = reliability.comparisons if mode == "upgrades" else reliability.snapshot
+    db = get_db()
+    with db:
+        db.execute("BEGIN")
+        result = report(db, int(minutes))
+    return result, 200, {"Cache-Control": "no-store"}
 
 
 def _require_create_rollout_permission(value):
@@ -523,6 +580,7 @@ def _require_existing_rollout_permission(connection, rollout_id, *, candidate_on
 @scope_required("read")
 def api_rollouts():
     connection = get_db()
+    rollouts.evaluate_active_rollouts(connection)
     rows = connection.execute(
         "SELECT * FROM rollouts ORDER BY id DESC LIMIT 100"
     ).fetchall()
@@ -534,6 +592,7 @@ def api_rollouts():
 @scope_required("read")
 def api_rollout(rollout_id):
     connection = get_db()
+    rollouts.evaluate_rollout(connection, rollout_id)
     row = connection.execute(
         "SELECT * FROM rollouts WHERE id=?", (rollout_id,)
     ).fetchone()
@@ -674,6 +733,28 @@ def tokens_page():
         tokens_enabled=bool(current_app.config.get("ADMIN_TOKENS_ENABLED")),
         valid_scopes=tokens.VALID_SCOPES,
     )
+
+
+@bp.get("/api/tokens/me")
+@admin_required
+@scope_required("read")
+def api_token_me():
+    if not is_bearer_auth():
+        return {
+            "auth": "session",
+            "actor": current_admin_actor(),
+            "scopes": list(tokens.VALID_SCOPES),
+            "candidate_devices": None,
+        }
+    token = current_admin_token()
+    return {
+        "auth": "bearer",
+        "id": token.id,
+        "label": token.label,
+        "owner": token.owner,
+        "scopes": sorted(token.scopes),
+        "candidate_devices": sorted(token.candidate_devices),
+    }
 
 
 @bp.get("/api/tokens")

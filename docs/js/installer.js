@@ -2,20 +2,20 @@
   "use strict";
   const installSection = document.getElementById("install");
   const copy = document.querySelector(".copy-setup-link");
+  const share = document.querySelector(".share-setup-link");
+  // Keep in step with LOCALIZED_LANDING_LOCALES in scripts/build_i18n.py.
+  const landingLocales = ["de", "es", "fr", "ar", "pt", "ru", "zh"];
   const ua = navigator.userAgent || "";
   const mobile =
     /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-  const route = "serial" in navigator ? "web_serial" : mobile ? "mobile" : "unsupported_desktop";
+  // Phones get the handoff even when their browser exposes Web Serial, as
+  // Chrome for Android does: first-time setup is supported from a computer.
+  const route = mobile ? "mobile" : "serial" in navigator ? "web_serial" : "unsupported_desktop";
   installSection.dataset.installRoute = route;
   document.getElementById("web-flash-card").hidden = route !== "web_serial";
   document.getElementById("mobile-install-card").hidden = route !== "mobile";
   document.getElementById("desktop-browser-card").hidden = route !== "unsupported_desktop";
   copy.hidden = false;
-  copy.dataset.trackLocation = {
-    web_serial: "install_web",
-    mobile: "install_mobile",
-    unsupported_desktop: "install_desktop_browser",
-  }[route];
   // Load ESP Web Tools lazily only when Web Serial is available, keeping the
   // activate button disabled until the custom element is upgraded and ready.
   if (route === "web_serial") {
@@ -122,21 +122,80 @@
     if (installBtn) installBtn.addEventListener("pointerenter", () => loadInstaller(false), { once: true });
   }
 
-  copy.addEventListener("click", async () => {
-    const status = installSection.querySelector(".copy-status");
-    const url = "https://sugarclock.com/#install";
+  const status = installSection.querySelector(".copy-status");
+
+  // Only a link made on a phone is a handoff, so only it carries the marker.
+  const setupLink = () => {
+    const locale = landingLocales.includes(I18n.language) ? I18n.language + "/" : "";
+    const marker = route === "mobile" ? "?from=setup-share" : "";
+    return "https://sugarclock.com/" + locale + marker + "#install";
+  };
+
+  // Reports what actually happened. The link and the device are never included.
+  const report = (method, outcome) => {
+    document.dispatchEvent(new CustomEvent("sugarclock:handoff", { detail: { method, outcome, route } }));
+  };
+
+  // Leave the link on screen, selected, when the browser could not deliver it.
+  const offerLink = (method, url) => {
     try {
-      await navigator.clipboard.writeText(url);
-      I18n.text(status, "Setup link copied.");
-    } catch {
+      const message = document.createElement("span");
+      I18n.text(message, "Automatic copying or sharing failed. Select and copy this link.");
       const input = document.createElement("input");
       input.value = url;
       input.readOnly = true;
+      input.dir = "ltr";
+      input.dataset.i18nAriaLabel = "Copy setup link";
       input.setAttribute("aria-label", I18n.t("Copy setup link"));
       I18n.text(status, "", false);
-      status.replaceChildren(input);
+      status.replaceChildren(message, input);
       input.focus();
       input.select();
+      report(method, "fallback");
+    } catch {
+      report(method, "error");
     }
+  };
+
+  copy.addEventListener("click", async () => {
+    const url = setupLink();
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      offerLink("copy", url);
+      return;
+    }
+    I18n.text(status, "Setup link copied.");
+    report("copy", "success");
   });
+
+  if (route === "mobile" && typeof navigator.share === "function") {
+    let sharing = false;
+    share.hidden = false;
+    share.addEventListener("click", async () => {
+      // A second tap while the share sheet is open is not a second attempt.
+      if (sharing) return;
+      sharing = true;
+      const url = setupLink();
+      I18n.text(status, "", false);
+      try {
+        await navigator.share({
+          title: "SugarClock",
+          text: I18n.t("Use Chrome or Edge on a computer with a USB-C data cable."),
+          url,
+        });
+        I18n.text(status, "Setup link shared. Open it on your computer.");
+        report("share", "success");
+      } catch (error) {
+        if (error && error.name === "AbortError") {
+          I18n.text(status, "Sharing cancelled. You can still copy the link.");
+          report("share", "cancelled");
+        } else {
+          offerLink("share", url);
+        }
+      } finally {
+        sharing = false;
+      }
+    });
+  }
 })();

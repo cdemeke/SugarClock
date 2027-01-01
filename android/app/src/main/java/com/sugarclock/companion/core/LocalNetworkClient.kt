@@ -15,7 +15,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
@@ -43,7 +46,8 @@ interface LocalHTTP {
 class HttpUrlLocalHTTP(private val defaultTimeoutMs: Int = 6_000) : LocalHTTP {
     override suspend fun send(request: LocalHttpRequest): LocalHttpResponse =
         withContext(Dispatchers.IO) {
-            val conn = (URL(request.url).openConnection() as HttpURLConnection)
+            val target = LocalClockIdentity.localUrl(URL(request.url))
+            val conn = target.openConnection(Proxy.NO_PROXY) as HttpURLConnection
             try {
                 conn.requestMethod = request.method
                 conn.connectTimeout = request.timeoutMs.coerceAtLeast(500)
@@ -133,16 +137,73 @@ object LocalClockIdentity {
 
     fun isLocalOnly(id: String): Boolean = id.uppercase(Locale.US).startsWith(LOCAL_ONLY_PREFIX)
 
+    private val authority = Regex("""(\[[a-fA-F0-9:]+]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?""")
+    private val dnsLabel = Regex("""[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?""")
+    private val octet = Regex("""0|[1-9][0-9]{0,2}""")
+
+    // A clock is a separate LAN device. Loopback would target the phone itself.
+    private fun isLanAddress(address: InetAddress): Boolean =
+        address.isLinkLocalAddress || when (address) {
+            is Inet4Address -> address.isSiteLocalAddress
+            is Inet6Address -> (address.address[0].toInt() and 0xfe) == 0xfc
+            else -> false
+        }
+
+    /** Accept a pasted origin or a bare address. Return a URL-ready authority, never a path. */
     fun normalizedHost(text: String): String? {
-        var host = text.trim()
-        for (scheme in listOf("http://", "https://")) {
-            if (host.lowercase(Locale.US).startsWith(scheme)) {
-                host = host.substring(scheme.length)
+        val input = text.trim().removeSuffix("/")
+        if (input.length > 268) return null // scheme, 253-character DNS name, root dot and port
+        val raw = when {
+            input.startsWith("http://", ignoreCase = true) -> input.drop(7)
+            input.startsWith("https://", ignoreCase = true) -> input.drop(8)
+            input.count { it == ':' } > 1 && !input.startsWith('[') -> "[$input]"
+            else -> input
+        }
+        val match = authority.matchEntire(raw) ?: return null
+        val host = match.groupValues[1].lowercase(Locale.US)
+        val port = match.groups[2]?.value?.toInt()
+        if (port != null && port !in 1..65535) return null
+        val name = when {
+            host.startsWith('[') -> {
+                // Keep brackets so a malformed literal cannot fall back to a DNS lookup.
+                if (':' !in host) return null
+                val address = runCatching { InetAddress.getByName(host) }.getOrNull()
+                if (address !is Inet6Address || !isLanAddress(address)) return null
+                host
+            }
+            host.removeSuffix(".").endsWith(".local") -> {
+                val domain = host.removeSuffix(".")
+                if (domain.length > 253 || !domain.split('.').all(dnsLabel::matches)) return null
+                domain
+            }
+            else -> {
+                val parts = host.split('.')
+                if (parts.size != 4 || !parts.all { octet.matches(it) && it.toInt() <= 255 }) return null
+                val address = InetAddress.getByAddress(ByteArray(4) { parts[it].toInt().toByte() })
+                if (!isLanAddress(address)) return null
+                host
             }
         }
-        while (host.endsWith("/")) host = host.dropLast(1)
-        val allowed = host.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '-' || it == ':' }
-        return if (host.isNotEmpty() && host.length <= 253 && allowed) host else null
+        return if (port == null) name else "$name:$port"
+    }
+
+    // Validate saved addresses too. Resolve .local once and connect to the checked
+    // numeric address so a second DNS answer cannot redirect a cleartext request.
+    internal fun localUrl(
+        url: URL,
+        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): URL {
+        val authority = url.authority ?: throw ClockError.Disconnected
+        if (url.protocol != "http" || normalizedHost(authority) != authority) {
+            throw ClockError.Disconnected
+        }
+        if (!url.host.endsWith(".local")) return url
+        val addresses = resolve(url.host)
+        // Prefer IPv4 and never embed an IPv6 interface zone in the HTTP URL.
+        val address = addresses.firstOrNull { it is Inet4Address && isLanAddress(it) }
+            ?: addresses.firstOrNull { it is Inet6Address && it.scopeId == 0 && isLanAddress(it) }
+            ?: throw ClockError.Disconnected
+        return URL("http", address.hostAddress, url.port, url.file)
     }
 }
 
@@ -236,6 +297,19 @@ object LocalClockSchema {
     }
 }
 
+// The Wi-Fi API has no capability handshake. Only advertise the commands
+// added in 0.3.0 when the clock reports a recognized version at least that new.
+private val firmwareVersion = Regex("""[vV]?([0-9]+)\.([0-9]+)\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?""")
+
+private fun localCapabilities(firmware: String): List<String> {
+    val version = firmwareVersion.matchEntire(firmware.trim())?.groupValues
+    val major = version?.get(1)?.toIntOrNull()
+    val minor = version?.get(2)?.toIntOrNull()
+    val all = CompanionSpec.ProtocolConstants.localCapabilities
+    return if (major != null && minor != null && (major > 0 || minor >= 3)) all
+    else all.intersect(setOf("settings.patch", "schema", "wifi.trial")).toList()
+}
+
 class LocalNetworkClockClient(
     val host: String,
     private val http: LocalHTTP,
@@ -245,8 +319,17 @@ class LocalNetworkClockClient(
     private var nextId = 1
     private var lastConfig: Map<String, Any?>? = null
     private var expectedIdentity: String? = expecting
+    private var capabilities: List<String> = emptyList()
 
     override suspend fun request(operation: String, fields: Map<String, Any?>): Map<String, Any?> {
+        val required = when (operation) {
+            "identify" -> "identify"
+            "alarm.test", "alarm.stop" -> "alarm.test"
+            "ota.check", "ota.install" -> "ota.signed_wifi"
+            else -> null
+        }
+        if (required != null && required !in capabilities) throw ClockError.Rejected("unsupported_operation")
+
         val id = nextId
         nextId = if (nextId >= 0xFFFF) 1 else nextId + 1
         val response = LinkedHashMap<String, Any?>()
@@ -376,7 +459,8 @@ class LocalNetworkClockClient(
         greeting["name"] = LocalClockIdentity.nameFor(identity)
         greeting["firmware"] = firmware
         greeting["hardware"] = (status["hardware"] as? String) ?: "ulanzi-tc001-esp32-4mb"
-        greeting["capabilities"] = CompanionSpec.ProtocolConstants.localCapabilities
+        capabilities = localCapabilities(firmware)
+        greeting["capabilities"] = capabilities
         greeting["max_message"] = Frame.MAXIMUM
         greeting["transport"] = "wifi"
         greeting["host"] = host
@@ -438,6 +522,7 @@ class LocalNetworkClockClient(
             "error" to ((ota["last_error"] as? String) ?: ""),
             "deferral" to ((ota["safety_reason"] as? String) ?: ""),
             "pending_verification" to (ota["pending_verification"].asBoolOrNull() ?: false),
+            "confirmation_supported" to (pending != null && failed != null),
             "request_pending" to if (pending == null || failed == null) true else pending,
             "request_failed" to if (pending == false) (failed ?: false) else false,
         )
@@ -562,7 +647,8 @@ class LocalClockNetwork(
         host: String,
         expecting: String?,
     ): Pair<LocalNetworkClockClient, Map<String, Any?>>? {
-        val c = client(host = host, expecting = expecting)
+        val target = LocalClockIdentity.normalizedHost(host) ?: return null
+        val c = client(host = target, expecting = expecting)
         c.requestTimeoutMs = 2_500L
         val greeting = runCatching { c.request("hello") }.getOrNull() ?: return null
         val found = greeting["device_id"] as? String ?: return null
@@ -609,9 +695,10 @@ class LocalClockNetwork(
 
     companion object {
         internal suspend fun probeHost(host: String, http: LocalHTTP): LocalClockCandidate? {
+            val target = LocalClockIdentity.normalizedHost(host) ?: return null
             suspend fun getJson(path: String, timeoutMs: Int): Map<String, Any?>? {
                 val resp = runCatching {
-                    http.send(LocalHttpRequest("GET", "http://$host$path", timeoutMs = timeoutMs))
+                    http.send(LocalHttpRequest("GET", "http://$target$path", timeoutMs = timeoutMs))
                 }.getOrNull() ?: return null
                 if (resp.statusCode !in 200..299) return null
                 return JsonCodec.decodeObjectOrNull(resp.body.toString(Charsets.UTF_8))
@@ -626,7 +713,7 @@ class LocalClockNetwork(
             val mac = debug["mac"] as? String ?: return null
             val identity = LocalClockIdentity.identityFromMAC(mac) ?: return null
             val deviceName = LocalClockIdentity.normalizedDeviceName(status["device_name"] as? String)
-            return LocalClockCandidate(host = host, identity = identity, firmware = firmware, deviceName = deviceName)
+            return LocalClockCandidate(host = target, identity = identity, firmware = firmware, deviceName = deviceName)
         }
 
         private fun numericIpSortKey(host: String): String =
