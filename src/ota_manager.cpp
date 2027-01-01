@@ -549,6 +549,16 @@ static OtaRequestResult start_worker(unsigned mode) {
     return OTA_REQUEST_QUEUED;
 }
 
+void ota_show_offered_version(const char* version) {
+    // People read this text, so accept only a plain x.y.z newer than this one.
+    const SemVer offered = SemVer::parse(version);
+    char text[sizeof(status_snapshot.available_version)] = "";
+    if (offered > SemVer::parse(SUGARCLOCK_VERSION)) offered.toString(text, sizeof(text));
+    portENTER_CRITICAL(&status_mux);
+    copy_text(status_snapshot.available_version, sizeof(status_snapshot.available_version), text);
+    portEXIT_CRITICAL(&status_mux);
+}
+
 OtaRequestResult ota_request_check() {
     // Never fetch GitHub Latest: every check must respect current rollout membership.
     return fleet_request_check() ? OTA_REQUEST_QUEUED : OTA_REQUEST_BUSY;

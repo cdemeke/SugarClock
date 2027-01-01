@@ -45,6 +45,9 @@ OtaRequestResult ota_request_managed_install(const char* manifest_url,
                                              const char* expected_version,
                                              const char* expected_channel,
                                              const char* expected_sha256);
+// Display only: the newer version Fleet offers, or nullptr when it offers none.
+// It never starts, permits or schedules an install.
+void ota_show_offered_version(const char* version);
 bool ota_is_busy();
 const char* ota_state_name(OtaState state);
 void ota_get_status(OtaStatusSnapshot& output);
