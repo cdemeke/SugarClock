@@ -32,7 +32,7 @@ inline bool ends_with(const char* s, size_t n, const char* suffix) {
 inline bool local_name(const char* host, size_t n) {
     if (!n) return false;
     if (!memchr(host, '.', n)) return true;
-    for (const char* suffix : {".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain"})
+    for (const char* suffix : {".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box", ".attlocal.net"})
         if (ends_with(host, n, suffix)) return true;
     return false;
 }
