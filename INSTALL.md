@@ -188,7 +188,8 @@ On first boot with no WiFi configured, the clock starts an open network named
 
 If saved WiFi cannot connect (new router, changed password, or a different building), hold
 the clock's middle button for about three seconds. This opens the same `SugarClock-Setup`
-network (and Bluetooth pairing for the iPhone app). Once WiFi has been saved, the open setup
+network (and Bluetooth pairing for the iPhone app). If no phone joins within 10 minutes, the
+manually opened setup network closes automatically. Once WiFi has been saved, the open setup
 network never starts by itself, so nobody nearby can join it while the clock is offline.
 The clock keeps retrying the saved network in the background.
 

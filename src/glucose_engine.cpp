@@ -428,6 +428,12 @@ static DisplayState evaluate_state() {
         return STATE_CONNECTION_INFO_DISPLAY;
     }
 
+    // Setup portal up — the user needs the AP name and portal address even in
+    // clock-only mode, and nothing else on the display matters until configured.
+    if (wifi_is_ap_mode()) {
+        return STATE_SETUP_AP;
+    }
+
     if (!cfg.glucose_enabled) {
         if (cfg.notify_enabled && notify_has_active()) return STATE_NOTIFY_DISPLAY;
         if (user_mode==STATE_GLUCOSE_DISPLAY || user_mode==STATE_TREND_DISPLAY) engine_rebuild_toggle_order();
@@ -441,12 +447,6 @@ static DisplayState evaluate_state() {
     bool demo = (cfg.data_source == 2);
 
     if (!demo) {
-        // Setup portal up — the user needs the AP name and portal address, and
-        // nothing else on the display matters until they have them.
-        if (wifi_is_ap_mode()) {
-            return STATE_SETUP_AP;
-        }
-
         // No WiFi
         if (!wifi_is_connected() && config_has_wifi()) {
             return STATE_NO_WIFI;

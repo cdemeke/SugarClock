@@ -10,7 +10,10 @@ HARNESS = r'''
 #include <cassert>
 struct { void println(const char*) {} } Serial;
 static bool portal_up = false, connected = false;
+static bool stack_reset_pending = false, clean_sta_attempt_active = false;
+static unsigned long manual_portal_opened_ms = 0, now_ms = 1000;
 static int starts = 0;
+static unsigned long millis() { return now_ms; }
 static void portal_start() { portal_up = true; ++starts; }
 bool wifi_is_connected() { return connected; }
 #include "open_portal.inc"
@@ -18,8 +21,12 @@ int main() {
     connected = true;
     assert(!wifi_open_setup_portal() && !portal_up);   // working WiFi: nothing to recover
     connected = false;
+    stack_reset_pending = true;
+    clean_sta_attempt_active = true;
     assert(wifi_open_setup_portal() && portal_up && starts == 1);
-    assert(wifi_open_setup_portal() && starts == 1);   // idempotent
+    assert(!stack_reset_pending && !clean_sta_attempt_active && manual_portal_opened_ms == 1000);
+    now_ms = 2000;
+    assert(wifi_open_setup_portal() && starts == 1 && manual_portal_opened_ms == 2000); // refreshes idle timer
     return 0;
 }
 '''

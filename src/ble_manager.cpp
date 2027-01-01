@@ -567,7 +567,7 @@ void ble_render() {
   display_clear();display_set_transition_level(255);
   display_draw_text("HI!",7,0,display_color(52,217,122));
   display_show();
- } else if(windowOpen() && !secure) {
+ } else if(windowOpen() && !secure && !wifi_is_ap_mode()) {
   // Admission is steady, not a blinking overlay on top of the glucose frame.
   // Network memory leases temporarily pause the radio without ending admission.
   // Periodically show the 6-char device suffix so the clock matches its app name.
