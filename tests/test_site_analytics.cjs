@@ -473,3 +473,54 @@ test('keeps only normalized sources for PostHog traffic reports, including delay
     assert.doesNotMatch(JSON.stringify(properties), /private/);
   }
 });
+
+test('Google Play links emit one bounded download click each, including localized pages', () => {
+  const play = 'https://play.google.com/store/apps/details?id=com.sugarclock.companion';
+  const homes = ['index', ...['de', 'es', 'fr', 'ar', 'pt', 'ru', 'zh'].map(locale => locale + '/index')];
+  const guides = ['dexcom-blood-sugar-clock', 'freestyle-libre-display', 'nightscout-clock'];
+  for (const [page, locations] of [
+    ...homes.map(page => [page, ['home_features']]),
+    ...guides.map(page => [page, ['guide_intro']]),
+    ['sugarpixel-alternative', ['comparison']],
+    ['app', ['app_hero', 'app_bottom']],
+  ]) {
+    const html = fs.readFileSync('docs/' + page + '.html', 'utf8');
+    const b = boot({ pathname: '/' + page + '.html' });
+    for (const [tag] of html.matchAll(/<a\b[^>]*>/g)) {
+      const attrs = Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+      const isStore = attrs.href === play;
+      assert.equal(attrs['data-track-event'] === 'app_download_clicked', isStore, page + ': ' + tag);
+      if (!isStore) continue;
+      assert.equal(attrs.target, '_blank', page);
+      assert.ok(attrs.rel?.split(/\s+/).includes('noopener'), page);
+      const link = { getAttribute: key => attrs[key] };
+      b.listeners.click({ target: { closest: selector => selector === '[data-track-event]' ? link : null } });
+    }
+    b.load();
+    assert.deepEqual(b.events.slice(1).map(([name, props]) => [name, props.platform, props.location]),
+      locations.map(location => ['app_download_clicked', 'android', location]), page);
+    assert.ok(!JSON.stringify(b.events).includes('play.google.com'));
+  }
+});
+
+test('app download ignores missing or unknown labels and never copies unrelated attributes', () => {
+  const b = boot();
+  b.load();
+  function click(platform, location) {
+    const attrs = {
+      'data-track-event': 'app_download_clicked', 'data-track-platform': platform,
+      'data-track-location': location, 'data-track-vendor': 'sentinel', 'data-track-target': 'sentinel',
+      'data-track-method': 'sentinel', href: 'https://example.org/sentinel',
+    };
+    b.listeners.click({ target: { closest: () => ({ getAttribute: key => attrs[key] }) } });
+  }
+  for (const invalid of [undefined, '', 'constructor', 'sentinel', 'android/other']) {
+    click(invalid, 'app_hero');
+    click('android', invalid);
+  }
+  click('ios', 'app_hero');
+  assert.equal(b.events.length, 1);
+  click('android', 'app_hero');
+  assert.equal(b.events.length, 2);
+  assert.deepEqual({ ...b.events[1][1] }, { ...b.events[0][1], platform: 'android', location: 'app_hero' });
+});

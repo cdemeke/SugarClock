@@ -12,6 +12,7 @@
   <a href="https://sugarclock.com/">Website</a> &bull;
   <a href="#quick-start">Quick Start</a> &bull;
   <a href="https://sugarclock.com/#install">Setup Guide</a> &bull;
+  <a href="https://sugarclock.com/app.html">Mobile app</a> &bull;
   <a href="https://sugarclock.com/faq.html">Help & FAQ</a>
 </p>
 
@@ -125,11 +126,24 @@ You may need the [CH340 USB driver](https://sparks.gogo.co.nz/ch340.html) on Win
 
 </details>
 
+## Mobile app
+
+Get [SugarClock for Android on Google Play](https://play.google.com/store/apps/details?id=com.sugarclock.companion). Requires Android 8+ and a Ulanzi TC001 running SugarClock firmware. The iOS app is in review.
+
+| Firmware | How to connect |
+| --- | --- |
+| 0.2.x (including the browser installer’s 0.2.15) | Set up Wi-Fi in the browser, then join the same network on your phone. Tap **My clock is already set up** and select your clock. If no clocks are found, tap **Enter IP** and enter the address shown on the clock. A middle-button hold snoozes alerts. Bluetooth is unavailable. |
+| 0.3.x | Wi-Fi still works. For Bluetooth, tap **Set up my clock**. If **PAIR** isn’t showing, hold only the middle button for three seconds and release. Choose the clock and enter its six-digit code. |
+
+See the [app setup guide](https://sugarclock.com/app.html#how-it-works) or use the clock’s local web settings without the app.
+
+For development, see the [Android](android/README.md) and [iOS](ios/README.md) build instructions, [Bluetooth protocol](protocol/SUGARCLOCK_BLE_V1.md), [migration guide](docs/BLE_MIGRATION.md) and [hardware checklist](docs/BLE_ACCEPTANCE.md).
+
 ## Clock Buttons
 
 - **Tap right:** next screen. On the timer or stopwatch, starts or pauses it.
 - **Tap left:** previous screen.
-- **Tap middle:** cycle brightness.
+- **Tap middle:** cycle brightness. Double-press to show the clock’s IP address.
 - **Hold right on a Pixel Pet for one second:** the ghost waves or the fish reacts. Release and hold again to repeat.
 
 ## Firmware Updates
@@ -188,12 +202,3 @@ esptool.py -p /dev/cu.usbserial-* -b 460800 write_flash 0x0 tc001_factory_backup
 ## License
 
 Released under the [MIT License](LICENSE).
-
-## iPhone companion (firmware 0.3.0 / protocol 1)
-
-The native [iOS companion source and build instructions](ios/README.md) support BLE
-pairing, saved clocks, settings, clock-side Wi-Fi trials and existing signed Wi-Fi OTA.
-See the [protocol specification](protocol/SUGARCLOCK_BLE_V1.md),
-[preservation migration paths](docs/BLE_MIGRATION.md), and
-[physical acceptance checklist](docs/BLE_ACCEPTANCE.md). Hardware qualification and
-Apple signing remain required before distribution; no release is published by this change.
