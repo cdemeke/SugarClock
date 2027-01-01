@@ -178,6 +178,9 @@ class Listener(HTTPServer):
 
     def finish_request(self, request, address):
         request.settimeout(4)
+        if self.origin.context is None:
+            super().finish_request(request, address)
+            return
         with self.origin.context.wrap_socket(request, server_side=True) as client:
             super().finish_request(client, address)
 
@@ -187,12 +190,12 @@ class Listener(HTTPServer):
 
 
 class Origin:
-    def __init__(self, host="127.0.0.1", peer="127.0.0.1", port=0, path="/glucose"):
+    def __init__(self, host="127.0.0.1", peer="127.0.0.1", port=0, path="/glucose", *, tls=False):
         if host != "127.0.0.1" or peer != "127.0.0.1":
             check_ip(host)
             check_ip(peer)
         self.host, self.peer, self.port, self.path = host, peer, port, path
-        self.context = tls_context(host)
+        self.context = tls_context(host) if tls else None
         self.plans = definitions()
         self.lock = threading.Lock()
         self.closing = threading.Event()
@@ -235,7 +238,8 @@ class Origin:
 
     @property
     def url(self):
-        return f"https://{self.host}:{self.port}{self.path}"
+        scheme = "https" if self.context is not None else "http"
+        return f"{scheme}://{self.host}:{self.port}{self.path}"
 
 
 def serve(args):

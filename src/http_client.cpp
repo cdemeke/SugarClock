@@ -359,15 +359,25 @@ static void generic_fetch() {
     AppConfig cfg = config_snapshot();
     if(!cfg.glucose_enabled) return;
 
-    // An unverified server could read the bearer token and supply false readings.
-    WiFiClientSecure client;
-    client.setCACert(CUSTOM_SERVER_TRUSTED_ROOTS_PEM);
-    client.setTimeout(10);
-
+    // Select WiFiClientSecure with pinned public roots for HTTPS and plain
+    // WiFiClient for explicit http:// LAN endpoints (passing WiFiClientSecure
+    // to http.begin() forces TLS even on http:// URLs in arduino-esp32).
+    WiFiClientSecure secure_client;
+    WiFiClient plain_client;
     HTTPClient http;
     Serial.println("[HTTP] Polling configured endpoint");
 
-    if (!http.begin(client, cfg.server_url)) {
+    bool begun = false;
+    if (strncmp(cfg.server_url, "https://", 8) == 0) {
+        secure_client.setCACert(CUSTOM_SERVER_TRUSTED_ROOTS_PEM);
+        secure_client.setTimeout(10);
+        begun = http.begin(secure_client, cfg.server_url);
+    } else if (strncmp(cfg.server_url, "http://", 7) == 0) {
+        plain_client.setTimeout(10);
+        begun = http.begin(plain_client, cfg.server_url);
+    }
+
+    if (!begun) {
         Serial.println("[HTTP] Failed to begin connection");
         failure_count++;
         last_response_code = -1;

@@ -27,7 +27,9 @@ FINGERPRINTS = {
         "cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",  # DigiCert G2
         "4348a0e9444c78cb265e058d5e8944b4d84f9662bd26db257f8934a443c70161",  # DigiCert Global Root CA
         "e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2",  # USERTrust RSA
+        "4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a",  # USERTrust ECC
         "7bb647a62aeeac88bf257aa522d01ffea395e0ab45c73f93f65654ec38f25a06",  # Sectigo R46
+        "c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383",  # Sectigo E46
     },
 }
 
@@ -100,6 +102,12 @@ class ServiceTlsTests(unittest.TestCase):
             self.assertNotIn("setInsecure", code, path)
             for name in names:
                 self.assertIn(f"setCACert({name})", code, path)
+        http_raw = read("src", "http_client.cpp")
+        generic = http_raw[http_raw.index("static void generic_fetch()"):http_raw.index("static void demo_generate()")]
+        self.assertIn('strncmp(cfg.server_url, "https://", 8)', generic)
+        self.assertIn('strncmp(cfg.server_url, "http://", 7)', generic)
+        self.assertIn("http.begin(plain_client, cfg.server_url)", generic)
+        self.assertIn("http.begin(secure_client, cfg.server_url)", generic)
 
 
 if __name__ == "__main__":

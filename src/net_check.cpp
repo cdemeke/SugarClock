@@ -48,9 +48,14 @@ static unsigned long observed_fetch_generation = 0;
 static bool provider_response_ok = false;
 
 // Pull the bare hostname out of the configured data source.
+static uint16_t data_port = 443;
+static bool data_tls = true;
+
 static void resolve_data_host() {
     AppConfig& cfg = config_get();
     data_host[0] = '\0';
+    data_port = 443;
+    data_tls = true;
 
     if (cfg.data_source == 2) {
         return; // demo mode synthesises readings; nothing to reach
@@ -68,6 +73,10 @@ static void resolve_data_host() {
     // Custom URL / Nightscout: strip scheme, path, port and credentials
     const char* url = cfg.server_url;
     if (url[0] == '\0') return;
+    if (strncmp(url, "http://", 7) == 0) {
+        data_tls = false;
+        data_port = 80;
+    }
     const char* p = strstr(url, "://");
     p = p ? p + 3 : url;
     size_t authority_len=strcspn(p,"/?#");
@@ -80,6 +89,19 @@ static void resolve_data_host() {
         i++;
     }
     data_host[i] = '\0';
+
+    if (p[i] == ':') {
+        unsigned long parsed = 0;
+        size_t j = i + 1;
+        while (p[j] >= '0' && p[j] <= '9' && parsed <= 65535) {
+            parsed = parsed * 10 + static_cast<unsigned long>(p[j] - '0');
+            j++;
+        }
+        if (j > i + 1 && parsed >= 1 && parsed <= 65535 &&
+            (p[j] == '\0' || p[j] == '/' || p[j] == '?' || p[j] == '#')) {
+            data_port = static_cast<uint16_t>(parsed);
+        }
+    }
 }
 
 static void build_summary() {
@@ -113,12 +135,21 @@ static bool probe_dns() {
 static bool probe_data() {
     if (data_host[0] == '\0') return true; // demo mode / nothing configured
 
-    WiFiClientSecure client;
-    client.setInsecure();          // reachability only, not a trust decision
-    client.setTimeout(TLS_TIMEOUT_MS / 1000);
-    bool ok = client.connect(data_host, 443, TLS_TIMEOUT_MS);
-    client.stop();
-    Serial.printf("[NETCHK] HTTPS %s:443 -> %s\n", data_host, ok ? "ok" : "FAILED");
+    bool ok = false;
+    if (data_tls) {
+        WiFiClientSecure client;
+        client.setInsecure();          // reachability only, not a trust decision
+        client.setTimeout(TLS_TIMEOUT_MS / 1000);
+        ok = client.connect(data_host, data_port, TLS_TIMEOUT_MS);
+        client.stop();
+        Serial.printf("[NETCHK] HTTPS %s:%u -> %s\n", data_host, data_port, ok ? "ok" : "FAILED");
+    } else {
+        WiFiClient client;
+        client.setTimeout(TLS_TIMEOUT_MS / 1000);
+        ok = client.connect(data_host, data_port, TLS_TIMEOUT_MS);
+        client.stop();
+        Serial.printf("[NETCHK] HTTP %s:%u -> %s\n", data_host, data_port, ok ? "ok" : "FAILED");
+    }
     return ok;
 }
 

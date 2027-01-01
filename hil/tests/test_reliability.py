@@ -8,7 +8,7 @@ import ssl
 import unittest
 from contextlib import redirect_stderr
 from dataclasses import replace
-from http.client import HTTPSConnection, RemoteDisconnected
+from http.client import HTTPConnection, HTTPSConnection, RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -62,12 +62,19 @@ RUN = "20260101T000000Z-12345678"
 
 
 def fetch(origin, timeout=2, headers=None):
-    client = HTTPSConnection(
-        origin.host,
-        origin.port,
-        timeout=timeout,
-        context=ssl._create_unverified_context(),
-    )
+    if origin.context is None:
+        client = HTTPConnection(
+            origin.host,
+            origin.port,
+            timeout=timeout,
+        )
+    else:
+        client = HTTPSConnection(
+            origin.host,
+            origin.port,
+            timeout=timeout,
+            context=ssl._create_unverified_context(),
+        )
     try:
         client.request("GET", origin.path, headers=headers or {})
         r = client.getresponse()
@@ -135,14 +142,19 @@ class SyntheticTests(unittest.TestCase):
             definitions()
 
     def test_real_tls(self):
+        self.assertTrue(self.origin.url.startswith("http://"))
+        tls_origin = Origin(tls=True)
+        self.addCleanup(tls_origin.close)
+        self.assertTrue(tls_origin.url.startswith("https://"))
+        for o in (self.origin, tls_origin):
+            for name, code in zip(
+                ("unauthorized", "forbidden", "rate-limit", "error", "outage"),
+                (401, 403, 429, 500, 503),
+                strict=True,
+            ):
+                o.select(name)
+                self.assertEqual(fetch(o)[0], code)
         o = self.origin
-        for name, code in zip(
-            ("unauthorized", "forbidden", "rate-limit", "error", "outage"),
-            (401, 403, 429, 500, 503),
-            strict=True,
-        ):
-            o.select(name)
-            self.assertEqual(fetch(o)[0], code)
         o.select("rising-falling")
         self.assertEqual(
             [json.loads(fetch(o)[1])["glucose"] for _ in range(6)],
@@ -724,6 +736,7 @@ class SafetyTests(PrivateTest):
         for url in (
             "https://192.168.1.1:443/hil/" + "b" * 32,
             "https://192.168.1.1:8443/hil/" + "c" * 32,
+            "http://192.168.1.1:8443/hil/" + "d" * 32,
             "restore",
         ):
             c.get("config", provider=url)
